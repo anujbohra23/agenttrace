@@ -1,0 +1,16 @@
+[project]
+name = "agenttrace-sdk"
+version = "0.1.0"
+description = "Minimal instrumentation SDK that sends agent traces to an AgentTrace server"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27"]
+
+[project.optional-dependencies]
+langgraph = ["langchain-core>=0.3", "langgraph>=0.2"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["agenttrace_sdk"]

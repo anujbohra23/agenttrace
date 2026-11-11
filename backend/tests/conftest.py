@@ -47,7 +47,11 @@ def migrated(test_db_url: str) -> str:
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env,
                        check=True, capture_output=True, timeout=60)
     except subprocess.CalledProcessError as exc:  # pragma: no cover - environment problem
-        pytest.skip(f"test database unavailable: {exc.stderr.decode()[-300:]}")
+        err = exc.stderr.decode()
+        if "Connection refused" in err or "could not connect" in err or "connection failed" in err:
+            pytest.skip(f"test database unavailable: {err[-300:]}")
+        # A broken migration must fail loudly, never be hidden as a skip.
+        pytest.fail(f"database migration failed:\n{err[-1500:]}")
     return test_db_url
 
 
@@ -67,10 +71,12 @@ def factory(migrated: str):
 def scripted(monkeypatch: pytest.MonkeyPatch) -> ScriptedProvider:
     """Replace the process-wide provider with a deterministic scripted one."""
     provider = ScriptedProvider()
+    import app.autopilot.service as autopilot_service
     import app.diagnosis.service as diag_service
     import app.execution.agents as agents
 
     monkeypatch.setattr(agents, "get_provider", lambda: provider)
+    monkeypatch.setattr(autopilot_service, "get_provider", lambda: provider)
     monkeypatch.setattr(diag_service, "get_provider", lambda: provider)
     return provider
 

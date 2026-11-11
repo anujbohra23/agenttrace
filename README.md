@@ -1,6 +1,7 @@
 # AgentTrace
 
 **Run agents. Understand their behaviour. Diagnose failures. Measure improvements.**
+**v2 Autopilot: Observe → Diagnose → Improve → Verify → Approve.**
 
 AgentTrace is a local AI-engineering platform that executes LangGraph agents, records every
 model call, tool call and retrieval stage as a persisted trace, scores runs against frozen
@@ -19,6 +20,23 @@ mechanisms, and they are labelled as such.
 | **Evaluation** | Versioned, content-hashed datasets (46 + 24 cases); Recall/Precision/MRR/NDCG@K, correctness, grounding, tool, reliability and latency metrics; every case links to its trace |
 | **Experiments** | Baseline vs candidate on the same frozen data; per-case improved/regressed/unchanged/inconclusive; bootstrap 95% CI and sign test |
 | **Diagnosis** | Failure Investigator (LangGraph, read-only DB access): deterministic rules for objective failures, validated LLM hypotheses for ambiguous ones, with evidence spans, alternatives, verification steps and remediation |
+
+## v2: Autopilot
+
+| | |
+|---|---|
+| **Replay engine** | Read-only reconstruction of past runs; full counterfactual replay; stage-scoped synthesis replay from checkpoints behind a hash-checked boundary; provenance of what was reused and what was executed |
+| **Autopilot Optimizer** | LangGraph workflow: reconstruct → diagnose (deterministic rules + reproduction) → evidence-grounded hypotheses → schema-validated candidates → target replays → successive-halving regression search → held-out validation → policy gates → recommendation |
+| **Search & statistics** | Declared search space; budgets for executions, LLM calls, tokens and wall clock (concurrency 1); paired bootstrap CI and sign test; Pareto view; held-out details hidden until the end, with reuse counted |
+| **Configuration registry** | Immutable versions, optimistic-concurrency active pointer, audit log, human approval, rollback; ordinary runs use the active version |
+| **SDK** | `sdk/agenttrace_sdk`: instrument any Python or LangGraph agent over HTTP (redaction, retries, delivery report); example `examples/support_agent` |
+
+Real-model outcomes (docs/AUTOPILOT_EVALUATION.md):
+* **multi-09, first job: REJECT.** Generic completeness instructions failed.
+* **multi-09, second job: RECOMMEND `enumerate_specifics`.** It fixed the target, an LLM-proposed alternative that regressed `conflict-02` was eliminated, and there were 0 regressions on 6+6 cases. That is non-inferiority, not general improvement. The recommendation was approved in the UI: a real run on v2 answered correctly, and the configuration was rolled back.
+* **multi-05 retrieval miss: REJECT, twice.** Widening the context surfaced half of the evidence, but the root cause (query planning) is outside the search space.
+
+Docs: [AUTOPILOT_ARCHITECTURE](docs/AUTOPILOT_ARCHITECTURE.md) · [AUTOPILOT_EVALUATION](docs/AUTOPILOT_EVALUATION.md) · [AUTOPILOT_DEMO](docs/AUTOPILOT_DEMO.md) · [SDK](docs/SDK.md)
 
 ## Measured results (from this repository's runs; see docs/EVALUATION.md)
 
@@ -59,7 +77,7 @@ evaluation, synthetic failure, deterministic diagnosis, retrieval experiment).
 
 ```bash
 cd backend
-../.venv/bin/pytest -m "not ollama"   # 106 tests: unit + PostgreSQL integration + ML (scripted LLM where noted)
+../.venv/bin/pytest -m "not ollama"   # 150 tests: unit + PostgreSQL integration + ML + SDK (scripted LLM where noted)
 ../.venv/bin/pytest -m ollama         # real model-backed tests (needs Ollama)
 ../.venv/bin/ruff check app tests ../examples && ../.venv/bin/mypy
 cd ../frontend
@@ -70,12 +88,12 @@ npx playwright test                   # browser tests against the running stack
 
 | Category | What it proves | Count |
 |---|---|---|
-| Unit | tracer semantics, redaction, IR metrics vs hand calculation, BM25 formula, RRF, correctness, stats, tool guards, provider error classification, citation canonicalisation, diagnosis rules | 65 |
-| DB integration (scripted LLM) | persistence idempotency, full agent graph and tools, all 8 faults, queue/lease recovery, eval runs, experiments, resume, circuit breaker, diagnosis rules and LLM-output validation, case repair, API contracts | 37 |
-| ML | all four retrieval strategies with real models | 4 |
-| Real provider (Ollama) | real agent run with token accounting; real provider timeout | 2 |
-| Frontend unit | formatting, span tree, answer panel never shows invalid citations as verified | 7 |
-| Browser (Playwright) | navigation, run explorer → trace → span, synthetic failure → diagnosis, experiment view | 5 |
+| Unit | tracer semantics, redaction, IR metrics vs hand calculation, BM25 formula, RRF, correctness, stats, tool guards, provider errors, citation canonicalisation, diagnosis rules, search space, partitions, halving/Pareto, policy, LLM-schema typing, SDK | 87 |
+| DB integration (scripted LLM) | persistence idempotency, full agent graph and tools, all 8 faults, queue/lease recovery, eval runs, experiments, resume, circuit breaker, diagnosis rules and LLM-output validation, case repair, API contracts, replay engine, registry, full Autopilot journeys, SDK ingestion | 57 |
+| ML | retrieval strategies with real models; retrieval-family Autopilot jobs | 6 |
+| Real provider (Ollama) | real agent run with token accounting; real provider timeout; real stage-scoped replay | 3 |
+| Frontend unit | formatting, span tree, answer panel, Autopilot components | 11 |
+| Browser (Playwright) | v1 workflows + Autopilot overview, workspace, replay comparison, configurations; opt-in approve/rollback on real data | 9 (+2 opt-in) |
 
 "Scripted LLM" tests replace only the model with a deterministic stub. They verify orchestration,
 tracing, persistence and evaluation logic, not model quality.
@@ -89,6 +107,8 @@ examples/research_agent/   corpus (18 docs) · graph · tools · faults · promp
 evals/datasets/     kestrel-qa-v1.json · kestrel-qa-paraphrase-v1.json      evals/results/ (run exports)
 frontend/           Next.js App Router UI · components · tests (Vitest, Playwright)
 docs/               ARCHITECTURE · API · EVALUATION · DECISIONS · DEMO · INTERVIEW · LIMITATIONS
+                    AUTOPILOT_ARCHITECTURE · AUTOPILOT_EVALUATION · AUTOPILOT_DEMO · SDK
+sdk/                agenttrace_sdk (standalone instrumentation package)
 scripts/            bootstrap · run_backend · run_frontend · seed_demo · smoke_test
 ```
 

@@ -45,6 +45,14 @@ class ResearchState(TypedDict, total=False):
     verification: dict[str, Any]
 
 
+UPSTREAM_EXCLUDED = {"synthesis_instructions"}  # config fields that only affect synthesis
+
+
+def upstream_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Config fields that shape the pre-synthesis state (everything except synthesis-only fields)."""
+    return {k: v for k, v in config.items() if k not in UPSTREAM_EXCLUDED}
+
+
 @dataclass
 class ResearchContext:
     tracer: Tracer
@@ -57,6 +65,7 @@ class ResearchContext:
     tools: ToolRegistry
     rtools: ResearchTools
     faults: FaultInjector
+    on_checkpoint: Any = None
 
 
 def _messages(ctx: ResearchContext, user: str) -> list[dict[str, str]]:
@@ -147,12 +156,21 @@ def followup_node(state: ResearchState, ctx: ResearchContext) -> dict[str, Any]:
 
 
 def synthesize_node(state: ResearchState, ctx: ResearchContext) -> dict[str, Any]:
+    if ctx.on_checkpoint is not None:
+        # Everything synthesis depends on, so synthesis + verification can be replayed later
+        # without re-running planning/retrieval (stage-scoped replay).
+        ctx.on_checkpoint({
+            "question": state["question"], "plan": state.get("plan"), "queries": state.get("queries", []),
+            "candidates": state.get("candidates", []), "passages": state.get("passages", []),
+            "assessment": state.get("assessment"), "followups_used": state.get("followups_used", 0),
+            "max_followups": state.get("max_followups", 0), "retrieved_ids": sorted(ctx.rtools.retrieved_ids),
+        })
     transport = ctx.faults.synth_transport()
     provider = OllamaProvider(ctx.provider_base_url, transport=transport) if transport else ctx.provider
     passages = state.get("passages", [])
     draft = call_structured(
         tracer=ctx.tracer, provider=provider, budget=ctx.budget, name="synthesize_answer",
-        messages=_messages(ctx, prompts.SYNTH_PROMPT.format(question=state["question"],
+        messages=_messages(ctx, prompts.synthesis_template(ctx.config.synthesis_instructions).format(question=state["question"],
                                                           passages=_format_passages(passages))),
         schema=DraftAnswer, settings=ctx.llm, timeout_override_s=ctx.faults.synth_timeout(),
     ).model_dump()
@@ -214,8 +232,20 @@ def build_graph() -> Any:
     return g.compile()
 
 
+def build_synthesis_graph() -> Any:
+    """Stage-scoped replay graph: synthesize -> verify from a checkpointed pre-synthesis state."""
+    g = StateGraph(ResearchState)
+    g.add_node("synthesize", traced_node("synthesize", synthesize_node))
+    g.add_node("verify", traced_node("verify", verify_node))
+    g.add_edge(START, "synthesize")
+    g.add_edge("synthesize", "verify")
+    g.add_edge("verify", END)
+    return g.compile()
+
+
 GRAPH_NODES = ["plan", "search", "inspect", "followup", "synthesize", "verify"]
 _GRAPH = None
+_SYNTH_GRAPH = None
 
 
 def get_graph() -> Any:
@@ -226,7 +256,8 @@ def get_graph() -> Any:
 
 
 def run_research(question: str, config: ResearchAgentConfig, *, tracer: Tracer, provider: LLMProvider,
-                 provider_base_url: str, engine: Any) -> dict[str, Any]:
+                 provider_base_url: str, engine: Any, on_checkpoint: Any = None,
+                 resume_state: dict[str, Any] | None = None) -> dict[str, Any]:
     faults = FaultInjector(config.fault)
     budget = RunBudget(max_steps=config.max_steps,
                        max_tool_calls=faults.tool_budget_override(config.max_tool_calls),
@@ -237,11 +268,23 @@ def run_research(question: str, config: ResearchAgentConfig, *, tracer: Tracer, 
         tracer=tracer, budget=budget, deadline=time.monotonic() + config.execution_timeout_s,
         provider=provider, provider_base_url=provider_base_url,
         llm=LLMSettings(model=config.model, timeout_s=config.llm_timeout_s, temperature=config.temperature),
-        config=config, tools=registry, rtools=rtools, faults=faults,
+        config=config, tools=registry, rtools=rtools, faults=faults, on_checkpoint=on_checkpoint,
     )
     try:
-        final = get_graph().invoke({"question": question},
-                                   config={"configurable": {"ctx": ctx}, "recursion_limit": config.max_steps + 5})
+        if resume_state is not None:
+            # Stage-scoped replay: restore the evidence exactly as the source run had it.
+            global _SYNTH_GRAPH
+            if _SYNTH_GRAPH is None:
+                _SYNTH_GRAPH = build_synthesis_graph()
+            rtools.retrieved_ids = set(resume_state.get("retrieved_ids", []))
+            ctx.on_checkpoint = None
+            state = {k: resume_state[k] for k in ("question", "plan", "queries", "candidates", "passages",
+                                                    "assessment", "followups_used", "max_followups")}
+            final = _SYNTH_GRAPH.invoke(state, config={"configurable": {"ctx": ctx},
+                                                       "recursion_limit": config.max_steps + 5})
+        else:
+            final = get_graph().invoke({"question": question},
+                                       config={"configurable": {"ctx": ctx}, "recursion_limit": config.max_steps + 5})
     finally:
         if tracer.root is not None:
             tracer.root.set_attributes({"budget": budget.snapshot(), "fault_activations": faults.activations})

@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, CircleDashed, ExternalLink, Loader2, Play, Stethoscope, XCircle, Zap } from "lucide-react";
-import { api, newKey, type Agent, type Dataset, type DatasetCase, type Diagnosis, type Execution, type Page, type Ready, type TraceDetail } from "@/lib/api";
+import { api, newKey, type Agent, type ConfigVersion, type Dataset, type DatasetCase, type Diagnosis, type Execution, type Page, type Ready, type TraceDetail } from "@/lib/api";
 import { isActive, useResource } from "@/lib/hooks";
 import { label, ms } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -33,6 +33,20 @@ export default function PlaygroundPage() {
   const [prompt, setPrompt] = useState("v1");
   const [followups, setFollowups] = useState("1");
   const [fault, setFault] = useState("");
+  const activeCfg = useResource(() => api.get<ConfigVersion>("/agents/research_agent/active-configuration"), []);
+  const ac = activeCfg.data?.config as Record<string, unknown> | undefined;
+  useEffect(() => {
+    if (!ac) return;
+    setStrategy(String(ac.retrieval_strategy)); setModel(String(ac.model)); setPrompt(String(ac.prompt_variant));
+    setFollowups(String(ac.max_followups));
+  }, [ac]);
+  const overrides: Record<string, unknown> = {};
+  if (ac) {
+    if (strategy !== ac.retrieval_strategy) overrides.retrieval_strategy = strategy;
+    if (model !== ac.model) overrides.model = model;
+    if (prompt !== ac.prompt_variant) overrides.prompt_variant = prompt;
+    if (Number(followups) !== ac.max_followups) overrides.max_followups = Number(followups);
+  }
   const [execId, setExecId] = useState<string | null>(null);
   const [startErr, setStartErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,7 +63,8 @@ export default function PlaygroundPage() {
   async function start() {
     setBusy(true); setStartErr(null); setExecId(null);
     try {
-      const cfg: Record<string, unknown> = { retrieval_strategy: strategy, model, prompt_variant: prompt, max_followups: Number(followups) };
+      // Start from the active registry version; send only what the user changed.
+      const cfg: Record<string, unknown> = ac ? { ...overrides } : { retrieval_strategy: strategy, model, prompt_variant: prompt, max_followups: Number(followups) };
       if (fault) cfg.fault = fault;
       const ex = await api.post<Execution>("/executions", { agent_id: "research_agent", input: { question }, config: cfg }, newKey("play"));
       setExecId(ex.execution_id);
@@ -98,6 +113,11 @@ export default function PlaygroundPage() {
               <Select label="Prompt variant" value={prompt} onChange={setPrompt} options={[{ value: "v1", label: "v1 · baseline" }, { value: "v2", label: "v2 · conflict-aware" }]} />
               <Select label="Follow-up searches" value={followups} onChange={setFollowups} options={[{ value: "0", label: "0 (none)" }, { value: "1", label: "up to 1" }, { value: "2", label: "up to 2" }]} />
             </div>
+            {activeCfg.data && <div className="rounded-lg border border-line bg-bg/50 px-3 py-2 text-xs text-muted">
+              {Object.keys(overrides).length === 0 && !fault
+                ? <>Using the <Link className="text-accent hover:underline" href="/configurations">active configuration v{activeCfg.data.version}</Link>{(ac?.synthesis_instructions as string[] | undefined)?.length ? <> (synthesis instructions: {(ac?.synthesis_instructions as string[]).join(", ")})</> : null}.</>
+                : <>Overriding the active configuration v{activeCfg.data.version}: {[...Object.keys(overrides), ...(fault ? ["fault"] : [])].join(", ")}. This run won&apos;t be attributed to a registry version.</>}
+            </div>}
             <div>
               <Select label="Failure injection (synthetic, for diagnosis demos)" value={fault} onChange={setFault}
                 options={[{ value: "", label: "None — normal run" }, ...(agent?.faults ?? []).map((f) => ({ value: f.value, label: label(f.value) }))]} />

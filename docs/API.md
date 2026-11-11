@@ -71,3 +71,36 @@ curl -s -X POST localhost:8000/api/executions -H 'content-type: application/json
 curl -s localhost:8000/api/executions/<execution_id>     # poll until COMPLETED / FAILED
 curl -s localhost:8000/api/traces/<trace_id>
 ```
+
+## v2: Replay
+| Method | Path | Description |
+|---|---|---|
+| POST | `/replays` | `{trace_id, mode: reconstruction\|full\|stage_synthesis, config_overrides, acknowledge_unverified_corpus?, idempotency_key?}`. Reconstruction completes immediately (no execution); full and stage replays are queued. Refusals are 422 with `details.replay_error` ∈ `missing_checkpoint, invalid_replay_boundary, missing_corpus_version, corpus_mismatch, incompatible_configuration, incompatible_checkpoint, unsupported_agent` |
+| GET | `/replays?source_trace_id`, `/replays/{id}`, `/replays/{id}/comparison` | Provenance (reused vs executed operations, corpus/agent/prompt hashes) and an original-vs-counterfactual comparison |
+| GET | `/traces/{id}/reconstruction` | Read-only reconstruction without creating a record |
+
+## v2: Configuration registry
+| Method | Path | Description |
+|---|---|---|
+| GET | `/agents/{id}/configurations` | Versions (immutable), active pointer + revision, audit events |
+| GET | `/agents/{id}/configurations/{version}` | One version with its diff from the parent |
+| GET | `/agents/{id}/active-configuration` | Active version and `revision` (needed for promotion / rollback) |
+| POST | `/agents/{id}/promotions` | `{autopilot_job_id \| version_id, expected_revision, actor, reason}`. Job promotions require decision RECOMMEND and job baseline = active config; a stale revision returns 409 |
+| POST | `/agents/{id}/rollback` | `{to_version_id, expected_revision, actor, reason}`. The target must have been active before |
+| GET | `/agents/{id}/prompt-library` | Registered synthesis-instruction blocks with hashes |
+
+`POST /executions` takes `use_active_config` (default true): the active version is the base, and `config`
+keys override it. Overridden runs are not attributed to the version (`config_version_id = null`).
+
+## v2: Autopilot
+| Method | Path | Description |
+|---|---|---|
+| GET | `/autopilot/options` | Goals, search space, default budget, policy presets |
+| POST | `/autopilot/jobs` | `{trace_id, goal, allowed_dimensions, budget, policy, use_llm, idempotency_key}` → 202. Budget keys are bounded and `max_concurrency` must be 1 |
+| GET | `/autopilot/jobs?status`, `/autopilot/jobs/{id}` | Status, stage, budget used, diagnosis, Pareto data |
+| GET | `/autopilot/jobs/{id}/events?after=` | Persisted progress events |
+| GET | `/autopilot/jobs/{id}/hypotheses` | Hypotheses with evidence, status and rejection reasons |
+| GET | `/autopilot/jobs/{id}/candidates` | Candidates, diffs, target outcome, per-rung scores and eliminations; held-out case details only after the job ends |
+| GET | `/autopilot/jobs/{id}/recommendation` | Decision, gates, evidence, caveats (including caveats derived from stored evidence) |
+| POST | `/autopilot/jobs/{id}/resume`, `/autopilot/jobs/{id}/reject` | Resume a FAILED job (completed evaluations kept) / reject a recommendation |
+| GET | `/autopilot/partitions` | Frozen partitions: counts, hashes, held-out uses. Held-out keys are not listed |

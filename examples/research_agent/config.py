@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.retrieval.pipeline import RetrievalStrategy
 
 AGENT_ID = "research_agent"
-AGENT_VERSION = "1.1.0"  # 1.1.0: citation ids canonicalised ([id] -> id), format issues flagged
+AGENT_VERSION = "1.2.0"  # 1.1.0 citation-id canonicalisation; 1.2.0 synthesis instructions + checkpoints
 
 
 class FaultType(StrEnum):
@@ -37,6 +38,10 @@ FAULT_DESCRIPTIONS: dict[FaultType, str] = {
 }
 
 
+SynthesisInstruction = Literal["complete_all_parts", "enumerate_specifics", "quote_figures", "citation_format",
+                               "strict_abstention", "prefer_authoritative"]
+
+
 class ResearchAgentConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -53,4 +58,14 @@ class ResearchAgentConfig(BaseModel):
     max_tool_calls: int = Field(default=12, ge=1, le=40)
     max_llm_calls: int = Field(default=6, ge=1, le=12)
     execution_timeout_s: float = Field(default=300.0, gt=0, le=900)
+    synthesis_instructions: list[SynthesisInstruction] = Field(
+        default_factory=list, max_length=5,
+        description="registered synthesis-instruction blocks appended to the synthesis prompt (empty = v1 prompt)")
     fault: FaultType | None = None
+
+    @field_validator("synthesis_instructions")
+    @classmethod
+    def _canonical_instructions(cls, v: list[str]) -> list[str]:
+        from research_agent.prompts import INSTRUCTION_ORDER
+
+        return [i for i in INSTRUCTION_ORDER if i in set(v)]  # dedupe + canonical order -> stable hash

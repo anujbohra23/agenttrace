@@ -39,3 +39,26 @@ def test_real_provider_timeout_is_recorded(factory) -> None:
     assert status == "FAILED" and ex.error_category == "provider_timeout"
     failing = [s for s in spans if s.kind == "llm" and s.status == "ERROR"]
     assert failing and failing[0].error_category == "provider_timeout"
+
+
+def test_real_stage_scoped_replay_reuses_evidence(factory) -> None:
+    from sqlalchemy import select
+
+    from app.db.models import Replay
+    from app.db.session import session_scope
+    from app.replay.service import create_replay, run_replay
+
+    _, ex, tr, _ = _run(factory, "How are responsibilities divided between Island Grid Services and KIEC?",
+                        retrieval_strategy="hybrid_rerank", max_followups=0)
+    with session_scope(factory) as s:
+        rp, _ = create_replay(s, tr.id, mode="stage_synthesis",
+                              overrides={"synthesis_instructions": ["enumerate_specifics"]}, enqueue=False)
+        rid = rp.id
+    assert run_replay(factory, rid) == "COMPLETED"
+    with session_scope(factory) as s:
+        rp = s.scalar(select(Replay).where(Replay.id == rid))
+        c = rp.comparison
+        assert c["replay"]["node_path"] == ["node.synthesize", "node.verify"]
+        assert c["replay"]["passages_used"] == ex.output["passages_used"]   # identical evidence
+        assert c["replay"]["llm_calls"] == 1 and c["replay"]["input_tokens"]  # one real model call
+        assert c["verdict"] in ("fixed", "broke", "same_outcome")

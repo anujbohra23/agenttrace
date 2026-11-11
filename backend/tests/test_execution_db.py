@@ -199,3 +199,17 @@ def test_mark_interrupted_ignores_finished(factory, scripted) -> None:
     mark_interrupted(factory, ex.id)
     with session_scope(factory) as s:
         assert s.get(Execution, ex.id).status == "COMPLETED"
+
+
+def test_idempotent_retry_matches_runs_recorded_before_new_config_fields(factory) -> None:
+    """Regression: a v1 execution stored without `synthesis_instructions` must still match its retry."""
+    with session_scope(factory) as s:
+        ex, _ = create_execution(s, "research_agent", {"question": Q}, BM25, idempotency_key="old-key")
+        legacy = dict(ex.config)
+        legacy.pop("synthesis_instructions")
+        s.execute(update(Execution).where(Execution.id == ex.id).values(config=legacy))
+    with session_scope(factory) as s:
+        again, created = create_execution(s, "research_agent", {"question": Q}, BM25, idempotency_key="old-key")
+        assert again.id == ex.id and not created
+        with pytest.raises(ExecutionRequestError):
+            create_execution(s, "research_agent", {"question": Q}, {**BM25, "top_k": 3}, idempotency_key="old-key")

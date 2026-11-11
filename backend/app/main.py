@@ -15,9 +15,11 @@ from fastapi.responses import JSONResponse
 
 from app.api import (
     routes_agents,
+    routes_autopilot,
     routes_diagnoses,
     routes_evals,
     routes_experiments,
+    routes_replay_registry,
     routes_system,
     routes_traces,
 )
@@ -42,18 +44,21 @@ def _warm_models(app: FastAPI) -> None:
 
 
 def build_worker(factory: Any) -> Any:
+    from app.autopilot.service import mark_job_interrupted, run_job
     from app.diagnosis.service import mark_diagnosis_interrupted, run_diagnosis
     from app.evaluation.runner import mark_eval_interrupted, run_eval_run
     from app.execution.service import mark_interrupted, run_execution
     from app.execution.worker import Worker
     from app.experiments.service import mark_experiment_interrupted, run_experiment
+    from app.replay.service import mark_replay_interrupted, run_replay
 
     return Worker(
         factory,
         handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
-                  "diagnosis": run_diagnosis},
+                  "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job},
         interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
-                            "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted},
+                            "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
+                            "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted},
     )
 
 
@@ -63,9 +68,12 @@ def bootstrap_catalog(factory: Any) -> None:
     from app.execution.runtime import get_retrieval_engine
 
     settings = get_settings()
+    from app.registry.service import ensure_baseline
+
     with session_scope(factory) as s:
         sync_agents(s)
         sync_all_datasets(s, settings.datasets_dir, get_retrieval_engine().corpus)
+        ensure_baseline(s, "research_agent")
 
 
 def create_app(*, start_worker: bool | None = None, warm: bool = True, database_url: str | None = None) -> FastAPI:
@@ -114,7 +122,8 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         return JSONResponse(status_code=500, content={"error": {"code": "internal_error",
                                                                 "message": type(exc).__name__}})
 
-    for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses):
+    for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
+              routes_replay_registry, routes_autopilot):
         app.include_router(r.router, prefix="/api")
     return app
 

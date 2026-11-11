@@ -117,3 +117,44 @@ Each entry: decision · alternatives considered · why · cost of the choice.
 * **Model-output checks:** span IDs mentioned anywhere in the model's text are validated (real ones are linked,
   unknown ones rejected), and hypotheses whose category contradicts recorded metrics (for example
   "incorrect ranking" with MRR@5 ≥ 0.5) are marked `contradicted_by`, given confidence ≤ 0.1 and ranked last.
+
+## v2: Autopilot
+
+### D17. Instruction blocks, not free-form prompt generation
+Candidates combine **registered, hashed synthesis-instruction blocks** (`SYNTHESIS_INSTRUCTIONS`). The
+alternative, letting an LLM rewrite the prompt, is unbounded, hard to review, hard to version and prone to
+leaking benchmark phrasing. Cost: the optimizer can only find fixes the library can express. That's why
+`enumerate_specifics` was added after the first multi-09 job failed: an evidence-driven extension of the library,
+not an automatic rewrite.
+
+### D18. Stage-scoped replay behind a hash-checked boundary
+Replaying only synthesis from a checkpoint is ~3× cheaper and gives every candidate *identical* evidence, which
+improves attribution. It is only valid if nothing upstream changed, so the checkpoint stores a hash of the
+config fields that shape the pre-synthesis state, and replays changing them are refused. Checkpoints are
+captured going forward; old traces honestly support full replay only.
+
+### D19. Successive halving with hard regression gates
+The budget is spent where it matters: cheap rungs eliminate clear losers, and hard gates make any regression
+disqualifying (default 0). Alternatives such as full factorial evaluation or Bayesian optimisation are either too
+expensive for local inference or overkill for 3–4 discrete candidates. Known weakness: tiny rungs produce ties
+that a noisy tie-breaker resolves.
+
+### D20. Separate partitions and hidden held-out details
+Optimization cases guide selection; held-out cases only validate the finalist. Held-out questions never
+reach the optimizer's LLM, per-case held-out results stay hidden until the job ends, and reuse is counted.
+
+### D21. Explicit policy gates and four decisions
+`RECOMMEND / REJECT / INCONCLUSIVE / NEEDS_MORE_EVIDENCE`, with each gate reported. No weighted score hides a
+regression. An inconclusive result can never become a recommendation, and promotion of non-RECOMMEND jobs is
+refused (there is no override flow).
+
+### D22. Immutable versions + optimistic concurrency
+Versions are insert-only. The active pointer is updated under a row lock with `expected_revision`, so concurrent
+promotions fail loudly (409) instead of silently overwriting each other. Approval requires the job's
+baseline to equal the active configuration, because a recommendation measured against another configuration does not
+transfer.
+
+### D23. SDK over HTTP ingestion, not an in-process dependency
+External agents use the small `agenttrace-sdk` (httpx only) against the idempotent ingest API. Client-side
+redaction, bounded batching, retries and an explicit delivery report mean the agent never breaks and delivery
+is never silently assumed. Observability works for any agent; optimization needs a declared replay contract.

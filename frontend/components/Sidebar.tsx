@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, FlaskConical, LayoutDashboard, ListTree, Play, Stethoscope } from "lucide-react";
+import { Activity, Beaker, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, Stethoscope, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { cn } from "@/lib/cn";
@@ -14,6 +14,8 @@ const NAV = [
   { href: "/evaluations", label: "Evaluations", icon: Beaker, hint: "Score runs on a frozen dataset" },
   { href: "/experiments", label: "Experiments", icon: FlaskConical, hint: "A/B compare configurations" },
   { href: "/diagnoses", label: "Diagnoses", icon: Stethoscope, hint: "Why did a run fail?" },
+  { href: "/autopilot", label: "Autopilot", icon: Wand2, hint: "Investigate, improve, verify, approve" },
+  { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Versions, promotions, rollback" },
 ];
 
 function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {

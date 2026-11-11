@@ -79,3 +79,8 @@ Every number here is computed from traces in Postgres. Nothing is mocked."
 * Ollama slow or crashed: the run fails with `provider_timeout` / `provider_error`. That's a perfect
   live diagnosis demo, and history stays available. Restart `ollama serve`.
 * The UI can't reach the API: the sidebar shows "API unreachable". Restart `scripts/run_backend.sh`.
+
+## v2 demos
+The Autopilot demos (A: synthesis repair on multi-09, B: retrieval optimization on multi-05, C: human-controlled
+promotion and rollback) are scripted in [AUTOPILOT_DEMO.md](AUTOPILOT_DEMO.md). Note that the active configuration
+was promoted to v2 and rolled back to v1 during validation, so the Configurations page shows that history.

@@ -223,3 +223,108 @@ export interface Ready {
   checks: { database: { ok: boolean }; llm_provider: { ok: boolean; models?: string[]; error?: string; default_model?: string };
     retrieval_models: { ok: boolean; state: string }; worker: { ok: boolean } };
 }
+
+// ---- v2: Autopilot, replay, configuration registry --------------------------------------------
+
+export interface ConfigVersion {
+  version_id: string; agent_id: string; version: number; parent_id: string | null; config: Record<string, unknown>;
+  config_hash: string; prompt_hashes: Record<string, string>; agent_version: string; source: string;
+  source_job_id: string | null; evaluation_refs: Record<string, unknown>; note: string | null; created_by: string;
+  created_at: string; is_active: boolean; was_approved: boolean; revision?: number; activated_at?: string;
+}
+
+export interface ConfigHistory {
+  active: { version_id: string; revision: number; updated_at: string } | null;
+  versions: ConfigVersion[];
+  events: { id: number; event: string; from_version_id: string | null; to_version_id: string | null; actor: string;
+    reason: string | null; job_id: string | null; created_at: string }[];
+}
+
+export interface Gate { gate: string; status: "pass" | "fail" | "not_applicable"; detail: string }
+
+export interface Paired {
+  metric: string; n: number; improved: string[]; regressed: string[]; unchanged: string[]; inconclusive: string[];
+  mean_delta: number | null; ci95: [number, number] | null; sign_test_p: number | null;
+}
+export interface SideMetrics {
+  cases: number; completed: number; success_rate: number | null; citation_validity: number | null;
+  latency_p50_ms: number | null; latency_p95_ms: number | null; tokens_mean: number | null; ndcg5: number | null;
+}
+
+export interface AutopilotJob {
+  job_id: string; agent_id: string; status: string; stage: string | null; goal: string; source_trace_id: string;
+  source_execution_id: string | null; target_case_key: string | null; decision: string | null;
+  allowed_dimensions: string[]; budget: Record<string, number | number[]>; budget_used: Record<string, unknown>;
+  policy: Record<string, unknown>; use_llm: boolean; baseline_version_id: string | null; optimizer_trace_id: string | null;
+  family: string | null; review: Record<string, unknown> | null; error_message: string | null; created_at: string;
+  started_at: string | null; finished_at: string | null; question: string | null;
+  baseline_config?: Record<string, unknown>; partition_id?: string | null;
+  diagnosis?: { family?: string; family_reason?: string; findings?: Finding[];
+    evaluation?: { case_key: string; passed: boolean | null; correctness: string | null; failure_category: string | null;
+      retrieval?: Record<string, number | null>; correctness_detail?: { missing_groups?: string[][] } };
+    reconstruction_replay_id?: string; reconstruction?: Record<string, unknown> } | null;
+  pareto?: Pareto | null;
+}
+
+export interface Pareto {
+  objectives: { metric: string; direction: string }[]; nondominated: string[];
+  missing_metrics: Record<string, string[]>; points: Record<string, SideMetrics>;
+  labels: Record<string, { name: string; role: string }>; latency_basis: string;
+}
+
+export interface AutopilotEvent { id: number; stage: string; kind: string; message: string; data: Record<string, unknown>; created_at: string }
+
+export interface Hypothesis {
+  hypothesis_id: string; dimension: string; observed_failure: string; evidence: { type: string; ref: string; note: string }[];
+  change: Record<string, unknown> | null; proposed_change: string; predicted_improvement: string; tradeoff: string;
+  verification: string; confidence: number; method: string; status: string; rejection_reason: string | null;
+}
+
+export interface CandidateCase {
+  case_key: string; partition: string; rung: number; mode: string; trace_id: string | null; status: string;
+  passed: boolean | null; correctness: string | null; failure_category: string | null; latency_ms: number | null;
+  replay_id: string | null;
+}
+
+export interface Candidate {
+  candidate_id: string; name: string; role: string; status: string; diff: Record<string, { from: unknown; to: unknown }>;
+  config: Record<string, unknown>; config_hash: string; hypothesis_id: string | null;
+  target_outcome: { replay_id: string; passed: boolean | null; correctness: string | null; trace_id: string;
+    answer: string | null; mode: string; missing_facts: string[][] | null; status: string } | null;
+  scores: Record<string, { cases: number; paired?: Paired; metrics: SideMetrics } | Record<string, unknown>>;
+  elimination: { stage: string; reason: string } | null; validation_errors: string[]; cases: CandidateCase[];
+  holdout_evaluations: number;
+}
+
+export interface Recommendation {
+  decision: string; family: string | null; what_was_wrong: string | null; primary_finding: Finding | null;
+  policy: { decision: string; reason: string; gates: Gate[] };
+  evidence?: { optimization: { paired: Paired; baseline: SideMetrics; candidate: SideMetrics };
+    holdout: { paired: Paired | null; baseline: SideMetrics; candidate: SideMetrics; cases: number };
+    latency_change_pct: number | null; target_fixed: boolean | null; metric: string };
+  tried: { candidate_id: string; name: string; status: string; diff: Record<string, { from: unknown; to: unknown }>;
+    target: Candidate["target_outcome"]; elimination: { stage: string; reason: string } | null }[];
+  finalist: { candidate_id: string; name: string; diff: Record<string, { from: unknown; to: unknown }>; config: Record<string, unknown> } | null;
+  improved_cases: string[]; regressed_cases: string[]; caveats: string[];
+  stop: { reason: string; decision: string; code: string } | null; ranking_rule: string; requires_human_approval: boolean;
+}
+
+export interface ExecSummary {
+  execution_id: string; trace_id: string | null; status: string; error_category: string | null; answer: string | null;
+  abstained: boolean | null; grounding: string | null; citations: { passage_id: string; raw_passage_id?: string; exists: boolean;
+    retrieved_in_run: boolean; supported: boolean; format_issue?: boolean; claim: string }[];
+  retrieved_passage_ids: string[]; passages_used: string[] | null; queries: string[] | null; passed: boolean | null;
+  correctness: string | null; failure_category: string | null; missing_facts: string[][] | null;
+  retrieval_metrics: Record<string, number | null> | null; tool_calls: number; llm_calls: number;
+  input_tokens: number | null; output_tokens: number | null; latency_ms: number | null; node_path: string[];
+}
+
+export interface ReplayRecord {
+  replay_id: string; mode: string; status: string; source_trace_id: string; source_execution_id: string | null;
+  source_config_hash: string; candidate_config_hash: string | null; config_diff: Record<string, { from: unknown; to: unknown }>;
+  new_execution_id: string | null; new_trace_id: string | null; autopilot_job_id: string | null;
+  error_category: string | null; error_message: string | null; created_at: string; finished_at: string | null;
+  verdict: string | null; provenance?: Record<string, unknown>; reconstruction?: Record<string, unknown> | null;
+  comparison?: { case: { case_key: string; expected_answer: string | null } | null; original: ExecSummary; replay: ExecSummary;
+    verdict: string; config_diff: Record<string, { from: unknown; to: unknown }>; answer_changed: boolean; note: string } | null;
+}

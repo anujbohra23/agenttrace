@@ -57,7 +57,11 @@ class ScriptedProvider:
                                    "citations": [], "uncertainty": "high", "uncertainty_reason": "no evidence",
                                    "conflicting_evidence": None})
             claim = texts[0].split(":", 1)[-1].strip()[:300] if texts else "see passage"
-            return json.dumps({"answer": claim, "abstained": False,
+            answer = claim
+            if "Answer every part of the question explicitly" in user or "name each listed item explicitly" in user:
+                # Simulates a model that follows the completeness instruction: it covers every passage.
+                answer = " ".join(t.split(":", 1)[-1].strip() for t in texts[:4])[:2900]
+            return json.dumps({"answer": answer, "abstained": False,
                                "citations": [{"passage_id": ids[0], "claim": claim}], "uncertainty": "low",
                                "uncertainty_reason": "", "conflicting_evidence": None})
         if title == "LLMDiagnosis":

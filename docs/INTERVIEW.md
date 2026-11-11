@@ -84,3 +84,37 @@ statistics.
 **15. Trade-offs worth defending.** Own tracer vs SDK (D1). Postgres queue vs Celery (D4).
 Deterministic evaluation vs an LLM judge (D8). Rules-first diagnosis (D10). Relaxing provider schemas
 after a real runner crash (D3). Two evaluation modes, trading speed against end-to-end fidelity (D7).
+
+## v2: Autopilot talking points
+**What it is.** A bounded LangGraph optimizer that turns a recorded failure into tested, policy-gated configuration
+proposals, with a human approving promotion and rollback always available. It is *Observe → Diagnose → Improve →
+Verify → Approve*, not prompt rewriting.
+
+**Why it's credible.**
+* It honours deterministic evidence: it won't propose retrieval fixes when R22 shows the evidence was already in
+  context, and LLM proposals that contradict the records are rejected.
+* Every number links to a real trace.
+* Negative outcomes are first-class: two REJECTs on real runs, each of which exposed a real gap that was then fixed
+  with tests.
+
+**Replay design.** Reconstruction is read-only. A full replay is a new execution. A stage replay restores a
+checkpoint and re-runs only synthesis, behind an upstream-config hash. It never reuses a model response after a
+prompt change, and never reuses retrieval after a retrieval change.
+
+**Search.** Successive halving over nested seeded rungs, hard regression gates, a lexicographic ranking rule, then a
+held-out check. Budgets cover executions, LLM calls, tokens and wall clock, with concurrency fixed at 1 locally.
+
+**Statistics honesty.**
+* Optimization-set CIs are selection-biased.
+* Held-out results are only an estimate, and the partition's reuse is counted.
+* The multi-09 RECOMMEND shows *no regressions*, not general improvement (ceiling effect).
+* The latency drop is a prompt-cache artefact.
+
+**Governance.** Immutable versions, an optimistic-concurrency active pointer, an audit log, and approval only when the
+job's baseline equals the active config.
+
+**What I'd do next.**
+* Repeated runs per case for variance estimates, and larger rungs.
+* Query-planning parameters in the search space.
+* Authenticated approvals.
+* Replay contracts for external agents.
