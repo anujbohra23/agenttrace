@@ -72,7 +72,7 @@ export default function DiagnosisPage({ params }: { params: Promise<{ id: string
       <Link href="/diagnoses" className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-fg"><ArrowLeft className="h-3 w-3" />Diagnoses</Link>
       <PageHeader eyebrow="Diagnosis workspace" title={data.target?.input_preview ?? "Diagnosis"}
         description={<span className="flex flex-wrap items-center gap-2">Run <Link href={`/runs/${data.target_trace_id}`} className="text-accent hover:underline">trace <span className="font-mono">{data.target_trace_id.slice(0, 8)}</span></Link> · <StatusBadge status={data.target?.status} /><SyntheticBadge fault={data.target?.synthetic_fault} /></span>}
-        right={<>{data.investigator_trace_id && <ButtonLink href={`/runs/${data.investigator_trace_id}`} size="sm"><ScrollText className="h-3.5 w-3.5" />Investigator&apos;s own trace</ButtonLink>}<StatusBadge status={data.status} /></>} />
+        right={<>{r?.failure_observed && <ButtonLink href={`/autopilot?trace=${data.target_trace_id}`} size="sm" variant="primary">Test this hypothesis</ButtonLink>}{data.investigator_trace_id && <ButtonLink href={`/runs/${data.investigator_trace_id}`} size="sm"><ScrollText className="h-3.5 w-3.5" />Investigator&apos;s own trace</ButtonLink>}<StatusBadge status={data.status} /></>} />
 
       {isActive(data.status) && <Card className="p-6 text-sm text-muted">The Failure Investigator is gathering evidence from the trace… (deterministic diagnoses finish in about a second; model-assisted ones take 20–60 s)</Card>}
       {data.status === "FAILED" && <ErrorBox error={{ message: data.error_message ?? "unknown error" }} title="The diagnosis itself failed" />}

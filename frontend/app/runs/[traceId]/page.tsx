@@ -13,6 +13,7 @@ import SpanTree, { kindLabel } from "@/components/SpanTree";
 import SpanInspector from "@/components/SpanInspector";
 import AnswerPanel from "@/components/AnswerPanel";
 import EvaluatePanel from "@/components/EvaluatePanel";
+import ReplayPanel from "@/components/autopilot/ReplayPanel";
 
 export default function TracePage({ params }: { params: Promise<{ traceId: string }> }) {
   const { traceId } = use(params);
@@ -143,6 +144,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
             </ul>
           </Card>
           {data.execution && !running && <EvaluatePanel executionId={data.execution.execution_id} evaluation={t.evaluation} />}
+          {t.agent_id === "research_agent" && !running && <ReplayPanel traceId={t.trace_id} failed={t.status !== "COMPLETED" || t.error_span_count > 0 || t.evaluation?.passed === false} />}
           {data.diagnoses.length > 0 && (
             <Card>
               <CardHeader title="Diagnoses of this run" />

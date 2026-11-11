@@ -47,6 +47,8 @@ class ExecutionCreate(BaseModel):
     input: dict[str, Any]
     config: dict[str, Any] = Field(default_factory=dict)
     idempotency_key: str | None = Field(default=None, max_length=128)
+    use_active_config: bool = Field(default=True, description="start from the active registry version; "
+                                    "`config` keys override it (the run is then not attributed to that version)")
 
 
 def execution_json(ex: Execution) -> dict[str, Any]:
@@ -54,6 +56,7 @@ def execution_json(ex: Execution) -> dict[str, Any]:
             "input": ex.input, "config": ex.config, "config_hash": ex.config_hash, "output": ex.output,
             "error_category": ex.error_category, "error_message": ex.error_message, "trace_id": ex.trace_id,
             "synthetic_fault": ex.synthetic_fault, "eval_run_id": ex.eval_run_id,
+            "config_version_id": ex.config_version_id,
             "created_at": ex.created_at, "started_at": ex.started_at, "finished_at": ex.finished_at}
 
 
@@ -67,8 +70,12 @@ def start_execution(body: ExecutionCreate, db: Session = Depends(get_db),
                     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> dict[str, Any]:
     """Queue an execution. Returns immediately; poll GET /executions/{id}. Retries with the same
     Idempotency-Key return the original execution instead of starting a duplicate."""
+    from app.registry.service import resolve_run_config
+
     try:
-        ex, created = create_execution(db, body.agent_id, body.input, body.config,
+        cfg, version_id = (resolve_run_config(db, body.agent_id, body.config) if body.use_active_config
+                           else (body.config, None))
+        ex, created = create_execution(db, body.agent_id, body.input, cfg, config_version_id=version_id,
                                        idempotency_key=idempotency_key or body.idempotency_key)
     except ExecutionRequestError as exc:
         raise request_error(exc) from exc

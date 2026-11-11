@@ -66,6 +66,13 @@ const LABELS: Record<string, string> = {
   budget_exhaustion: "Budget exhaustion", rate_limit: "Rate limit",
   candidate_better: "Candidate better", baseline_better: "Baseline better",
   no_significant_difference: "No significant difference", insufficient_data: "Insufficient data", incomplete: "Incomplete",
+  RECOMMEND: "Recommend", REJECT: "Reject", INCONCLUSIVE: "Inconclusive", NEEDS_MORE_EVIDENCE: "Needs more evidence",
+  AWAITING_REVIEW: "Awaiting review", stage_synthesis: "Stage replay (synthesis)", full: "Full replay",
+  reconstruction: "Reconstruction", retrieval_probe: "Retrieval probe", fixed: "Fixed", broke: "Broke",
+  same_outcome: "Same outcome", not_scored: "Not scored", synthesis: "Synthesis", retrieval: "Retrieval",
+  citation_format: "Citation format", abstention: "Abstention", grounding: "Grounding", tool_policy: "Tool policy",
+  infrastructure: "Infrastructure", fix_failure: "Fix the failure", improve_grounding: "Improve grounding",
+  reduce_retrieval_misses: "Reduce retrieval misses",
 };
 
 export function label(key: string | null | undefined): string {

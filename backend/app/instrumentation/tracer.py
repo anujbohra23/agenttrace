@@ -93,8 +93,9 @@ class ActiveSpan:
         """End the span. Returns False (and does nothing) if it was already ended."""
         with self._lock:
             if self._ended:
-                self._tracer.duplicate_end_count += 1
-                log.warning("duplicate span end ignored", extra={"span_id": self.span_id})
+                if not self._tracer._finished:
+                    self._tracer.duplicate_end_count += 1
+                    log.warning("duplicate span end ignored", extra={"span_id": self.span_id})
                 return False
             self._ended = True
         rec = self.record
@@ -116,6 +117,7 @@ class Tracer:
         self.sink = sink
         self.preview_limit = preview_limit
         self.duplicate_end_count = 0
+        self.late_span_count = 0  # spans started/ended after the trace finished (e.g. abandoned timed-out tools)
         self.root: ActiveSpan | None = None
         self._sequence = 0
         self._seq_lock = threading.Lock()
@@ -184,6 +186,12 @@ class Tracer:
             input_preview=to_preview(input, self.preview_limit),
         )
         handle = ActiveSpan(self, record, time.perf_counter())
+        if self._finished:
+            # The trace is closed (e.g. a timed-out tool thread kept running). Never write into a finished
+            # trace: keep the handle usable for the caller but do not persist it.
+            self.late_span_count += 1
+            handle._ended = True
+            return handle
         if self.root is None and parent is None:
             self.root = handle
         self.counters["spans"] += 1
@@ -211,6 +219,10 @@ class Tracer:
             _current_span.reset(token)
 
     def _emit_span_end(self, rec: SpanRecord) -> None:
+        if self._finished:
+            self.late_span_count += 1
+            log.warning("span ended after its trace finished; dropped", extra={"span_id": rec.span_id})
+            return
         if rec.status == SpanStatus.ERROR:
             self.counters["error"] += 1
         if rec.kind == SpanKind.LLM:

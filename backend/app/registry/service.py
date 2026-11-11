@@ -1,0 +1,172 @@
+"""Configuration registry: immutable versions, an active pointer and an audit trail.
+
+* Versions are insert-only. The same config (by hash) is registered once and reused.
+* Activation changes only the ``agent_active_configs`` pointer, guarded by optimistic concurrency
+  (``expected_revision``) and a row lock, so two concurrent promotions cannot silently overwrite each other.
+* Rollback may only target a version that was previously active (approved).
+* Existing executions keep their own config snapshot; only future executions are affected.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.ids import new_id, stable_hash
+from app.db.models import AgentActiveConfig, AgentConfigVersion, ConfigAuditEvent
+from app.execution.agents import get_agent
+from app.execution.service import ExecutionRequestError
+
+ACTIVATING_EVENTS = ("baseline_activated", "promoted", "rolled_back")
+
+
+class ConcurrencyConflict(ExecutionRequestError):
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=409)
+
+
+def _validate(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    agent = get_agent(agent_id)
+    if agent is None:
+        raise ExecutionRequestError(f"unknown agent {agent_id!r}", status_code=404)
+    try:
+        return agent.config_model.model_validate(config).model_dump(mode="json")
+    except ValidationError as exc:
+        raise ExecutionRequestError("invalid configuration", details=exc.errors(include_url=False)) from exc
+
+
+def _prompt_hashes(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    agent = get_agent(agent_id)
+    assert agent is not None
+    if agent.provenance is None:
+        return {}
+    return agent.provenance(agent.config_model.model_validate(config)).get("prompt_hashes", {})
+
+
+def register_version(session: Session, agent_id: str, config: dict[str, Any], *, source: str, actor: str,
+                     parent_id: str | None = None, job_id: str | None = None, note: str | None = None,
+                     evaluation_refs: dict[str, Any] | None = None) -> tuple[AgentConfigVersion, bool]:
+    cfg = _validate(agent_id, config)
+    h = stable_hash(cfg)
+    existing = session.scalar(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id,
+                                                               AgentConfigVersion.config_hash == h))
+    if existing is not None:
+        return existing, False
+    agent = get_agent(agent_id)
+    assert agent is not None
+    nxt = (session.scalar(select(func.max(AgentConfigVersion.version))
+                          .where(AgentConfigVersion.agent_id == agent_id)) or 0) + 1
+    v = AgentConfigVersion(id=new_id(), agent_id=agent_id, version=nxt, parent_id=parent_id, config=cfg,
+                           config_hash=h, prompt_hashes=_prompt_hashes(agent_id, cfg), agent_version=agent.version,
+                           source=source, source_job_id=job_id, evaluation_refs=evaluation_refs or {}, note=note,
+                           created_by=actor)
+    session.add(v)
+    session.flush()
+    session.add(ConfigAuditEvent(agent_id=agent_id, event="registered", to_version_id=v.id, actor=actor,
+                                 reason=note, job_id=job_id))
+    return v, True
+
+
+def ensure_baseline(session: Session, agent_id: str) -> None:
+    """First boot: register the agent's default config as version 1 and activate it."""
+    agent = get_agent(agent_id)
+    if agent is None or session.get(AgentActiveConfig, agent_id) is not None:
+        return
+    v, _ = register_version(session, agent_id, agent.config_model().model_dump(mode="json"), source="baseline",
+                            actor="system", note="default configuration at registry creation")
+    session.add(AgentActiveConfig(agent_id=agent_id, version_id=v.id, revision=1))
+    session.add(ConfigAuditEvent(agent_id=agent_id, event="baseline_activated", to_version_id=v.id, actor="system",
+                                 reason="initial active configuration"))
+    session.flush()
+
+
+def get_active(session: Session, agent_id: str) -> tuple[AgentActiveConfig, AgentConfigVersion] | None:
+    act = session.get(AgentActiveConfig, agent_id)
+    if act is None:
+        return None
+    v = session.get(AgentConfigVersion, act.version_id)
+    assert v is not None
+    return act, v
+
+
+def _activate(session: Session, agent_id: str, version_id: str, expected_revision: int, *, event: str, actor: str,
+              reason: str | None, job_id: str | None) -> AgentActiveConfig:
+    act = session.scalar(select(AgentActiveConfig).where(AgentActiveConfig.agent_id == agent_id).with_for_update())
+    if act is None:
+        raise ExecutionRequestError("agent has no active configuration", status_code=404)
+    if act.revision != expected_revision:
+        raise ConcurrencyConflict(
+            f"active configuration changed (revision {act.revision}, expected {expected_revision}); reload and retry")
+    target = session.get(AgentConfigVersion, version_id)
+    if target is None or target.agent_id != agent_id:
+        raise ExecutionRequestError("unknown configuration version", status_code=404)
+    if act.version_id == version_id:
+        raise ExecutionRequestError("version is already active", status_code=409)
+    previous = act.version_id
+    act.version_id, act.revision, act.updated_at = version_id, act.revision + 1, datetime.now(UTC)
+    session.add(ConfigAuditEvent(agent_id=agent_id, event=event, from_version_id=previous, to_version_id=version_id,
+                                 actor=actor, reason=reason, job_id=job_id))
+    session.flush()
+    return act
+
+
+def promote(session: Session, agent_id: str, version_id: str, *, expected_revision: int, actor: str,
+            reason: str | None = None, job_id: str | None = None) -> AgentActiveConfig:
+    return _activate(session, agent_id, version_id, expected_revision, event="promoted", actor=actor,
+                     reason=reason, job_id=job_id)
+
+
+def rollback(session: Session, agent_id: str, to_version_id: str, *, expected_revision: int, actor: str,
+             reason: str | None = None) -> AgentActiveConfig:
+    was_active = session.scalar(select(func.count()).select_from(ConfigAuditEvent).where(
+        ConfigAuditEvent.agent_id == agent_id, ConfigAuditEvent.to_version_id == to_version_id,
+        ConfigAuditEvent.event.in_(ACTIVATING_EVENTS)))
+    if not was_active:
+        raise ExecutionRequestError("rollback target must be a previously active (approved) version", status_code=422)
+    return _activate(session, agent_id, to_version_id, expected_revision, event="rolled_back", actor=actor,
+                     reason=reason, job_id=None)
+
+
+def resolve_run_config(session: Session, agent_id: str, overrides: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Config for an ordinary run: the active version plus explicit overrides.
+    Returns (config, config_version_id); the version id is None when overrides change the config."""
+    active = get_active(session, agent_id)
+    if active is None:
+        return overrides, None
+    _, v = active
+    merged = {**v.config, **overrides}
+    return merged, (v.id if _validate(agent_id, merged) == v.config else None)
+
+
+def history(session: Session, agent_id: str) -> dict[str, Any]:
+    versions = list(session.scalars(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id)
+                                    .order_by(AgentConfigVersion.version.desc())))
+    events = list(session.scalars(select(ConfigAuditEvent).where(ConfigAuditEvent.agent_id == agent_id)
+                                  .order_by(ConfigAuditEvent.id.desc()).limit(200)))
+    active = session.get(AgentActiveConfig, agent_id)
+    ever_active = {e.to_version_id for e in events if e.event in ACTIVATING_EVENTS and e.to_version_id}
+    return {"active": None if active is None else {"version_id": active.version_id, "revision": active.revision,
+                                                   "updated_at": active.updated_at},
+            "versions": [version_json(v, active_id=active.version_id if active else None, ever_active=ever_active)
+                         for v in versions],
+            "events": [{"id": e.id, "event": e.event, "from_version_id": e.from_version_id,
+                        "to_version_id": e.to_version_id, "actor": e.actor, "reason": e.reason, "job_id": e.job_id,
+                        "created_at": e.created_at} for e in events]}
+
+
+def version_json(v: AgentConfigVersion, *, active_id: str | None = None, ever_active: set[str] | None = None,
+                 parent_config: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"version_id": v.id, "agent_id": v.agent_id, "version": v.version, "parent_id": v.parent_id,
+            "config": v.config, "config_hash": v.config_hash, "prompt_hashes": v.prompt_hashes,
+            "agent_version": v.agent_version, "source": v.source, "source_job_id": v.source_job_id,
+            "evaluation_refs": v.evaluation_refs, "note": v.note, "created_by": v.created_by,
+            "created_at": v.created_at, "is_active": v.id == active_id,
+            "was_approved": bool(ever_active and v.id in ever_active)}
+
+
+def config_diff(a: dict[str, Any], b: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {k: {"from": a.get(k), "to": b.get(k)} for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)}

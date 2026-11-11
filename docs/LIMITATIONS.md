@@ -64,3 +64,21 @@
 ## Not implemented
 * Cancellation, a pricing table for hosted models, OTLP, an LLM-as-judge (deliberately), auth,
   horizontal scaling, and a CI pipeline.
+
+## v2: Autopilot
+* Only the research agent is optimizable (declared search space and replay contract). SDK-instrumented agents are
+  observable only.
+* The search space is a small set of discrete parameters plus registered instruction blocks. Query planning,
+  arbitrary prompts and model choice outside the declared list are not searched (see multi-05).
+* Real optimization evidence is small: a 30/16 partition, rungs of 3 and 6 cases, a 6-case held-out check, one run per case.
+  Ceiling effects mean regression checks often show non-inferiority only. With tiny rungs, ties are broken by noisy
+  latency.
+* Stage-replay latency benefits from provider prompt-prefix caching; do not read it as speed-up.
+* Held-out reuse is counted and warned about, but not prevented.
+* Checkpoints exist only for runs on agent ≥ 1.2.0; older traces support full replay only. A full replay of a pre-v2
+  playground trace needs an explicit `acknowledge_unverified_corpus`, because its corpus version was not recorded.
+* Approvals and rollbacks are local actions by a self-declared actor; there is no authentication or real change
+  management. There is no override flow for promoting non-RECOMMEND jobs.
+* Autopilot jobs run on the single batch lane; a long job delays evaluation runs and experiments.
+* A tool thread that times out keeps running until it finishes; its late spans are now dropped (counted
+  in `late_span_count`) instead of being written into the finished trace.

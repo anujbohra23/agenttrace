@@ -47,7 +47,8 @@ def validate_request(agent_id: str, inp: dict[str, Any], config: dict[str, Any])
 
 def create_execution(session: Session, agent_id: str, inp: dict[str, Any], config: dict[str, Any], *,
                      idempotency_key: str | None = None, eval_run_id: str | None = None,
-                     eval_case_id: str | None = None, enqueue: bool = True) -> tuple[Execution, bool]:
+                     eval_case_id: str | None = None, enqueue: bool = True,
+                     config_version_id: str | None = None) -> tuple[Execution, bool]:
     """Create an execution. Returns (execution, created). Same idempotency key -> same execution."""
     agent, parsed_in, parsed_cfg = validate_request(agent_id, inp, config)
     cfg = parsed_cfg.model_dump(mode="json")
@@ -55,13 +56,20 @@ def create_execution(session: Session, agent_id: str, inp: dict[str, Any], confi
     if idempotency_key:
         existing = session.scalar(select(Execution).where(Execution.idempotency_key == idempotency_key))
         if existing is not None:
-            if existing.agent_id != agent_id or existing.input != in_json or existing.config != cfg:
+            # Normalise the stored config through the current schema: runs recorded before a config field
+            # existed must still match an identical retry (new fields take their defaults).
+            try:
+                stored_cfg = agent.config_model.model_validate(existing.config).model_dump(mode="json")
+            except ValidationError:
+                stored_cfg = existing.config
+            if existing.agent_id != agent_id or existing.input != in_json or stored_cfg != cfg:
                 raise ExecutionRequestError("idempotency key reused with a different request", status_code=409)
             return existing, False
     ex = Execution(
         id=new_id(), agent_id=agent_id, agent_version=agent.version, idempotency_key=idempotency_key,
         status="PENDING", input=in_json, config=cfg, config_hash=stable_hash(cfg),
         eval_run_id=eval_run_id, eval_case_id=eval_case_id, synthetic_fault=cfg.get("fault"),
+        config_version_id=config_version_id,
     )
     session.add(ex)
     session.flush()
@@ -74,7 +82,26 @@ def _status_for(exc: BaseException) -> TraceStatus:
     return TraceStatus.TIMED_OUT if isinstance(exc, ExecutionDeadlineError) else TraceStatus.FAILED
 
 
-def run_execution(factory: sessionmaker[Session], execution_id: str, *, experiment_id: str | None = None) -> str:
+def _checkpoint_saver(factory: sessionmaker[Session], execution_id: str, trace_id: str, agent_version: str,
+                      corpus_hash: str):
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from app.db.models import ReplayCheckpoint
+
+    def save(stage: str, state: dict[str, Any], upstream_hash: str) -> None:
+        try:
+            with session_scope(factory) as s:
+                s.execute(pg_insert(ReplayCheckpoint).values(
+                    id=new_id(), execution_id=execution_id, trace_id=trace_id, stage=stage,
+                    agent_version=agent_version, corpus_hash=corpus_hash, upstream_config_hash=upstream_hash,
+                    state=state).on_conflict_do_nothing(index_elements=["execution_id", "stage"]))
+        except Exception:  # checkpoints are an optimisation; never fail the run because of them
+            log.exception("checkpoint save failed", extra={"execution_id": execution_id})
+    return save
+
+
+def run_execution(factory: sessionmaker[Session], execution_id: str, *, experiment_id: str | None = None,
+                  resume_state: dict[str, Any] | None = None, trace_attributes: dict[str, Any] | None = None) -> str:
     """Run a PENDING execution to completion. Safe to call twice: the second call is a no-op."""
     settings = get_settings()
     trace_id = new_trace_id()
@@ -96,25 +123,37 @@ def run_execution(factory: sessionmaker[Session], execution_id: str, *, experime
     agent = get_agent(agent_id)
     assert agent is not None
     config = agent.config_model.model_validate(cfg)
+    provenance = agent.provenance(config) if agent.provenance else {}
     record = TraceRecord(
         trace_id=trace_id, agent_id=agent_id, agent_version=agent.version, name=f"{agent.name}",
         started_at=now, execution_id=execution_id, experiment_id=experiment_id, eval_run_id=eval_run_id,
         input_preview=to_preview(inp.get("question", inp), settings.max_preview_chars),
         model_provider="ollama" if agent.uses_llm else None, model_name=agent.model_name(config),
         config=cfg, synthetic_fault=fault,
+        attributes={"provenance": provenance, "config_hash": stable_hash(cfg), **(trace_attributes or {})},
     )
     tracer = Tracer(record, DbTraceSink(factory), preview_limit=settings.max_preview_chars)
+    from app.execution.context import ExecutionContext, current_execution
+
+    ectx = ExecutionContext(
+        execution_id=execution_id, trace_id=trace_id, resume_state=resume_state, provenance=provenance,
+        save_checkpoint=(_checkpoint_saver(factory, execution_id, trace_id, provenance.get("agent_version", ""),
+                                           provenance.get("corpus_hash", "")) if provenance else None))
+    ctx_token = current_execution.set(ectx)
     log.info("execution started", extra={"execution_id": execution_id, "trace_id": trace_id, "agent": agent_id})
     output: dict[str, Any] | None = None
     error: BaseException | None = None
     try:
         with tracer.span(f"agent.{agent_id}", SpanKind.AGENT, input=inp,
                          attributes={"agent_version": agent.version, "config_hash": stable_hash(cfg),
-                                     "synthetic_fault": fault}) as root:
+                                     "synthetic_fault": fault, "provenance": provenance,
+                                     "replay": (trace_attributes or {}).get("replay")}) as root:
             output = agent.runner(inp, config, tracer)
             root.set_output({k: output[k] for k in list(output)[:6]})
     except Exception as exc:  # recorded, classified and persisted; never reported as success
         error = exc
+    finally:
+        current_execution.reset(ctx_token)
     status = TraceStatus.COMPLETED if error is None else _status_for(error)
     category = classify_exception(error) if error is not None else None
     tracer.finish(status, error=error, category=category,

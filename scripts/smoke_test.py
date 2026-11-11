@@ -82,6 +82,19 @@ def main() -> None:
         span_ids = {s["span_id"] for s in c.get(f"/traces/{f['trace_id']}").json()["spans"]}
         check(set(p.get("evidence_span_ids", [])) <= span_ids, "diagnosis evidence references real spans")
 
+    if not args.skip_llm:
+        print("3b. v2: reconstruction, stage-scoped replay, registry")
+        rec = c.post("/replays", json={"trace_id": ex["trace_id"], "mode": "reconstruction"}).json()
+        check(rec["status"] == "COMPLETED" and rec["new_execution_id"] is None, "reconstruction made no new execution")
+        rp = c.post("/replays", json={"trace_id": ex["trace_id"], "mode": "stage_synthesis",
+                                      "config_overrides": {"synthesis_instructions": ["enumerate_specifics"]}}).json()
+        rp = wait(c, f"/replays/{rp['replay_id']}", lambda b: b["status"] not in ("PENDING", "RUNNING"), 180)
+        cmp = rp["comparison"]
+        check(rp["status"] == "COMPLETED" and cmp["replay"]["node_path"] == ["node.synthesize", "node.verify"],
+              f"stage replay re-ran only synthesis+verify ({cmp['verdict']})")
+        act = c.get("/agents/research_agent/active-configuration").json()
+        check(act["version"] >= 1 and act["revision"] >= 1, f"active configuration v{act['version']} (rev {act['revision']})")
+
     print("4. retrieval experiment (no LLM)")
     e = c.post("/experiments", json={"name": f"smoke {key}", "dataset_id": ds["kestrel-qa"], "mode": "retrieval",
                                      "baseline_config": {"retrieval_strategy": "bm25"},

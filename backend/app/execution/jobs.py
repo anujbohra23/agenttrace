@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Job
 
-INTERACTIVE_KINDS = ("execution", "diagnosis")
-BATCH_KINDS = ("eval_run", "experiment")
+INTERACTIVE_KINDS = ("execution", "diagnosis", "replay")
+BATCH_KINDS = ("eval_run", "experiment", "autopilot")
 
 
 @dataclass

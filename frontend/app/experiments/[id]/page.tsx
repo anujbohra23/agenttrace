@@ -80,6 +80,10 @@ export default function ExperimentPage({ params }: { params: Promise<{ id: strin
       {data.error_message && <div className="mb-5 flex items-start gap-3"><div className="flex-1"><ErrorBox error={{ message: data.error_message }} title="Experiment incomplete — results below are partial and must not be read as a fair comparison" /></div>
         {data.status === "FAILED" && <Button onClick={async () => { await api.post(`/experiments/${id}/resume`, {}); reload(); }}>Resume (keeps scored cases)</Button>}</div>}
 
+      {c && data.mode === "agent" && (() => {
+        const fail = c.cases.find((x) => x.classification === "regressed" && x.candidate?.trace_id) ?? c.cases.find((x) => x.candidate?.passed === false && x.candidate?.trace_id);
+        return fail ? <div className="mb-5"><InfoNote>The candidate arm still fails <span className="font-mono">{fail.case_key}</span>. <Link className="text-accent hover:underline" href={`/autopilot?trace=${fail.candidate!.trace_id}`}>Optimize configuration with Autopilot →</Link></InfoNote></div> : null;
+      })()}
       {c && <>
         <div className="mb-5 grid gap-5 lg:grid-cols-3">
           <Card className="p-5 lg:col-span-1">

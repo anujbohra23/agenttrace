@@ -136,3 +136,14 @@ and the experiment was resumed through `POST /api/experiments/{id}/resume`.
 * Batch span writes (or use COPY) and partition `spans` by time. Move the read model to ClickHouse at high volume.
 * Serve models behind vLLM/TGI with real concurrency. Add a pricing table so cost can be estimated for hosted APIs.
 * Add an OTLP exporter/receiver for interoperability, and auth/multi-tenancy (neither exists today).
+
+## v2: Autopilot, replay, registry, SDK
+See [AUTOPILOT_ARCHITECTURE.md](AUTOPILOT_ARCHITECTURE.md) for the replay engine (reconstruction, full and stage-scoped
+replay with provenance), the Autopilot Optimizer LangGraph workflow, budgeted successive-halving search, partitions,
+promotion policy, the configuration registry and the SDK. New tables:
+* `agent_config_versions`, `agent_active_configs`, `config_audit_events`;
+* `replays`, `replay_checkpoints`;
+* `dataset_partitions`;
+* `autopilot_jobs`, `autopilot_events`, `autopilot_hypotheses`, `autopilot_candidates`, `autopilot_case_results`.
+
+Plus `executions.config_version_id`. New worker job kinds: `replay` (interactive lane) and `autopilot` (batch lane).

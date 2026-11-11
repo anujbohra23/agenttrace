@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
+from app.core.ids import stable_hash
 from app.execution.runtime import get_provider, get_retrieval_engine
 from app.instrumentation.tracer import Tracer
 from app.retrieval.pipeline import RetrievalStrategy
@@ -33,6 +34,7 @@ class AgentDefinition:
     graph_nodes: list[str] = field(default_factory=list)
     uses_llm: bool = True
     user_runnable: bool = True
+    provenance: Callable[[BaseModel], dict[str, Any]] | None = None
 
     def model_name(self, config: BaseModel) -> str | None:
         return getattr(config, "model", None) if self.uses_llm else None
@@ -42,10 +44,32 @@ class AgentDefinition:
 
 
 def _run_research(inp: dict[str, Any], config: BaseModel, tracer: Tracer) -> dict[str, Any]:
-    from research_agent.graph import run_research
+    from app.execution.context import current_execution
+    from research_agent.graph import run_research, upstream_config
 
+    ectx = current_execution.get()
+    on_checkpoint = None
+    if ectx is not None and ectx.save_checkpoint is not None:
+        save = ectx.save_checkpoint
+        upstream = stable_hash(upstream_config(config.model_dump(mode="json")))
+
+        def on_checkpoint(state: dict[str, Any]) -> None:
+            save("pre_synthesis", state, upstream)
     return run_research(inp["question"], config, tracer=tracer, provider=get_provider(),  # type: ignore[arg-type]
-                        provider_base_url=get_settings().ollama_base_url, engine=get_retrieval_engine())
+                        provider_base_url=get_settings().ollama_base_url, engine=get_retrieval_engine(),
+                        on_checkpoint=on_checkpoint, resume_state=ectx.resume_state if ectx else None)
+
+
+def research_provenance(config: BaseModel) -> dict[str, Any]:
+    from research_agent.config import AGENT_VERSION
+    from research_agent.prompts import prompt_versions
+
+    s = get_settings()
+    return {"agent_version": AGENT_VERSION, "corpus_hash": get_retrieval_engine().corpus.content_hash,
+            "embedding_model": s.embedding_model, "reranker_model": s.reranker_model,
+            "llm_provider": "ollama", "llm_model": getattr(config, "model", None),
+            "prompt_hashes": prompt_versions(getattr(config, "prompt_variant", "v1"),
+                                             getattr(config, "synthesis_instructions", []))}
 
 
 # ---- retrieval probe ---------------------------------------------------------------------
@@ -83,7 +107,7 @@ def _build_registry() -> dict[str, AgentDefinition]:
                         "corpus, synthesises a cited answer with a local LLM and deterministically verifies "
                         "its citations.",
             config_model=ResearchAgentConfig, input_model=QuestionInput, runner=_run_research,
-            graph_nodes=GRAPH_NODES,
+            graph_nodes=GRAPH_NODES, provenance=research_provenance,
         ),
         "retrieval_probe": AgentDefinition(
             id="retrieval_probe", name="Retrieval Probe", version="1.0.0",

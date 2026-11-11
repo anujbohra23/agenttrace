@@ -137,3 +137,16 @@ def test_redaction_patterns(raw: str, leak: str) -> None:
 
 def test_preview_none_stays_none() -> None:
     assert to_preview(None, 100) is None
+
+
+def test_spans_after_trace_finished_are_dropped_not_persisted() -> None:
+    """Regression: a timed-out tool thread kept running and wrote spans into a finished trace."""
+    tracer, sink = make_tracer()
+    with tracer.span("root", SpanKind.AGENT):
+        pass
+    tracer.finish(TraceStatus.FAILED)
+    n_events = len(sink.events)
+    with tracer.span("late.retrieval", SpanKind.RETRIEVAL) as late:
+        late.set_output("x")
+    assert len(sink.events) == n_events and late.span_id not in sink.spans
+    assert tracer.late_span_count == 1 and tracer.duplicate_end_count == 0

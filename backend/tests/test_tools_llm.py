@@ -198,3 +198,29 @@ def test_classify_raw_transport_errors() -> None:
 
     assert classify_exception(httpx.RemoteProtocolError("disconnected")) == ErrorCategory.PROVIDER_CONNECTION
     assert classify_exception(httpx.ReadTimeout("slow")) == ErrorCategory.PROVIDER_TIMEOUT
+
+
+def _untyped(schema, defs, path="") -> list[str]:
+    bad = []
+    if isinstance(schema, dict):
+        props = schema.get("properties") or {}
+        for k, v in props.items():
+            v2 = defs.get(v["$ref"].split("/")[-1], {}) if "$ref" in v else v
+            if not any(key in v2 for key in ("type", "anyOf", "enum", "allOf", "properties")):
+                bad.append(f"{path}.{k}")
+            bad += _untyped(v2, defs, f"{path}.{k}")
+        if "items" in schema:
+            it = schema["items"]
+            bad += _untyped(defs.get(it["$ref"].split("/")[-1], {}) if "$ref" in it else it, defs, f"{path}[]")
+    return bad
+
+
+def test_every_llm_output_schema_is_fully_typed() -> None:
+    """Regression: Ollama rejects schemas with untyped properties ("invalid JSON schema in format")."""
+    from app.autopilot.optimizer import LLMProposals
+    from app.diagnosis.schemas import LLMDiagnosis
+    from research_agent.schemas import DraftAnswer, EvidenceAssessment, TaskPlan
+
+    for model in (LLMProposals, LLMDiagnosis, DraftAnswer, EvidenceAssessment, TaskPlan):
+        sch = provider_schema(model.model_json_schema())
+        assert _untyped(sch, sch.get("$defs", {})) == [], model.__name__

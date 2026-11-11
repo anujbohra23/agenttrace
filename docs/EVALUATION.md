@@ -178,3 +178,7 @@ with a latency comparison that was invalid. The table above is the repaired meas
 * The full-agent experiment ran once (temperature 0, fixed seed). Re-runs reproduced labels for 14/14
   repaired cases, but this is not a variance study.
 * Correctness is phrase matching (it can produce false negatives); grounding is lexical, not entailment.
+
+## v2: Autopilot results
+Optimization methodology and the real-model Autopilot runs (multi-09 synthesis repair: REJECT then RECOMMEND;
+multi-05 retrieval miss: REJECT twice) are documented in [AUTOPILOT_EVALUATION.md](AUTOPILOT_EVALUATION.md).

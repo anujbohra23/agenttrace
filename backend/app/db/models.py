@@ -90,6 +90,9 @@ class Execution(Base):
     )
     eval_case_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     synthetic_fault: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    # Registry version this execution's config came from (NULL = explicit config / pre-registry run)
+    config_version_id: Mapped[str | None] = mapped_column(
+        ForeignKey("agent_config_versions.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -314,3 +317,230 @@ class Job(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+# =============================================================================================
+# v2: configuration registry, replay, partitions, Autopilot
+# =============================================================================================
+
+
+class AgentConfigVersion(Base):
+    """Immutable configuration version. Rows are never updated after insert."""
+
+    __tablename__ = "agent_config_versions"
+    __table_args__ = (UniqueConstraint("agent_id", "version"), UniqueConstraint("agent_id", "config_hash"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    parent_id: Mapped[str | None] = mapped_column(ForeignKey("agent_config_versions.id"), nullable=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    config_hash: Mapped[str] = mapped_column(String(16))
+    prompt_hashes: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    agent_version: Mapped[str] = mapped_column(String(32))
+    source: Mapped[str] = mapped_column(String(24))  # baseline | optimization | manual
+    source_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    evaluation_refs: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentActiveConfig(Base):
+    """Pointer to the active version; ``revision`` provides optimistic concurrency."""
+
+    __tablename__ = "agent_active_configs"
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"), primary_key=True)
+    version_id: Mapped[str] = mapped_column(ForeignKey("agent_config_versions.id"))
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ConfigAuditEvent(Base):
+    __tablename__ = "config_audit_events"
+    __table_args__ = (Index("ix_config_audit_agent_at", "agent_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"))
+    event: Mapped[str] = mapped_column(String(24))  # registered | promoted | rolled_back | rejected
+    from_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    to_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    actor: Mapped[str] = mapped_column(String(64))
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Replay(Base):
+    __tablename__ = "replays"
+    __table_args__ = (Index("ix_replays_source", "source_trace_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(24))  # reconstruction | full | stage_synthesis
+    status: Mapped[str] = mapped_column(String(16), default="PENDING")
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    source_trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id"))
+    source_execution_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    source_config_hash: Mapped[str] = mapped_column(String(16))
+    candidate_config: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    candidate_config_hash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    config_diff: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    checkpoint_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    new_execution_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    new_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    reconstruction: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    comparison: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    autopilot_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    error_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReplayCheckpoint(Base):
+    """Pre-synthesis agent state captured during a run (enables stage-scoped replay)."""
+
+    __tablename__ = "replay_checkpoints"
+    __table_args__ = (UniqueConstraint("execution_id", "stage"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    execution_id: Mapped[str] = mapped_column(ForeignKey("executions.id", ondelete="CASCADE"))
+    trace_id: Mapped[str] = mapped_column(String(32))
+    stage: Mapped[str] = mapped_column(String(32))  # pre_synthesis
+    agent_version: Mapped[str] = mapped_column(String(32))
+    corpus_hash: Mapped[str] = mapped_column(String(32))
+    upstream_config_hash: Mapped[str] = mapped_column(String(16))  # hash of config fields that shaped the state
+    state: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DatasetPartition(Base):
+    """Immutable split of a dataset into optimization / held-out cases."""
+
+    __tablename__ = "dataset_partitions"
+    __table_args__ = (UniqueConstraint("dataset_id", "name"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("eval_datasets.id"))
+    name: Mapped[str] = mapped_column(String(64))
+    seed: Mapped[int] = mapped_column(Integer)
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    optimization_keys: Mapped[list[Any]] = mapped_column(JsonType)
+    holdout_keys: Mapped[list[Any]] = mapped_column(JsonType)
+    partition_hash: Mapped[str] = mapped_column(String(64))
+    holdout_uses: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AutopilotJob(Base):
+    __tablename__ = "autopilot_jobs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"))
+    status: Mapped[str] = mapped_column(String(24), default="PENDING")
+    # PENDING | RUNNING | AWAITING_REVIEW | COMPLETED | FAILED  (COMPLETED = terminal w/o approval needed)
+    stage: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    source_trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id"))
+    source_execution_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target_case_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    goal: Mapped[str] = mapped_column(String(48))
+    allowed_dimensions: Mapped[list[Any]] = mapped_column(JsonType)
+    budget: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    budget_used: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    policy: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    partition_id: Mapped[str | None] = mapped_column(ForeignKey("dataset_partitions.id"), nullable=True)
+    baseline_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    baseline_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    diagnosis: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    pareto: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    recommendation: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    decision: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    review: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    optimizer_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    use_llm: Mapped[bool] = mapped_column(Boolean, default=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AutopilotEvent(Base):
+    __tablename__ = "autopilot_events"
+    __table_args__ = (Index("ix_autopilot_events_job_seq", "job_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="CASCADE"))
+    stage: Mapped[str] = mapped_column(String(48))
+    kind: Mapped[str] = mapped_column(String(24))  # stage_started | stage_completed | info | warning | error
+    message: Mapped[str] = mapped_column(Text)
+    data: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AutopilotHypothesis(Base):
+    __tablename__ = "autopilot_hypotheses"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="CASCADE"), index=True)
+    dimension: Mapped[str] = mapped_column(String(32))
+    observed_failure: Mapped[str] = mapped_column(Text)
+    evidence: Mapped[list[Any]] = mapped_column(JsonType, default=list)  # [{type, ref, note}]
+    proposed_change: Mapped[str] = mapped_column(Text)
+    predicted_improvement: Mapped[str] = mapped_column(Text)
+    tradeoff: Mapped[str] = mapped_column(Text)
+    verification: Mapped[str] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(Float)
+    method: Mapped[str] = mapped_column(String(24))  # deterministic | model_inferred
+    status: Mapped[str] = mapped_column(String(24), default="proposed")  # proposed | rejected | tested
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AutopilotCandidate(Base):
+    __tablename__ = "autopilot_candidates"
+    __table_args__ = (UniqueConstraint("job_id", "config_hash"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="CASCADE"), index=True)
+    hypothesis_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    name: Mapped[str] = mapped_column(String(120))
+    role: Mapped[str] = mapped_column(String(16))  # baseline | candidate
+    config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    config_hash: Mapped[str] = mapped_column(String(16))
+    diff: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    status: Mapped[str] = mapped_column(String(24), default="proposed")
+    # proposed | invalid | evaluating | eliminated | finalist | recommended | rejected
+    elimination: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    target_outcome: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    scores: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)  # per rung + holdout aggregates
+    validation_errors: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AutopilotCaseResult(Base):
+    """One (candidate, case) evaluation inside an Autopilot job: links to a real execution."""
+
+    __tablename__ = "autopilot_case_results"
+    __table_args__ = (UniqueConstraint("candidate_id", "case_key", "partition"),
+                      Index("ix_ap_case_results_job", "job_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="CASCADE"))
+    candidate_id: Mapped[str] = mapped_column(ForeignKey("autopilot_candidates.id", ondelete="CASCADE"))
+    case_key: Mapped[str] = mapped_column(String(64))
+    partition: Mapped[str] = mapped_column(String(16))  # target | optimization | holdout
+    rung: Mapped[int] = mapped_column(Integer, default=0)
+    replay_mode: Mapped[str] = mapped_column(String(24))  # full | stage_synthesis | retrieval_probe
+    execution_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    execution_status: Mapped[str] = mapped_column(String(16))
+    passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    correctness: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    failure_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
