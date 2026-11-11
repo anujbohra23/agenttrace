@@ -1,0 +1,64 @@
+[project]
+name = "agenttrace"
+version = "0.1.0"
+description = "AgentTrace: AI agent observability, evaluation, experimentation and failure diagnosis"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "pydantic>=2.9",
+  "pydantic-settings>=2.6",
+  "sqlalchemy>=2.0.36",
+  "alembic>=1.14",
+  "psycopg[binary]>=3.2",
+  "httpx>=0.28",
+  "langgraph>=0.2.60",
+  "numpy>=1.26",
+  "sentence-transformers>=3.3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.8", "mypy>=1.13"]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "../examples"]
+testpaths = ["tests"]
+timeout = 300
+markers = [
+  "db: requires the PostgreSQL test database",
+  "ml: loads sentence-transformers models (downloads on first run)",
+  "ollama: performs real LLM calls against a running Ollama server",
+]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-include = []
+src = [".", "../examples"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["B008", "RUF012", "SIM105", "E501", "RUF001", "UP047"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = ["$MYPY_CONFIG_FILE_DIR", "$MYPY_CONFIG_FILE_DIR/../examples"]
+packages = ["app", "research_agent"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
+no_implicit_optional = true
+plugins = ["pydantic.mypy"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# Code is run from source (PYTHONPATH=backend:examples); installing only resolves dependencies.
+packages = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["SIM117"]  # nested `with` blocks make span nesting explicit in tracer tests

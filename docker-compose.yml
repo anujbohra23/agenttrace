@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: agenttrace-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agenttrace}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agenttrace_local}
+      POSTGRES_DB: ${POSTGRES_DB:-agenttrace}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - agenttrace_pgdata:/var/lib/postgresql/data
+      - ./scripts/db-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agenttrace} -d ${POSTGRES_DB:-agenttrace}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  agenttrace_pgdata:

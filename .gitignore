@@ -13,3 +13,17 @@ build/
 coverage/
 *.pyc
 .DS_Store
+
+# Generated artifacts
+.cache/
+*.egg-info/
+*.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/.next/
+frontend/out/
+*.tmp.mjs
+
+# Per-run evaluation exports (generated; authoritative results live in PostgreSQL and docs/EVALUATION.md)
+evals/results/*.json

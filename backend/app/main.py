@@ -1,0 +1,122 @@
+"""FastAPI application factory."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.api import (
+    routes_agents,
+    routes_diagnoses,
+    routes_evals,
+    routes_experiments,
+    routes_system,
+    routes_traces,
+)
+from app.core.config import get_settings
+from app.core.logging import configure_logging
+from app.db.session import get_engine, get_session_factory, session_scope
+
+log = logging.getLogger("agenttrace")
+
+
+def _warm_models(app: FastAPI) -> None:
+    from app.execution.runtime import get_retrieval_engine
+
+    app.state.warm_status = {"state": "loading"}
+    try:
+        get_retrieval_engine().warm(rerank=True)
+        app.state.warm_status = {"state": "ready"}
+        log.info("retrieval models ready")
+    except Exception as exc:
+        app.state.warm_status = {"state": "error", "error": str(exc)[:300]}
+        log.exception("failed to load retrieval models")
+
+
+def build_worker(factory: Any) -> Any:
+    from app.diagnosis.service import mark_diagnosis_interrupted, run_diagnosis
+    from app.evaluation.runner import mark_eval_interrupted, run_eval_run
+    from app.execution.service import mark_interrupted, run_execution
+    from app.execution.worker import Worker
+    from app.experiments.service import mark_experiment_interrupted, run_experiment
+
+    return Worker(
+        factory,
+        handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
+                  "diagnosis": run_diagnosis},
+        interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
+                            "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted},
+    )
+
+
+def bootstrap_catalog(factory: Any) -> None:
+    from app.evaluation.datasets import sync_all_datasets
+    from app.execution.catalog import sync_agents
+    from app.execution.runtime import get_retrieval_engine
+
+    settings = get_settings()
+    with session_scope(factory) as s:
+        sync_agents(s)
+        sync_all_datasets(s, settings.datasets_dir, get_retrieval_engine().corpus)
+
+
+def create_app(*, start_worker: bool | None = None, warm: bool = True, database_url: str | None = None) -> FastAPI:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = get_engine(database_url)
+        factory = get_session_factory(engine)
+        app.state.engine, app.state.session_factory = engine, factory
+        app.state.warm_status = {"state": "skipped"}
+        bootstrap_catalog(factory)
+        if warm:
+            threading.Thread(target=_warm_models, args=(app,), daemon=True, name="warm-models").start()
+        worker = None
+        if settings.worker_enabled if start_worker is None else start_worker:
+            worker = build_worker(factory)
+            worker.start()
+        app.state.worker = worker
+        log.info("AgentTrace API started")
+        yield
+        if worker is not None:
+            worker.stop()
+
+    app = FastAPI(title="AgentTrace API", version="0.1.0", lifespan=lifespan,
+                  description="Run agents, inspect traces, evaluate, diagnose failures and compare experiments. "
+                              "Local-only: no authentication.")
+    app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"],
+                       allow_headers=["*"])
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
+        return JSONResponse(status_code=exc.status_code, content={"error": detail})
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"error": {
+            "code": "validation_error", "message": "request validation failed",
+            "details": [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()][:20]}})
+
+    @app.exception_handler(Exception)
+    async def unhandled(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled API error")
+        return JSONResponse(status_code=500, content={"error": {"code": "internal_error",
+                                                                "message": type(exc).__name__}})
+
+    for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses):
+        app.include_router(r.router, prefix="/api")
+    return app
+
+
+app = create_app()

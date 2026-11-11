@@ -1,0 +1,774 @@
+{
+ "name": "kestrel-qa-paraphrase",
+ "version": "1.0.0",
+ "description": "Paraphrased versions of kestrel-qa questions with deliberately low word overlap with the documents (e.g. 'storage unit' for 'battery', 'machine on the hill' for 'turbine T4'). Same answers and graded passage relevance as the source cases; tests robustness to vocabulary mismatch.",
+ "corpus": "examples/research_agent/corpus",
+ "cases": [
+  {
+   "case_key": "para-fact-01",
+   "question": "How much electricity can the island's big storage unit deliver at once?",
+   "answerable": true,
+   "expected_answer": "12 MW",
+   "acceptance": {
+    "must_include": [
+     [
+      "12 mw"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "bess-spec#1": 2,
+    "procurement-memo-bess#1": 1
+   },
+   "relevant_doc_ids": [
+    "bess-spec",
+    "procurement-memo-bess"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-02",
+   "question": "Who was the vendor behind the cooperative's energy storage installation?",
+   "answerable": true,
+   "expected_answer": "Voltaris Systems",
+   "acceptance": {
+    "must_include": [
+     [
+      "voltaris"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "bess-spec#2": 2,
+    "procurement-memo-bess#3": 1,
+    "procurement-memo-bess#1": 1
+   },
+   "relevant_doc_ids": [
+    "bess-spec",
+    "procurement-memo-bess"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-03",
+   "question": "When the storage unit was first tested, how much energy came back out relative to what went in?",
+   "answerable": true,
+   "expected_answer": "88 percent",
+   "acceptance": {
+    "must_include": [
+     [
+      "88 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "bess-spec#3": 2
+   },
+   "relevant_doc_ids": [
+    "bess-spec"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-04",
+   "question": "For how many days was the fourth machine on the hill out of action last summer?",
+   "answerable": true,
+   "expected_answer": "47 days",
+   "acceptance": {
+    "must_include": [
+     [
+      "47 days"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "incident-t4-gearbox#1": 2,
+    "wind-farm-report#3": 1
+   },
+   "relevant_doc_ids": [
+    "incident-t4-gearbox",
+    "wind-farm-report"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-05",
+   "question": "What actually broke and led to the August machine breakdown on the hill?",
+   "answerable": true,
+   "expected_answer": "A failed lubrication pump whose inlet filter was clogged",
+   "acceptance": {
+    "must_include": [
+     [
+      "lubrication pump",
+      "lubrication"
+     ],
+     [
+      "filter"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "incident-t4-gearbox#2": 2
+   },
+   "relevant_doc_ids": [
+    "incident-t4-gearbox"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-06",
+   "question": "What was the bill for fixing the broken machine on the hill?",
+   "answerable": true,
+   "expected_answer": "212,000 EUR",
+   "acceptance": {
+    "must_include": [
+     [
+      "212000",
+      "212 000"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "incident-t4-gearbox#3": 2
+   },
+   "relevant_doc_ids": [
+    "incident-t4-gearbox"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-07",
+   "question": "What do households pay per unit during the most expensive evening window under the new pricing?",
+   "answerable": true,
+   "expected_answer": "0.38 EUR per kWh",
+   "acceptance": {
+    "must_include": [
+     [
+      "0.38"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "tariff-policy-2025#2": 2
+   },
+   "relevant_doc_ids": [
+    "tariff-policy-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-09",
+   "question": "How much cheaper is power for low-income homes on the support scheme?",
+   "answerable": true,
+   "expected_answer": "20 percent on all rates",
+   "acceptance": {
+    "must_include": [
+     [
+      "20 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "tariff-policy-2025#3": 2
+   },
+   "relevant_doc_ids": [
+    "tariff-policy-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "distractor",
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-10",
+   "question": "How many nesting couples of the small falcons did volunteers find last year?",
+   "answerable": true,
+   "expected_answer": "35 breeding pairs",
+   "acceptance": {
+    "must_include": [
+     [
+      "35"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "kestrel-field-notes#2": 2
+   },
+   "relevant_doc_ids": [
+    "kestrel-field-notes"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-12",
+   "question": "What was the island's total annual power demand last year?",
+   "answerable": true,
+   "expected_answer": "38.5 GWh",
+   "acceptance": {
+    "must_include": [
+     [
+      "38.5 gwh",
+      "38.5"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "annual-report-2024#1": 2
+   },
+   "relevant_doc_ids": [
+    "annual-report-2024"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-13",
+   "question": "What share of members back adding more turbines?",
+   "answerable": true,
+   "expected_answer": "68 percent",
+   "acceptance": {
+    "must_include": [
+     [
+      "68 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "community-survey-2024#2": 2
+   },
+   "relevant_doc_ids": [
+    "community-survey-2024"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-fact-15",
+   "question": "Who leads the energy co-op as its top executive?",
+   "answerable": true,
+   "expected_answer": "Maren Oduya",
+   "acceptance": {
+    "must_include": [
+     [
+      "oduya"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "board-minutes-2025-03#1": 2,
+    "press-release-2024#1": 2
+   },
+   "relevant_doc_ids": [
+    "board-minutes-2025-03",
+    "press-release-2024"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-01",
+   "question": "Which cell type was turned down when picking a storage vendor, and what was the safety worry?",
+   "answerable": true,
+   "expected_answer": "NMC from Ampelon, because of higher thermal-runaway risk near houses",
+   "acceptance": {
+    "must_include": [
+     [
+      "nmc",
+      "nickel manganese cobalt"
+     ],
+     [
+      "thermal",
+      "fire"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "procurement-memo-bess#2": 2,
+    "bess-spec#2": 1
+   },
+   "relevant_doc_ids": [
+    "bess-spec",
+    "procurement-memo-bess"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "multi_doc",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-02",
+   "question": "What changes were made after the island went dark in the winter storm?",
+   "answerable": true,
+   "expected_answer": "Firmware 2.4 restoring grid-forming mode, storm reserve raised to 30 percent, grid-forming check added to the post-update checklist",
+   "acceptance": {
+    "must_include": [
+     [
+      "2.4"
+     ],
+     [
+      "30 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "outage-postmortem-2025#4": 2,
+    "maintenance-log-bess#3": 1
+   },
+   "relevant_doc_ids": [
+    "maintenance-log-bess",
+    "outage-postmortem-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "multi_doc",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-03",
+   "question": "Why couldn't the storage system bring the network back up after the storm outage, and when was that sorted out?",
+   "answerable": true,
+   "expected_answer": "Firmware 2.3 had reset it to grid-following mode; fixed by firmware 2.4 installed 3 February 2025 (tested 11 February 2025)",
+   "acceptance": {
+    "must_include": [
+     [
+      "grid-following",
+      "grid following",
+      "2.3"
+     ],
+     [
+      "2.4",
+      "february 2025",
+      "3 february"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "outage-postmortem-2025#2": 2,
+    "outage-postmortem-2025#4": 2,
+    "maintenance-log-bess#2": 1,
+    "maintenance-log-bess#3": 2
+   },
+   "relevant_doc_ids": [
+    "maintenance-log-bess",
+    "outage-postmortem-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "multi_doc",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-05",
+   "question": "Did the turbines or the panels produce more power last year, and by how much?",
+   "answerable": true,
+   "expected_answer": "Wind 21.4 GWh versus solar 6.3 GWh",
+   "acceptance": {
+    "must_include": [
+     [
+      "21.4"
+     ],
+     [
+      "6.3"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "wind-farm-report#2": 2,
+    "solar-array-report#2": 2
+   },
+   "relevant_doc_ids": [
+    "solar-array-report",
+    "wind-farm-report"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "comparison",
+    "multi_doc",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-07",
+   "question": "What do ecologists suggest to keep the birds safe from the new turbines, and what does it cost in output?",
+   "answerable": true,
+   "expected_answer": "Curtail T7 and T8 around dawn from April to June, reducing phase 2 output by 0.8 percent",
+   "acceptance": {
+    "must_include": [
+     [
+      "curtail"
+     ],
+     [
+      "0.8 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "environmental-assessment-wind-phase2#3": 2,
+    "environmental-assessment-wind-phase2#2": 1
+   },
+   "relevant_doc_ids": [
+    "environmental-assessment-wind-phase2"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "multi_doc",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-multi-08",
+   "question": "What happened to the storage system during the hot spell in mid-2024?",
+   "answerable": true,
+   "expected_answer": "An HVAC failure caused derating to 8 MW for five days",
+   "acceptance": {
+    "must_include": [
+     [
+      "8 mw"
+     ],
+     [
+      "5 days"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "maintenance-log-bess#1": 2
+   },
+   "relevant_doc_ids": [
+    "maintenance-log-bess"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-conflict-01",
+   "question": "How much energy can the storage system on the island actually hold?",
+   "answerable": true,
+   "expected_answer": "24 MWh installed (the 30 MWh press-release figure included the unbuilt 6 MWh phase 2)",
+   "acceptance": {
+    "must_include": [
+     [
+      "24 mwh"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "bess-spec#1": 2,
+    "annual-report-2024#3": 2,
+    "press-release-2024#2": 1,
+    "press-release-2024#4": 1,
+    "bess-spec#5": 1
+   },
+   "relevant_doc_ids": [
+    "annual-report-2024",
+    "bess-spec",
+    "press-release-2024"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "contradiction",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-conflict-02",
+   "question": "What fraction of the island's power was green in 2023?",
+   "answerable": true,
+   "expected_answer": "62 percent (audited); the earlier 65 percent was a preliminary estimate",
+   "acceptance": {
+    "must_include": [
+     [
+      "62 percent"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "annual-report-2024#2": 2,
+    "press-release-2024#3": 1
+   },
+   "relevant_doc_ids": [
+    "annual-report-2024",
+    "press-release-2024"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "contradiction",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-distract-04",
+   "question": "What caused the line damage on the ridge during the January storm?",
+   "answerable": true,
+   "expected_answer": "A fallen tree damaged 33 kV feeder F2",
+   "acceptance": {
+    "must_include": [
+     [
+      "tree"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "outage-postmortem-2025#1": 2
+   },
+   "relevant_doc_ids": [
+    "outage-postmortem-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "medium",
+   "tags": [
+    "distractor",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-distract-06",
+   "question": "How long were islanders without power during the winter outage?",
+   "answerable": true,
+   "expected_answer": "3 hours and 20 minutes",
+   "acceptance": {
+    "must_include": [
+     [
+      "3 hours and 20 minutes",
+      "3 hours 20 minutes",
+      "3 h 20",
+      "3:20"
+     ]
+    ]
+   },
+   "relevant_passages": {
+    "outage-postmortem-2025#1": 2
+   },
+   "relevant_doc_ids": [
+    "outage-postmortem-2025"
+   ],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages",
+    "verify_citation"
+   ],
+   "difficulty": "easy",
+   "tags": [
+    "factual",
+    "paraphrase"
+   ],
+   "expected_failure": null
+  },
+  {
+   "case_key": "para-unans-02",
+   "question": "Who makes the power electronics used by the solar farm?",
+   "answerable": false,
+   "expected_answer": null,
+   "acceptance": {
+    "must_include": []
+   },
+   "relevant_passages": {},
+   "relevant_doc_ids": [],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "distractor",
+    "paraphrase",
+    "unanswerable"
+   ],
+   "expected_failure": "abstention_expected"
+  },
+  {
+   "case_key": "para-unans-03",
+   "question": "How much money did the winter outage cost the co-op in total?",
+   "answerable": false,
+   "expected_answer": null,
+   "acceptance": {
+    "must_include": []
+   },
+   "relevant_passages": {},
+   "relevant_doc_ids": [],
+   "expected_tools": [
+    "search_documents",
+    "retrieve_passages"
+   ],
+   "difficulty": "hard",
+   "tags": [
+    "paraphrase",
+    "unanswerable"
+   ],
+   "expected_failure": "abstention_expected"
+  }
+ ]
+}

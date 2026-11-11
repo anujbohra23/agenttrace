@@ -1,0 +1,77 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { Activity, Beaker, FlaskConical, LayoutDashboard, ListTree, Play, Stethoscope } from "lucide-react";
+import { api, type Ready } from "@/lib/api";
+import { useResource } from "@/lib/hooks";
+import { cn } from "@/lib/cn";
+
+const NAV = [
+  { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Health of all agent runs" },
+  { href: "/playground", label: "Playground", icon: Play, hint: "Run the research agent" },
+  { href: "/runs", label: "Run explorer", icon: ListTree, hint: "Every recorded trace" },
+  { href: "/evaluations", label: "Evaluations", icon: Beaker, hint: "Score runs on a frozen dataset" },
+  { href: "/experiments", label: "Experiments", icon: FlaskConical, hint: "A/B compare configurations" },
+  { href: "/diagnoses", label: "Diagnoses", icon: Stethoscope, hint: "Why did a run fail?" },
+];
+
+function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
+  return (
+    <div className="flex items-center gap-2 text-[11px] text-muted">
+      <span className={cn("h-1.5 w-1.5 rounded-full", ok === undefined ? "bg-faint" : ok ? "bg-ok" : "bg-bad")} />
+      {label}
+    </div>
+  );
+}
+
+export function MobileNav() {
+  const path = usePathname();
+  return (
+    <nav aria-label="Main" className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-line bg-panel/95 px-3 py-2 backdrop-blur md:hidden">
+      {NAV.map(({ href, label, icon: Icon }) => {
+        const active = href === "/" ? path === "/" : path.startsWith(href);
+        return <Link key={href} href={href} className={cn("flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs", active ? "bg-panel-2 text-fg" : "text-muted")}><Icon className="h-3.5 w-3.5" />{label}</Link>;
+      })}
+    </nav>
+  );
+}
+
+export default function Sidebar() {
+  const path = usePathname();
+  const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
+  const c = ready.data?.checks;
+  return (
+    <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-line bg-panel/60 px-3 py-4 md:flex">
+      <Link href="/" className="mb-6 flex items-center gap-2 px-2">
+        <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2"><Activity className="h-4 w-4 text-[#0b0d12]" /></div>
+        <div>
+          <div className="text-sm font-semibold leading-tight">AgentTrace</div>
+          <div className="text-[11px] leading-tight text-faint">observe · evaluate · diagnose</div>
+        </div>
+      </Link>
+      <nav className="flex flex-col gap-0.5" aria-label="Main">
+        {NAV.map(({ href, label, icon: Icon, hint }) => {
+          const active = href === "/" ? path === "/" : path.startsWith(href);
+          return (
+            <Link key={href} href={href} title={hint}
+              className={cn("group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
+                active ? "bg-panel-2 text-fg" : "text-muted hover:bg-panel-2/60 hover:text-fg")}>
+              <Icon className={cn("h-4 w-4", active ? "text-accent" : "text-faint group-hover:text-muted")} />
+              <span>{label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="mt-auto space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5">
+        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">System</div>
+        {ready.error ? <Dot ok={false} label="API unreachable" /> : <>
+          <Dot ok={c?.database.ok} label="PostgreSQL" />
+          <Dot ok={c?.llm_provider.ok} label={c?.llm_provider.ok ? `Ollama · ${c.llm_provider.default_model ?? ""}` : "Ollama offline"} />
+          <Dot ok={c?.retrieval_models.ok} label={`Retrieval models · ${c?.retrieval_models.state ?? "…"}`} />
+          <Dot ok={c?.worker.ok} label="Background worker" />
+        </>}
+      </div>
+    </aside>
+  );
+}

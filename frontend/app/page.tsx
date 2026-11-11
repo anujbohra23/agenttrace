@@ -1,0 +1,121 @@
+"use client";
+
+import Link from "next/link";
+import { Activity, AlertTriangle, ArrowRight, CheckCircle2, Clock, FlaskConical, Play, Wrench } from "lucide-react";
+import { api, type Overview } from "@/lib/api";
+import { useResource } from "@/lib/hooks";
+import { ago, int, label, ms, pct } from "@/lib/format";
+import { Badge, ButtonLink, Card, CardHeader, Empty, ErrorBox, LoadingBlock, PageHeader, Stat, StatusBadge } from "@/components/ui";
+import { CategoryBars, DailyRuns } from "@/components/charts";
+import TraceTable from "@/components/TraceTable";
+
+const STEPS = [
+  { n: 1, title: "Run an agent", body: "Ask the research agent a question in the playground.", href: "/playground" },
+  { n: 2, title: "Inspect its trace", body: "Every LLM call, tool call and retrieval stage is a span.", href: "/runs" },
+  { n: 3, title: "Evaluate", body: "Score runs against a frozen, versioned dataset.", href: "/evaluations" },
+  { n: 4, title: "Diagnose failures", body: "Evidence-linked root cause analysis of a failed run.", href: "/diagnoses" },
+  { n: 5, title: "Compare experiments", body: "Paired A/B comparison of configurations.", href: "/experiments" },
+];
+
+export default function OverviewPage() {
+  const { data, error, loading, reload } = useResource(() => api.get<Overview>("/metrics/overview"), [], { pollMs: 10000 });
+  return (
+    <div className="mx-auto max-w-7xl">
+      <PageHeader eyebrow="Overview" title="Agent health at a glance"
+        description="Every number on this page is computed from execution traces stored in PostgreSQL for the Research Agent, including evaluation and experiment runs. Synthetic failure runs are included and labelled."
+        right={<ButtonLink href="/playground" variant="primary"><Play className="h-4 w-4" />Run the agent</ButtonLink>} />
+      <ErrorBox error={error} onRetry={reload} title="Could not load metrics" />
+      {loading && !data && <LoadingBlock rows={4} />}
+      {data && data.total_executions === 0 && (
+        <Card className="mb-6"><Empty title="No executions recorded yet" icon={<Activity className="h-6 w-6" />}
+          action={<ButtonLink href="/playground" variant="primary">Open the playground</ButtonLink>}>
+          AgentTrace only shows real, recorded runs. Start one in the playground or run <code className="font-mono text-xs">scripts/seed_demo.py</code>.
+        </Empty></Card>
+      )}
+      {data && data.total_executions > 0 && (
+        <>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+            <Stat label="Executions" value={int(data.total_executions)} hint={data.running ? `${data.running} running now` : `${data.synthetic_fault_runs} synthetic-fault runs`} icon={<Activity className="h-3.5 w-3.5" />} />
+            <Stat label="Success rate" value={pct(data.success_rate, 1)} tone="ok" hint={`${data.completed} completed`} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
+            <Stat label="Failure rate" value={pct(data.failure_rate, 1)} tone={data.failed ? "bad" : undefined} hint={`${data.failed} failed · ${data.completed_with_issues} with span issues`} icon={<AlertTriangle className="h-3.5 w-3.5" />} />
+            <Stat label="Avg latency" value={ms(data.latency_ms.avg)} hint={`p50 ${ms(data.latency_ms.p50)}`} icon={<Clock className="h-3.5 w-3.5" />} />
+            <Stat label="p95 latency" value={ms(data.latency_ms.p95)} hint="end-to-end" icon={<Clock className="h-3.5 w-3.5" />} />
+            <Stat label="Tool calls" value={int(data.tool_calls)} hint={`${int(data.llm_calls)} LLM calls`} icon={<Wrench className="h-3.5 w-3.5" />} />
+          </div>
+
+          <div className="mt-5 grid gap-5 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader title="Executions per day" subtitle="Completed vs failed (terminal runs only)" />
+              <div className="px-3 py-3">{data.daily.length ? <DailyRuns data={data.daily} /> : <Empty title="No data" />}</div>
+            </Card>
+            <Card>
+              <CardHeader title="Failure distribution" subtitle="Error category of failed executions" />
+              <div className="px-3 py-3">
+                {data.failure_distribution.length ? <CategoryBars data={data.failure_distribution} color="#e66767" height={180} />
+                  : <Empty title="No failed executions">Every recorded run completed.</Empty>}
+              </div>
+            </Card>
+          </div>
+
+          <div className="mt-5 grid gap-5 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <CardHeader title="Recent executions" subtitle="Click a run to open its trace" right={<ButtonLink href="/runs" size="sm" variant="ghost">All runs <ArrowRight className="h-3 w-3" /></ButtonLink>} />
+              <TraceTable traces={data.recent} compact />
+            </Card>
+            <div className="space-y-5">
+              <Card>
+                <CardHeader title="Evaluation failures" subtitle="Why scored cases failed (all eval runs)" />
+                <div className="px-3 py-3">
+                  {data.eval_failure_distribution.length ? <CategoryBars data={data.eval_failure_distribution} height={140} />
+                    : <Empty title="No failed evaluation cases yet" />}
+                </div>
+              </Card>
+              <Card>
+                <CardHeader title="Model usage" subtitle="Traces by model; tokens as reported by the provider" />
+                <ul className="divide-y divide-line">
+                  {data.model_usage.map((m) => (
+                    <li key={m.model} className="flex items-center justify-between px-5 py-2.5 text-sm">
+                      <span className="font-mono text-xs text-fg">{m.model}</span>
+                      <span className="text-xs text-muted">{m.traces} traces · {m.llm_calls} LLM calls</span>
+                    </li>
+                  ))}
+                  <li className="px-5 py-2.5 text-xs text-faint">Tokens in/out: {int(data.tokens.input)} / {int(data.tokens.output)} · cost not estimated (local model, no pricing metadata)</li>
+                </ul>
+              </Card>
+              <Card>
+                <CardHeader title="Recent experiments" right={<ButtonLink href="/experiments" size="sm" variant="ghost">All <ArrowRight className="h-3 w-3" /></ButtonLink>} />
+                {data.recent_experiments.length === 0 ? <Empty title="No experiments yet" icon={<FlaskConical className="h-5 w-5" />} /> : (
+                  <ul className="divide-y divide-line">
+                    {data.recent_experiments.map((e) => (
+                      <li key={e.experiment_id}>
+                        <Link href={`/experiments/${e.experiment_id}`} className="block px-5 py-2.5 hover:bg-panel-2/60">
+                          <div className="flex items-center justify-between gap-2"><span className="truncate text-sm">{e.name}</span><StatusBadge status={e.status} /></div>
+                          <div className="mt-0.5 flex items-center gap-2 text-xs text-muted">{e.baseline_label} vs {e.candidate_label}{e.verdict && <Badge tone={e.verdict === "candidate_better" ? "ok" : e.verdict === "baseline_better" ? "bad" : "neutral"}>{label(e.verdict)}</Badge>}<span className="ml-auto">{ago(e.created_at)}</span></div>
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Card>
+            </div>
+          </div>
+        </>
+      )}
+
+      <Card className="mt-6">
+        <CardHeader title="How AgentTrace works" subtitle="The complete loop, from a single run to a measured improvement" />
+        <ol className="grid gap-px overflow-hidden rounded-b-xl bg-line sm:grid-cols-5">
+          {STEPS.map((s) => (
+            <li key={s.n} className="bg-panel">
+              <Link href={s.href} className="block h-full px-4 py-3.5 hover:bg-panel-2/60">
+                <div className="text-xs font-semibold text-accent">Step {s.n}</div>
+                <div className="mt-0.5 text-sm font-medium">{s.title}</div>
+                <div className="mt-1 text-xs leading-relaxed text-muted">{s.body}</div>
+              </Link>
+            </li>
+          ))}
+        </ol>
+      </Card>
+    </div>
+  );
+}

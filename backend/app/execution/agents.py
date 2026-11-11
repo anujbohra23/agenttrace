@@ -1,0 +1,109 @@
+"""Registry of agents that AgentTrace can execute and observe."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.core.config import get_settings
+from app.execution.runtime import get_provider, get_retrieval_engine
+from app.instrumentation.tracer import Tracer
+from app.retrieval.pipeline import RetrievalStrategy
+
+Runner = Callable[[dict[str, Any], BaseModel, Tracer], dict[str, Any]]
+
+
+class QuestionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=3, max_length=1000)
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    id: str
+    name: str
+    description: str
+    version: str
+    config_model: type[BaseModel]
+    input_model: type[BaseModel]
+    runner: Runner
+    graph_nodes: list[str] = field(default_factory=list)
+    uses_llm: bool = True
+    user_runnable: bool = True
+
+    def model_name(self, config: BaseModel) -> str | None:
+        return getattr(config, "model", None) if self.uses_llm else None
+
+
+# ---- research agent ----------------------------------------------------------------
+
+
+def _run_research(inp: dict[str, Any], config: BaseModel, tracer: Tracer) -> dict[str, Any]:
+    from research_agent.graph import run_research
+
+    return run_research(inp["question"], config, tracer=tracer, provider=get_provider(),  # type: ignore[arg-type]
+                        provider_base_url=get_settings().ollama_base_url, engine=get_retrieval_engine())
+
+
+# ---- retrieval probe ---------------------------------------------------------------------
+
+
+class RetrievalProbeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    retrieval_strategy: RetrievalStrategy = RetrievalStrategy.HYBRID_RERANK
+    top_k: int = Field(default=10, ge=1, le=20)
+    candidate_k: int = Field(default=20, ge=5, le=50)
+
+
+def _run_probe(inp: dict[str, Any], config: BaseModel, tracer: Tracer) -> dict[str, Any]:
+    assert isinstance(config, RetrievalProbeConfig)
+    engine = get_retrieval_engine()
+    result = engine.search(inp["question"], config.retrieval_strategy, top_k=config.top_k,
+                           candidate_k=config.candidate_k, tracer=tracer)
+    return {
+        "ranked_passage_ids": result.passage_ids,
+        "hits": [{"passage_id": h.passage_id, "doc_id": h.doc_id, "rank": h.rank, "score": h.score,
+                  "stage_scores": h.stage_scores} for h in result.hits],
+        "stage_latency_ms": result.stage_latency_ms,
+        "retrieval_latency_ms": result.total_latency_ms,
+    }
+
+
+def _build_registry() -> dict[str, AgentDefinition]:
+    from research_agent.config import AGENT_ID, AGENT_VERSION, ResearchAgentConfig
+    from research_agent.graph import GRAPH_NODES
+
+    return {
+        AGENT_ID: AgentDefinition(
+            id=AGENT_ID, name="Research Agent", version=AGENT_VERSION,
+            description="LangGraph agent that plans searches, retrieves passages from the Kestrel Island "
+                        "corpus, synthesises a cited answer with a local LLM and deterministically verifies "
+                        "its citations.",
+            config_model=ResearchAgentConfig, input_model=QuestionInput, runner=_run_research,
+            graph_nodes=GRAPH_NODES,
+        ),
+        "retrieval_probe": AgentDefinition(
+            id="retrieval_probe", name="Retrieval Probe", version="1.0.0",
+            description="Runs only the research agent's retrieval pipeline (no LLM). Used for fast, "
+                        "reproducible IR benchmarking of retrieval strategies.",
+            config_model=RetrievalProbeConfig, input_model=QuestionInput, runner=_run_probe,
+            graph_nodes=["retrieve"], uses_llm=False,
+        ),
+    }
+
+
+_REGISTRY: dict[str, AgentDefinition] | None = None
+
+
+def get_agent_registry() -> dict[str, AgentDefinition]:
+    global _REGISTRY
+    if _REGISTRY is None:
+        _REGISTRY = _build_registry()
+    return _REGISTRY
+
+
+def get_agent(agent_id: str) -> AgentDefinition | None:
+    return get_agent_registry().get(agent_id)

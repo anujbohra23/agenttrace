@@ -1,0 +1,73 @@
+# AgentTrace API
+
+Base URL `http://127.0.0.1:8000/api` (the UI proxies it as `/api`). Interactive schema: `/docs`.
+**Local use only: no authentication.**
+
+Conventions
+* JSON in and out. Errors use one shape: `{"error": {"code", "message", "details?"}}`, where `code` is one of
+  `not_found` (404), `invalid_request` (422 or 409), `validation_error` (422) or `internal_error` (500).
+* Lists: `{"items": [...], "total"?, "limit", "offset"}`. `limit` is bounded (≤ 200).
+* Long-running operations return **202** immediately with a `PENDING` resource; poll its GET.
+* `Idempotency-Key` header (or an `idempotency_key` body field) on POSTs returns the original resource
+  (`"created": false`). Reusing a key with a different execution body returns 409.
+
+## System
+| Method | Path | Description |
+|---|---|---|
+| GET | `/health` | Liveness (no dependencies touched) |
+| GET | `/ready` | DB, Ollama (models, default available), retrieval model warm-up, worker. 503 only if the DB is down; `can_run_agents` is false when the LLM is unavailable |
+
+## Agents & executions
+| Method | Path | Description |
+|---|---|---|
+| GET | `/agents`, `/agents/{id}` | Registered agents: config JSON schema, defaults, strategies, fault catalogue |
+| POST | `/executions` | `{agent_id, input: {question}, config}` → 202 `PENDING` execution |
+| GET | `/executions?agent_id&status&limit&offset` | Playground executions (eval executions excluded) |
+| GET | `/executions/{id}` | Status, output, `error_category`, `error_message`, `trace_id` |
+| POST | `/executions/{id}/evaluate` | Deterministic scoring against the dataset case with the same question (if any) |
+
+Research agent config (`ResearchAgentConfig`, unknown keys rejected): `model`,
+`retrieval_strategy` (`bm25|dense|hybrid|hybrid_rerank`), `top_k`, `candidate_k`, `max_passages`,
+`max_followups` (0–2), `prompt_variant` (`v1|v2`), `temperature`, `llm_timeout_s`, `max_steps`,
+`max_tool_calls`, `max_llm_calls`, `execution_timeout_s`, `fault` (synthetic, see `/agents`).
+
+## Traces
+| Method | Path | Description |
+|---|---|---|
+| GET | `/traces?agent_id&status&q&since&until&has_errors&eval_run_id&experiment_id&synthetic&limit&offset` | Trace summaries incl. evaluation outcome |
+| GET | `/traces/{id}` | Trace, ordered spans (with `offset_ms`), kind breakdown, execution output, diagnoses |
+| GET | `/traces/{id}/spans/{span_id}` | One span |
+| GET | `/metrics/overview?agent_id=` | Dashboard aggregates computed in SQL (rates, p50/p95, tools, tokens, distributions, daily) |
+| POST | `/ingest/traces` | Idempotent ingestion `{trace_id(32 hex), agent_id, started_at, status, ended_at?, spans[≤500]}`; returns `accepted` / `ignored_duplicates` |
+
+## Evaluation
+| Method | Path | Description |
+|---|---|---|
+| GET | `/datasets`, `/datasets/{id}` | Frozen datasets (content hash) and their cases |
+| POST | `/eval-runs` | `{dataset_id, mode: agent|retrieval, config, case_keys?, name?}` → 202 |
+| GET | `/eval-runs?dataset_id&include_experiments`, `/eval-runs/{id}` | Status, progress, aggregate |
+| GET | `/eval-runs/{id}/results?passed=` | Per-case results with metrics and trace links |
+| POST | `/eval-runs/{id}/resume` | Resume a FAILED run or retry infrastructure failures; scored agent outcomes are kept |
+
+## Experiments
+| Method | Path | Description |
+|---|---|---|
+| POST | `/experiments` | `{name, dataset_id, mode, baseline_config, candidate_config, baseline_label?, candidate_label?, case_keys?}` (identical configs rejected) → 202 |
+| GET | `/experiments`, `/experiments/{id}` | Summary / full comparison (metrics, CI, sign test, per-case pairs with trace ids) |
+| POST | `/experiments/{id}/resume` | Resume after interruption or retry infrastructure failures |
+| POST | `/experiments/{id}/repair` | `{arm, case_keys[], reason: infrastructure_failure|resource_contention}`: re-run named cases; previous measurements recorded in the repair log |
+
+## Diagnosis
+| Method | Path | Description |
+|---|---|---|
+| POST | `/diagnoses` | `{trace_id, use_llm=true, model?}` → 202 (409 if the trace is still running) |
+| GET | `/diagnoses?trace_id`, `/diagnoses/{id}` | Report: `summary`, `observed_facts`, `findings[]` (category, observed, hypothesis, method, rule_id, confidence, evidence span ids, alternatives, verification, remediation, `validated=false`), `evidence_timeline`, `reference`, `llm` usage |
+
+## Example
+```bash
+curl -s -X POST localhost:8000/api/executions -H 'content-type: application/json' \
+  -H 'Idempotency-Key: demo-1' \
+  -d '{"agent_id":"research_agent","input":{"question":"Why did the Gullhaven battery fail to restart the grid?"},"config":{"retrieval_strategy":"hybrid_rerank"}}'
+curl -s localhost:8000/api/executions/<execution_id>     # poll until COMPLETED / FAILED
+curl -s localhost:8000/api/traces/<trace_id>
+```
