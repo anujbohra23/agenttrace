@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -446,6 +447,11 @@ class DatasetPartition(Base):
 
 class AutopilotJob(Base):
     __tablename__ = "autopilot_jobs"
+    __table_args__ = (
+        # at most one queued/running generic (v3) optimization per agent; race-safe at the database
+        Index("uq_autopilot_jobs_one_active_v3", "agent_id", unique=True,
+              postgresql_where=text("goal = 'v3_reliability' AND status IN ('PENDING', 'RUNNING')")),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"))
@@ -471,6 +477,11 @@ class AutopilotJob(Base):
     review: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
     optimizer_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     use_llm: Mapped[bool] = mapped_column(Boolean, default=True)
+    # job control (shared by every optimization strategy)
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    progress: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict, server_default=text("'{}'::jsonb"))
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -836,3 +847,30 @@ class Incident(Base):
     basis: Mapped[str] = mapped_column(String(32))  # deterministic_lineage | policy_rule | ai_diagnosis
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReleaseGateDecision(Base):
+    """Immutable record of one release-gate evaluation: what was evaluated, under which policy, with which
+    evidence, and the separate quality / safety / deployment verdicts."""
+
+    __tablename__ = "release_gate_decisions"
+    __table_args__ = (Index("ix_release_gate_decisions_version", "agent_id", "candidate_version_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    agent_id: Mapped[str] = mapped_column(String(64))
+    candidate_config_hash: Mapped[str] = mapped_column(String(16))
+    candidate_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    baseline_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    policy_id: Mapped[str] = mapped_column(String(80))
+    policy_version: Mapped[int] = mapped_column(Integer)
+    policy_hash: Mapped[str] = mapped_column(String(64))
+    policy: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    quality: Mapped[str] = mapped_column(String(24))      # IMPROVED | NON_INFERIOR | REGRESSED | INCONCLUSIVE | NO_IMPROVEMENT
+    safety: Mapped[str] = mapped_column(String(24))       # COMPLIANT | VIOLATION | INSUFFICIENT_EVIDENCE | NOT_DEFINED
+    deployment: Mapped[str] = mapped_column(String(16))   # ELIGIBLE | BLOCKED
+    label: Mapped[str] = mapped_column(String(48))
+    gates: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    reasons: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -416,16 +416,29 @@ export interface ReplaySpecT { available: boolean; agent_id: string; reason?: st
 export interface ReplayResultT { replay_trace_id: string; source_trace_id: string; environment: string;
   plan: { start_stage: string; reused: string[]; invalidated: string[]; changed_knobs: Record<string, unknown>; reasons: string[] };
   original_outcome: Record<string, unknown> | null; replay_outcome: Record<string, unknown> | null; notes: string[] }
-export interface V3Gate { name: string; status: "pass" | "fail" | "warn"; detail: string }
+export interface V3Gate { name: string; group?: "quality" | "safety" | "evidence"; status: "pass" | "fail" | "warn" | "insufficient_evidence";
+  detail: string; evidence?: { offenders?: { case_key: string; partition: string; value: unknown; trace_id: string | null }[]; missing?: string[]; kind?: string } }
+export interface ReleaseDecisionT {
+  id: string; job_id: string | null; agent_id: string; candidate_version_id: string | null; baseline_version_id: string | null;
+  policy_id: string; policy_version: number; policy_hash: string;
+  quality: "IMPROVED" | "NON_INFERIOR" | "REGRESSED" | "INCONCLUSIVE" | "NO_IMPROVEMENT";
+  safety: "COMPLIANT" | "VIOLATION" | "INSUFFICIENT_EVIDENCE" | "NOT_DEFINED"; deployment: "ELIGIBLE" | "BLOCKED";
+  label: string; gates: V3Gate[]; reasons: string[]; created_at: string; disclaimer: string | null;
+}
 export interface OptJob {
-  job_id: string; agent_id: string; status: string; decision: string | null; source_trace_id: string; knobs: string[];
+  job_id: string; agent_id: string; status: string; decision: string | null; stage: string | null; source_trace_id: string; knobs: string[];
+  owner: string | null; progress: { case_runs?: number; max_case_runs?: number; candidates?: number; max_candidates?: number; reused_results?: number; done?: boolean };
+  cancel_requested_at: string | null; started_at: string | null;
   baseline_config: Record<string, unknown>; baseline_version_id: string | null; error_message: string | null;
-  recommendation: null | { decision: string; diff: Record<string, { from: unknown; to: unknown }>; version_id: string | null; gates: V3Gate[];
-    reasons: string[]; holdout: { improved: string[]; regressed: string[]; unchanged: string[]; inconclusive: string[]; n: number } | null;
-    optimization: { baseline: number; finalist: number; n: number }; candidates_evaluated: number };
+  recommendation: null | { decision: string | null; diff?: Record<string, { from: unknown; to: unknown }>; version_id?: string | null; gates?: V3Gate[];
+    release?: ReleaseDecisionT; reasons: string[]; budget_note?: string | null;
+    holdout?: { improved: string[]; regressed: string[]; unchanged: string[]; inconclusive: string[]; n: number } | null;
+    optimization?: { baseline: number; finalist: number; n: number }; candidates_evaluated?: number };
   review: { action: string; actor: string; reason: string | null; at: string } | null; created_at: string; finished_at: string | null;
   budget_used?: Record<string, number>;
 }
+export interface OptEvents { job_id: string; status: string; stage: string | null; decision: string | null; progress: OptJob["progress"];
+  events: { id: number; stage: string; kind: string; message: string; at: string }[] }
 export interface OptJobDetail extends OptJob {
   candidates: { id: string; name: string; role: string; status: string; diff: Record<string, unknown>; scores: Record<string, { passed: number; n: number }> }[];
   case_results: { candidate_id: string; case_key: string; partition: string; rung: number; passed: boolean | null; trace_id: string | null; metrics: Record<string, unknown> }[];

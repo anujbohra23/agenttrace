@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 
 import httpx
 
@@ -53,15 +54,31 @@ def main() -> int:
         print(f"  {k:18} {'correct' if j['correct'] else 'INCORRECT':9} {j['localization']['status']:17} "
               f"{root.get('agent', '')}.{root.get('field', '')}")
     if not a.no_optimize:
-        print("optimization jobs (sandbox; nothing promoted):")
-        for agent, src in first.items():
-            r = c.post(f"/v3/agents/{agent}/optimize", json={"source_trace_id": src})
+        print("optimization jobs (durable queue, sandbox only; nothing promoted):")
+        for agent, src in first.items():  # one at a time: they share the batch lane anyway
+            r = c.post(f"/v3/agents/{agent}/optimize", json={"source_trace_id": src},
+                       headers={"Idempotency-Key": f"seed-{agent}-{src}"})
+            if r.status_code == 409:
+                print(f"  {agent}: a job is already active ({r.json()['error']['message']}); skipped")
+                continue
             r.raise_for_status()
-            d = c.get(f"/v3/optimizations/{r.json()['job_id']}").json()
+            jid = r.json()["job_id"]
+            deadline = time.monotonic() + 900
+            while True:
+                ev = c.get(f"/v3/optimizations/{jid}/events?after=1000000000").json()
+                if ev["status"] not in ("PENDING", "RUNNING"):
+                    break
+                if time.monotonic() > deadline:
+                    print(f"  {agent}: still {ev['status']} after 15 min; leaving it running (job {jid})")
+                    break
+                time.sleep(2)
+            d = c.get(f"/v3/optimizations/{jid}").json()
             rec = d["recommendation"] or {}
-            gates = ", ".join(f"{g['name']}={g['status']}" for g in rec.get("gates", []))
-            print(f"  {agent:24} {d['decision']:9} opt {rec.get('optimization')} diff={list((rec.get('diff') or {}).keys())}")
-            print(f"    gates: {gates}")
+            rel = rec.get("release") or {}
+            print(f"  {agent:24} {d['status']:16} {d['decision']}  release={rel.get('label')} "
+                  f"(quality {rel.get('quality')}, safety {rel.get('safety')}, deployment {rel.get('deployment')})")
+            for g in rel.get("gates", []):
+                print(f"    [{g['group']:8}] {g['name']:32} {g['status']:22} {g['detail']}")
     inc = c.get("/v3/incidents?status=open").json()
     print(f"open incidents: {inc['counts']}")
     return 0

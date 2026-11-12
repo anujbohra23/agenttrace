@@ -6,10 +6,22 @@
   untested end to end in V3 and is refused by the in-request run endpoint.
 * **Small frozen datasets.** 18 refund scenarios and 15 finance cases (7 base). Paired holdout results on
   3–9 cases show direction, not statistical significance.
-* **Optimizer search is bounded, not exhaustive.** Single changes, halving, greedy, and pairs; three-way
-  interactions are not searched. Optimizer jobs for deterministic agents run in-request rather than on the
-  durable job queue.
-* **The research agent was not ported onto the V3 optimizer core**; it keeps the V2 Autopilot pipeline.
+* **Optimizer search is bounded, not exhaustive.** Single changes, halving, greedy and pairs; three-way
+  interactions are not searched. Selection uses pass counts on the optimization split only, so the optimizer
+  cannot discover safety fixes that only holdout cases exercise (it currently produces BLOCKED_UNSAFE for both
+  grid agents from their default baselines). The fix is a new dataset version with representative optimization
+  cases; it was deliberately not done in place.
+* **Unification is partial by design.** The research agent shares job control, events, cancellation, the
+  release record and promotion, but its candidate generation, search and replay remain the V2 LangGraph
+  pipeline; it has no registered safety invariants (`NOT_DEFINED`) and is not release-gated.
+* **Release gates are only as good as their invariants and data.** ELIGIBLE means no violation on 18 (refund)
+  or 7 (finance) synthetic cases under the stated policy; it is not a real-world safety guarantee. Counting
+  refused attempts as critical violations is a strict default that makes any fast-path configuration ineligible.
+* **Durability scope.** Grid jobs auto-resume up to 3 times; V2 research jobs still need a manual resume.
+  Progress is polled (1 s), not pushed. Ownership is a recorded actor; local mode has a single user. An
+  interrupted case run leaves an orphan sandbox environment row (harmless, not garbage-collected).
+* **Simulator conditional writes model a guarded API.** Real payment providers differ; the default
+  (unconditional) path keeps v1 benchmark semantics.
 * **Posthoc policies see only recorded evidence.** State changes nobody recorded (stale state after a check)
   are invisible; timeouts make applied effects UNKNOWN.
 * **Preflight enforcement covers only calls routed through `PolicyGateway`.** SDK agents get detection, not

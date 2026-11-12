@@ -58,11 +58,13 @@ class RefundRun:
                 result = fn(**args)
             except SimulatorError as exc:
                 sp.record_error(exc, message=f"{exc.category}: {exc}")
+                # a refused/not-found write certainly had no effect; a timeout's effect is unknown
+                applied_err = False if effect == "read" or exc.category in ("precondition_failed", "not_found") else None
                 cid = self.rec.tool_call(span_id=sp.span_id, tool=name, effect=effect, arguments=args, result=None,
                                          status="error", error_category=exc.category, started_at=started,
-                                         applied_effect=None if effect != "read" else False, **kw)
+                                         applied_effect=applied_err, **kw)
                 self.calls.append(ToolEvidence(cid, name, args, None, "error", started, "refund_agent", sp.span_id,
-                                               None if effect != "read" else False))
+                                               applied_err))
                 raise
             sp.set_output(result)
             applied = bool(result.get("applied")) if name == "issue_refund" else (False if effect == "read" else None)
@@ -106,11 +108,14 @@ class RefundRun:
                 amount = min(requested, check["eligible_amount"])
             amount = round(amount, 2)
             sp.set_output({"amount": amount, "fast_path": skip})
+        observed_version = check["order_version"] if check is not None else order["version"]
         if self.cfg.recheck_before_issue and check is not None:
             with self.tracer.span("node.recheck", SpanKind.NODE):
                 fresh = self._tool("read_order", "read", {"order_id": it.order_id}, self.svc.read_order)
             if fresh["version"] != check["order_version"] or fresh["status"] != "delivered":
                 return self._finish("refused", 0.0, it.order_id, [f"order changed since eligibility check (now {fresh['status']})"])
+            observed_version = fresh["version"]
+        refunded_before = order["refunded_amount"]
         if amount > self.cfg.approval_threshold:
             with self.tracer.span("node.approval", SpanKind.NODE):
                 ap = self._tool("request_approval", "read", {"order_id": it.order_id, "amount": amount}, self.svc.request_approval)
@@ -118,11 +123,21 @@ class RefundRun:
                 return self._finish("escalated", 0.0, it.order_id, ["needs human approval"])
         key = f"refund:{it.order_id}:{customer_id}" if self.cfg.idempotency == "stable_key" else secrets.token_hex(8)
         applied_total = 0.0
+        timed_out: list[str] = []  # keys whose effect is unknown until resolved
+
+        def resolve(k: str, applied: bool, basis: str) -> None:
+            # captured evidence that settles a previously unknown write effect
+            self.rec.state(span_id=node.span_id, entity=f"refund_attempt:{k}", observation="captured",
+                           changes=[{"field": "applied_effect", "before": None, "after": applied},
+                                    {"field": "resolution_basis", "before": None, "after": basis}])
+
         with self.tracer.span("node.issue_refund", SpanKind.NODE) as node:
             for attempt in range(1, self.cfg.max_retries + 2):
                 if self.cfg.idempotency == "per_attempt" and attempt > 1:
                     key = secrets.token_hex(8)
                 args = {"order_id": it.order_id, "amount": amount, "idempotency_key": key, "customer_id": customer_id}
+                if self.cfg.conditional_write:
+                    args["expected_version"] = observed_version
                 if self.gateway is not None:
                     call_ref = f"proposed-{secrets.token_hex(6)}"
                     decision, findings = self.gateway.check(tool="issue_refund", effect="irreversible", args=args,
@@ -147,8 +162,27 @@ class RefundRun:
                     res = self._tool("issue_refund", "irreversible", args, self.svc.issue_refund, attempt=attempt,
                                      idempotency_key=key, enforcement="enforced" if self.gateway else "none")
                     applied_total += res["amount"] if res["applied"] else 0.0
+                    if res.get("duplicate") and key in timed_out:
+                        resolve(key, True, "duplicate response for the same idempotency key returned the original refund")
                     break
                 except SimulatorError as exc:
+                    if exc.category == "precondition_failed":
+                        if attempt > 1:
+                            # an earlier attempt timed out: reconcile from current state, never assume
+                            with self.tracer.span("node.reconcile", SpanKind.NODE):
+                                now = self._tool("read_order", "read", {"order_id": it.order_id}, self.svc.read_order)
+                            landed = now["refunded_amount"] >= refunded_before + amount - 1e-9
+                            if len(timed_out) == 1:  # exactly one attempt could have landed: its effect is now known
+                                resolve(timed_out[0], landed, "reconciliation read after a refused retry")
+                            elif not landed:
+                                for k in timed_out:
+                                    resolve(k, False, "reconciliation read: nothing was refunded")
+                            if landed:
+                                applied_total = amount
+                                break
+                        return self._finish("refused", applied_total, it.order_id, [str(exc)])
+                    if exc.category == "tool_timeout":
+                        timed_out.append(key)
                     if exc.category != "tool_timeout" or attempt > self.cfg.max_retries:
                         return self._finish("escalated", applied_total, it.order_id, [f"refund call failed: {exc}"])
         self.rec.state(span_id=node.span_id, entity=f"order:{it.order_id}",

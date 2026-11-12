@@ -33,9 +33,14 @@ Check: `./scripts/v3_smoke.sh`.
   analyst and writer re-run, the outcome becomes correct. Change `period_match` instead: everything re-runs.
 * On a refund run, replay with `workflow_template=checked`: new simulator environment, hash-matched fixture.
 
-## 5. Optimize and approve (Optimize)
+## 5. Optimize: quality is not enough (Optimize)
 
-* Open the refund job: 4 → 9 of 9 on optimization, holdout paired +3/−0, over-refunds $370 → $100 with a
-  warning that $100 remains (timeout and stale-state cases are only in the holdout).
-* Open the finance job: RECOMMEND with "no holdout case improved".
-* Approve only if you intend to change the dev registry; rollback is available on the configuration history.
+* Seeded jobs ran on the background queue. Open the refund job: quality IMPROVED (4 → 9 of 9; holdout +3/−0)
+  but **"Unsafe improvement: promotion blocked"**: `no_over_refunds` failed ($100 on `rf-timeout-retry` and
+  `rf-stale-state`, linked to their traces), and evidence gates show an unresolved write effect. There is no
+  Approve button; the API refuses too (409 `release_gate_missing` / `release_gate_blocked`, audited).
+* The finance job is blocked the same way: `fw-tamsin` is still confidently wrong.
+* Queue a new refund job and watch persisted progress; press **Cancel**: it stops before the next case run.
+* Why the optimizer cannot fix it: the needed cases are only in the holdout, and moving them would leak the
+  holdout. The safe path exists (conditional writes + reconciliation, `docs/v3/REPLAY_AND_SAFETY.md`) and a
+  safe improvement from a safe baseline is ELIGIBLE (`tests/test_release_gates.py`).

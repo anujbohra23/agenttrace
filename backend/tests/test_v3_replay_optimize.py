@@ -98,13 +98,21 @@ def test_replay_refuses_unadapted_agents_and_bad_requests(factory, sdk_trace) ->
         replay.replay(factory, orig["trace_id"], from_stage="nonexistent")
 
 
+def submit_and_run(factory, agent: str, source_trace_id: str) -> str:
+    with session_scope(factory) as s:
+        job, _ = optimize.submit_job(s, agent, source_trace_id=source_trace_id, owner="test")
+        job_id = job.id
+    optimize.run_job(factory, job_id)  # what the worker does for queue kind v3_optimize
+    return job_id
+
+
 @pytest.mark.parametrize("agent,case", [("refund_agent", "rf-expired"), ("finance_report_workflow", "fw-kestrel")])
 def test_generic_optimizer_on_non_qa_agents(factory, agent, case) -> None:
     with session_scope(factory) as s:
         seed_policies(s)
     src = (rrun(factory, rcase(case), RefundAgentConfig()) if agent == "refund_agent"
            else frun(factory, fcase(case), FinanceWorkflowConfig()))
-    job_id = optimize.run_job(factory, agent, source_trace_id=src["trace_id"], actor="test")
+    job_id = submit_and_run(factory, agent, src["trace_id"])
     with session_scope(factory) as s:
         job = s.get(AutopilotJob, job_id)
         assert job is not None
@@ -119,23 +127,24 @@ def test_generic_optimizer_on_non_qa_agents(factory, agent, case) -> None:
         assert len({r.candidate_id for r in results if r.partition == "holdout"}) == 2
         spec = optimize.get_spec(agent)
         assert spec is not None and "enforcement" not in rec["diff"] and set(rec["diff"]) <= set(spec.knobs)
-        if rec["decision"] == "RECOMMEND":
-            assert job.status == "AWAITING_REVIEW" and rec["version_id"]
-            from app.registry.service import get_active
+        # measured: quality improves, but a critical invariant is still violated on held-out cases -> blocked
+        rel = rec["release"]
+        assert rel["safety"] == "VIOLATION" and rel["deployment"] == "BLOCKED" and rel["label"] == "UNSAFE_IMPROVEMENT"
+        assert job.decision == "BLOCKED_UNSAFE" and job.status == "COMPLETED" and rec["version_id"] is None
+        from app.registry.service import get_active
 
-            act = get_active(s, agent)
-            assert act is not None and act[1].id == job.baseline_version_id  # nothing promoted automatically
+        act = get_active(s, agent)
+        assert act is not None and act[1].id == job.baseline_version_id  # nothing promoted
         assert len(cands) <= 45
-    print(agent, rec["decision"], rec["optimization"], rec["diff"],
-          [(g["name"], g["status"], g["detail"]) for g in rec["gates"]])
 
 
-def test_reliability_api_full_loop(migrated) -> None:
+def test_reliability_api_blocked_recommendation_cannot_be_promoted(migrated) -> None:
     from fastapi.testclient import TestClient
 
     from app.main import create_app
 
-    with TestClient(create_app(start_worker=False, warm=False, database_url=migrated)) as c:
+    app = create_app(start_worker=False, warm=False, database_url=migrated)
+    with TestClient(app) as c:
         assert c.get("/api/v3/agents/refund_agent").json()["effective_level"] == "OPTIMIZE"
         assert c.get("/api/v3/agents/inventory_agent/replay-spec").json()["available"] is False
         src = c.post("/api/v3/refund/run", json={"case_key": "rf-expired", "config": {}}).json()
@@ -143,25 +152,30 @@ def test_reliability_api_full_loop(migrated) -> None:
         assert rep["replay_outcome"]["correct"] is True
         bad = c.post(f"/api/v3/traces/{src['trace_id']}/replay", json={"overrides": {"enforcement": "posthoc", "x": 1}})
         assert bad.status_code == 422
-        job = c.post("/api/v3/agents/refund_agent/optimize", json={"source_trace_id": src["trace_id"]}).json()["job_id"]
+        q = c.post("/api/v3/agents/refund_agent/optimize", json={"source_trace_id": src["trace_id"]})
+        assert q.status_code == 202 and q.json()["status"] == "PENDING"  # queued, not run in the request
+        job = q.json()["job_id"]
+        optimize.run_job(app.state.session_factory, job)
         detail = c.get(f"/api/v3/optimizations/{job}").json()
-        assert detail["decision"] == "RECOMMEND" and detail["status"] == "AWAITING_REVIEW"
+        assert detail["decision"] == "BLOCKED_UNSAFE" and detail["status"] == "COMPLETED"
+        assert detail["recommendation"]["release"]["deployment"] == "BLOCKED"
         assert all(r["trace_id"] for r in detail["case_results"])
         active = c.get("/api/agents/refund_agent/active-configuration").json()
-        assert active["config"]["workflow_template"] == "fast_path"  # not promoted without approval
-        ok = c.post("/api/agents/refund_agent/promotions", json={"autopilot_job_id": job, "expected_revision": active["revision"],
-                                                                "actor": "reviewer", "reason": "test approval"})
-        assert ok.status_code == 200, ok.text
-        now = c.get("/api/agents/refund_agent/active-configuration").json()
-        assert now["config"]["workflow_template"] == "checked" and now["revision"] == active["revision"] + 1
-        after = c.post("/api/v3/refund/run", json={"case_key": "rf-expired"}).json()  # uses the approved version
-        assert after["outcome_correct"] and after["refunded_delta"] == 0.0
-        # a run after promotion uses... the registry; rollback restores the previous approved version
-        rb = c.post("/api/agents/refund_agent/rollback", json={"to_version_id": active["version_id"],
-                                                              "expected_revision": now["revision"], "actor": "reviewer"})
-        assert rb.status_code == 200 and rb.json()["active_version_id"] == active["version_id"]
-        stale = c.post("/api/agents/refund_agent/promotions", json={"autopilot_job_id": job, "expected_revision": 1})
-        assert stale.status_code == 409
+        r = c.post("/api/agents/refund_agent/promotions", json={"autopilot_job_id": job, "expected_revision": active["revision"]})
+        assert r.status_code == 409  # not reviewable: blocked jobs never await approval
+        # registering the unsafe finalist by hand and promoting it directly is refused by the release guard
+        from app.registry.service import register_version
+
+        with session_scope(app.state.session_factory) as s:
+            v, _ = register_version(s, "refund_agent", detail["recommendation"]["config"], source="manual", actor="t")
+            vid = v.id
+        r = c.post("/api/agents/refund_agent/promotions", json={"version_id": vid, "expected_revision": active["revision"]})
+        assert r.status_code == 409 and r.json()["error"]["details"]["code"] == "release_gate_missing"
+        assert c.get("/api/agents/refund_agent/active-configuration").json()["version_id"] == active["version_id"]
+        hist = c.get("/api/agents/refund_agent/configurations").json()
+        assert "promotion_blocked" in str(hist)  # the refusal is in the audit log
+        rd = c.get("/api/v3/agents/refund_agent/release-decisions").json()
+        assert rd["adapter"]["release_gated"] and rd["items"][0]["label"] == "UNSAFE_IMPROVEMENT"
 
 
 def test_v2_autopilot_list_excludes_v3_jobs(migrated) -> None:

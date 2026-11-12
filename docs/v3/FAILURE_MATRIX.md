@@ -31,7 +31,19 @@ Paths are relative to `backend/tests/`.
 | 24 | localizer cheating via labels | identical result without labels | `test_localizer_does_not_read_injection_spec` |
 | 25 | replay touching original state | fresh env; original ledger unchanged | `test_v3_replay_optimize.py::test_refund_replay_is_isolated_and_linked` |
 | 26 | stale checkpoints after knob change | invalidated downstream | `test_finance_stage_replay_reuses_and_invalidates_checkpoints` |
-| 27 | replay for agent without adapter / bad overrides | 409 REPLAY_UNAVAILABLE / 422 | `test_replay_refuses_unadapted_agents_and_bad_requests`, `test_reliability_api_full_loop` |
+| 27 | replay for agent without adapter / bad overrides | 409 REPLAY_UNAVAILABLE / 422 | `test_replay_refuses_unadapted_agents_and_bad_requests`, `test_reliability_api_blocked_recommendation_cannot_be_promoted` |
 | 28 | optimizer overfitting | holdout only for baseline + finalist | `test_generic_optimizer_on_non_qa_agents` |
-| 29 | automatic promotion | never; approval with revision; stale revision 409; rollback | `test_reliability_api_full_loop` |
+| 29 | automatic promotion | never; approval with revision (ELIGIBLE only); rollback | `test_release_gates.py::test_eligible_recommendation_promotes_and_rolls_back`, `test_ui_approval_route_enforces_gate` |
 | 30 | V2 data after migration | preserved and back-filled; downgrade/upgrade | `test_v3_migration.py` |
+| 31 | quality improves but a critical invariant fails | BLOCKED_UNSAFE; not promotable via UI or API | `test_v3_replay_optimize.py::test_generic_optimizer_on_non_qa_agents`, `test_reliability_api_blocked_recommendation_cannot_be_promoted` |
+| 32 | missing / unknown safety evidence | INSUFFICIENT_EVIDENCE blocks | `test_release_gates.py::test_blocking_truth_table` |
+| 33 | stale decision after policy or baseline change | 409 `release_policy_changed` / `release_baseline_changed` | `test_policy_change_invalidates_old_decisions`, `test_baseline_change_invalidates_decision` |
+| 34 | check-then-write race (stale state) | conditional write refused under row lock | `test_refund_toctou.py::test_stale_version_is_refused`, `test_agent_with_conditional_writes` |
+| 35 | concurrent duplicate / conditional writes | applied exactly once | `test_concurrent_duplicate_key_applies_once`, `test_concurrent_conditional_writes_only_one_wins`, `test_concurrent_agent_requests_on_one_order` |
+| 36 | lost response after applied write | reconcile; effect resolved or reported unknown | `test_agent_with_conditional_writes[rf-timeout-retry]`, `test_unknown_effect_after_timeout_without_retry` |
+| 37 | worker crash mid-job | re-queued, resumed, same decision, no repeated case runs | `test_v3_durable_jobs.py::test_crash_recovery_resumes_without_redoing_work` |
+| 38 | repeated crashes | stops after 3 attempts (FAILED) | `test_attempt_limit_stops_automatic_resume` |
+| 39 | duplicate / concurrent submissions | same job / exactly one active job | `test_idempotent_and_single_active_job`, `test_concurrent_submissions_create_one_job` |
+| 40 | cancellation (queued, running, non-owner, V2) | cancelled before next case; ownership enforced | `test_cancel_running_job_stops_before_next_case`, `test_cancel_queued_job_and_ownership`, `test_optimization_unification.py` |
+| 41 | runaway job | case-run / wall-clock budget → NEEDS_MORE_EVIDENCE, blocked | `test_budget_bounds_execution_and_blocks_release` |
+| 42 | concurrent first-time registry writes | serialized by advisory lock | `test_concurrent_submissions_create_one_job` (regression for a unique-violation race) |

@@ -51,14 +51,18 @@ def build_worker(factory: Any) -> Any:
     from app.execution.worker import Worker
     from app.experiments.service import mark_experiment_interrupted, run_experiment
     from app.replay.service import mark_replay_interrupted, run_replay
+    from app.v3.optimize import mark_interrupted as mark_v3_interrupted
+    from app.v3.optimize import run_job as run_v3_optimize
 
     return Worker(
         factory,
         handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
-                  "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job},
+                  "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job,
+                  "v3_optimize": run_v3_optimize},
         interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
                             "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
-                            "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted},
+                            "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted,
+                            "v3_optimize": mark_v3_interrupted},
     )
 
 

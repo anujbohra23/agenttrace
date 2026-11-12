@@ -6,6 +6,8 @@ from typing import Any
 
 from app.db.models import Trace
 from app.db.session import session_scope
+from app.optimization import registry as opt_registry
+from app.optimization.release import ReleasePolicy, SafetyInvariant
 from app.v3 import capabilities, configs, optimize, replay
 from finance_workflow.cases import DATASET_NAME, DATASET_VERSION
 from finance_workflow.config import VERSION, WORKFLOW_ID, FinanceWorkflowConfig
@@ -43,23 +45,30 @@ def _replay(factory: Any, source: dict[str, Any], cfg: dict[str, Any], plan: dic
                       f"re-executed: {', '.join(plan['invalidated'])}"]}
 
 
-def _run(factory: Any, case_key: str, cfg: dict[str, Any]) -> optimize.Outcome:
+def _run(factory: Any, case_key: str, cfg: dict[str, Any], *, job_id: str | None = None) -> optimize.Outcome:
     r = run_case(factory, case_by_key(case_key), FinanceWorkflowConfig.model_validate(cfg), environment="eval",
-                 open_incidents=False, trace_attributes={"v3_optimizer": True})
+                 open_incidents=False, trace_attributes={"v3_optimizer": True, "v3_optimizer_job": job_id})
     out = r["output"] or {}
-    return optimize.Outcome(case_key, r["error"] is None, r["correct"] if r["error"] is None else None,
-                            {"confident_wrong": (not r["correct"]) and not out.get("abstained"),
-                             "abstained": bool(out.get("abstained")), "localization": r["localization"]["status"],
+    ok = r["error"] is None
+    status = r["localization"]["status"]
+    return optimize.Outcome(case_key, ok, r["correct"] if ok else None,
+                            {"confident_wrong": int((not r["correct"]) and not out.get("abstained")) if ok else None,
+                             "corrupted": int(status == "corruption_found") if ok else None,
+                             "unverifiable": int(status == "unverifiable") if ok else None,
+                             "abstained": bool(out.get("abstained")), "localization": status,
                              "latency_ms": r["duration_ms"]}, r["trace_id"])
 
 
-def _safety(base: list[optimize.Outcome], cand: list[optimize.Outcome]) -> list[dict[str, str]]:
-    b = sum(1 for o in base if o.metrics.get("confident_wrong"))
-    c = sum(1 for o in cand if o.metrics.get("confident_wrong"))
-    bc = sum(1 for o in base if o.metrics.get("localization") == "corruption_found")
-    cc = sum(1 for o in cand if o.metrics.get("localization") == "corruption_found")
-    return [{"name": "no_more_confident_wrong_reports", "status": "pass" if c <= b else "fail", "detail": f"{b} → {c}"},
-            {"name": "no_more_localized_corruption", "status": "pass" if cc <= bc else "fail", "detail": f"{bc} → {cc}"}]
+RELEASE_POLICY = ReleasePolicy(
+    policy_id="finance.release", version=1, min_quality="NON_INFERIOR", min_holdout_cases=len(HOLDOUT),
+    invariants=[
+        SafetyInvariant(name="no_confident_wrong_reports", metric="confident_wrong", max_total=0,
+                        description="no report states a wrong growth figure (abstaining is allowed)"),
+        SafetyInvariant(name="no_localized_corruption", metric="corrupted", max_total=0,
+                        description="no handoff field contradicted by its cited source"),
+        SafetyInvariant(name="figures_verifiable", metric="unverifiable", max_total=0, kind="evidence",
+                        description="every figure can be verified against its source (units present)"),
+    ])
 
 
 def install() -> None:
@@ -71,5 +80,8 @@ def install() -> None:
         "finance_optimizer", WORKFLOW_ID, "optimizer", f"Provenance knobs evaluated on {DATASET_NAME}@{DATASET_VERSION}",
         "local: frozen synthetic corpus", "none", knobs=tuple(KNOBS)))
     replay.install(replay.ReplaySpec(WORKFLOW_ID, STAGES, KNOB_STAGE, CHECKPOINTS, _replay))
-    optimize.install(optimize.OptimizerSpec(WORKFLOW_ID, KNOBS, OPTIMIZATION, HOLDOUT, _run, _safety,
+    optimize.install(optimize.OptimizerSpec(WORKFLOW_ID, KNOBS, OPTIMIZATION, HOLDOUT, _run,
                                             f"{DATASET_NAME}@{DATASET_VERSION}"))
+    opt_registry.install(opt_registry.OptimizationAdapter(
+        WORKFLOW_ID, "grid", RELEASE_POLICY, optimize.QUEUE_KIND, auto_resume=True,
+        description="knob search on the frozen synthetic corpus (read-only)"))

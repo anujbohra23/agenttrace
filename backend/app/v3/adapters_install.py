@@ -14,4 +14,12 @@ def install_all() -> None:
 
     refund.install()
     finance.install()
+    from app.optimization import registry as opt_registry
+
+    # The research agent keeps its V2 LangGraph Autopilot (LLM hypotheses, target-first and stage-scoped
+    # replays, holdout-use accounting). It shares job control, events, cancellation and the promotion path,
+    # but is not release-gated: its V2 promotion policy applies and manual resume is kept (model-backed runs).
+    opt_registry.install(opt_registry.OptimizationAdapter(
+        "research_agent", "autopilot_v2", None, "autopilot", auto_resume=False,
+        description="V2 Autopilot LangGraph optimizer (model-backed)"))
     _done = True

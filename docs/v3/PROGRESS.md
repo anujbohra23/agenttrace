@@ -69,3 +69,17 @@ Resume from here after an interruption: check `git status` and this file before 
   INTEGRATION_GUIDE, POLICIES, REPLAY_AND_SAFETY, OPTIMIZER, EVALUATION, DEMO, FAILURE_MATRIX (30 rows mapped
   to tests), LIMITATIONS. Final: ruff (app/tests/examples/sdk) and mypy clean, alembic check no drift,
   227 backend tests passing. Not committed (no request to commit).
+- Hardening pass (2026-11-12, from commit 495f500; not committed):
+  * Release gates: `app/optimization/release.py` (quality / safety / deployment, absolute invariants, unknown
+    evidence blocks, persisted `release_gate_decisions`, guard inside `registry.promote`, refusals audited).
+    Refund and finance recommendations are now BLOCKED_UNSAFE (were RECOMMEND); a safe improvement is ELIGIBLE.
+  * TOCTOU: row-locked, idempotent `issue_refund`; conditional writes with transaction-time revalidation;
+    agent `conditional_write` knob + reconciliation after lost responses; resolution of unknown effects recorded.
+  * Durable jobs: queue kind `v3_optimize` on the batch lane, 202 submission, idempotency key, one active job per
+    agent (partial unique index), owner, cancellation, budgets, persisted progress/events, auto-resume from
+    persisted results after lease expiry (≤ 3 attempts), interrupted sandbox traces marked FAILED.
+  * Unification: optimization adapter registry for all three agents; research uses `autopilot_v2` strategy
+    (search/replay unchanged) with shared cancellation, events, release record and promotion path.
+  * Fixed on the way: registry first-boot/version-numbering race (advisory lock), recommendation `diff` shape
+    shown as "undefined → undefined" in the UI, unknown-effect over-counting for reconciled retries.
+  * Tests: 278 backend (51 more than before), 14 Vitest, 14 Playwright (+1 live progress/cancel), smoke OK.

@@ -942,6 +942,11 @@ def compose_recommendation(state: OptimizerState, ctx: OptimizerContext) -> dict
             "requires_human_approval": job.decision == "RECOMMEND", "validated": False,
         })
         job.recommendation = rec
+        from app.optimization.v2_bridge import record_v2_release
+
+        rel = record_v2_release(s, job, rec)  # shared recommendation record; V2 policy stays authoritative
+        job.recommendation = {**rec, "release": {"id": rel.id, "quality": rel.quality, "safety": rel.safety,
+                                                 "deployment": rel.deployment, "label": rel.label}}
     _stage(ctx, state, "compose_recommendation", f"Recommendation: {rec['decision']}", kind="stage_completed")
     return {}
 

@@ -48,13 +48,29 @@ test("multi-agent workflow: corruption localized on the lineage panel", async ({
   await expect(page.getByText("propagated").first()).toBeVisible();
 });
 
-test("optimize page shows a job with paired holdout and gates", async ({ page, request }) => {
-  const jobs = (await (await request.get("http://127.0.0.1:8000/api/v3/optimizations")).json()).items as { job_id: string }[];
-  test.skip(!jobs.length, "run scripts/v3_seed_demo.py first");
+test("optimize page separates quality, safety and deployment and blocks unsafe promotion", async ({ page, request }) => {
+  const jobs = (await (await request.get("http://127.0.0.1:8000/api/v3/optimizations")).json()).items as
+    { job_id: string; status: string; recommendation: { release?: { deployment: string; label: string } } | null }[];
+  const blocked = jobs.find((j) => j.recommendation?.release?.deployment === "BLOCKED" && j.status === "COMPLETED");
+  test.skip(!blocked, "run scripts/v3_seed_demo.py first");
   await page.goto("/optimize");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Reliability optimization");
-  await page.getByText(jobs[0].job_id.slice(0, 8)).click();
-  await expect(page.getByText("Decision gates")).toBeVisible();
+  await page.getByText(blocked!.job_id.slice(0, 8)).click();
+  await expect(page.getByText(/promotion blocked/).first()).toBeVisible();
+  await expect(page.getByText(/^safety /).first()).toBeVisible();
+  await expect(page.getByText("Safety invariants", { exact: true })).toBeVisible();
+  await expect(page.getByText(/not a real-world safety guarantee/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approve/ })).toHaveCount(0); // blocked jobs never await approval
   await expect(page.getByText(/Holdout, paired by case/)).toBeVisible();
-  await expect(page.getByText("holdout_non_inferiority", { exact: true }).first()).toBeVisible();
+});
+
+test("optimization runs in the background with live progress and can be cancelled", async ({ page }) => {
+  await page.goto("/optimize");
+  await page.getByLabel("Agent").selectOption("refund_agent");
+  await page.getByRole("button", { name: /Queue optimization/ }).click();
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/sandbox case runs \(budget/)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText(/cancelled after \d+ case run|cancellation requested/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("cell", { name: "CANCELLED" }).first()).toBeVisible({ timeout: 20_000 });
 });

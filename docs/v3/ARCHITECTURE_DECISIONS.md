@@ -34,3 +34,14 @@ SHA-256 digests. This is a single workspace (`default`); multi-tenancy is out of
 
 **ADR-8: Unknown stays unknown.** Missing provenance is backfilled as `legacy_unknown`, missing evidence yields an
 UNKNOWN policy verdict, an unfaithful replay is INCONCLUSIVE, and missing token counts stay null.
+
+## ADR-9: Fail-closed release gates, separate from quality (2026-11-12)
+Quality improvement, safety compliance and deployment eligibility are separate verdicts. Safety invariants are
+absolute (`max_total=0`), so "less unsafe than the baseline" is not enough; unknown evidence blocks. Enforcement
+lives in `registry.promote`, so no client (UI, API, script) can bypass it; rollback stays ungated. Alternative
+rejected: relative safety gates (they let a $100 over-refund pass because the baseline was $370).
+
+## ADR-10: Shared contracts, not a forced single search (2026-11-12)
+All optimizers share adapters, job control, events, cancellation, the release record and the promotion path.
+The research agent keeps its V2 LangGraph search and replays (see OPTIMIZER.md for the blockers). Grid jobs
+auto-resume from persisted per-case results; model-backed V2 jobs keep manual resume.

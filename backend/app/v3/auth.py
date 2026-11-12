@@ -74,4 +74,4 @@ def authorize(request: Request, session_factory: Any) -> dict[str, str]:
         raise HTTPException(401, detail={"code": "unauthenticated", "message": "invalid or revoked API key"})
     if scope not in key.scopes:
         raise HTTPException(403, detail={"code": "forbidden", "message": f"API key lacks the '{scope}' scope"})
-    return {"mode": "token", "scope": scope, "actor": f"key:{key.name}"}
+    return {"mode": "token", "scope": scope, "actor": f"key:{key.name}", "scopes": " ".join(key.scopes)}

@@ -34,12 +34,25 @@ compliance is reported separately, so "correct but non-compliant" and "compliant
 | safe | 7/7 | clean |
 | injected corruption (8 cases) | — | root agent and field localized correctly in 8/8; verified independent of the injection label |
 
-### Optimizer
+### Optimizer (with fail-closed release gates, 2026-11-12)
 
-See `OPTIMIZER.md`: refund 4 → 9 of 9 (holdout +3/−0), finance 2 → 4 of 4 (holdout +0/−0, warned).
+| Agent | Optimization | Holdout | Release verdict |
+|---|---|---|---|
+| refund_agent | 4 → 9 of 9 | +3 / −0 of 9 | quality IMPROVED, safety **VIOLATION** ($100 over-refunded; 1 critical UNKNOWN; 1 unresolved write effect) → **BLOCKED_UNSAFE** |
+| finance_report_workflow | 2 → 4 of 4 | +0 / −0 of 3 | quality NON_INFERIOR, safety **VIOLATION** (1 confident-wrong report, 1 localized corruption) → **BLOCKED_UNSAFE** |
+| refund_agent from a safe baseline without amount capping (test DB) | finds `amount_source=eligible_cap` | improved, 0 regressed | quality IMPROVED, safety COMPLIANT → **ELIGIBLE**, promotable |
+
+The earlier V3 numbers (both RECOMMEND) came from relative gates; quality numbers are identical, only the
+release verdict changed. Datasets, splits and expectations are unchanged.
+
+### Conditional writes (refund simulator, deterministic)
+
+Fast-path workflow + `conditional_write=True`: `rf-valid-small` refunded $40, `rf-expired`, `rf-wrong-customer`,
+`rf-cancelled` and `rf-stale-state` refused with $0, `rf-duplicate-submission` $35 once, `rf-timeout-retry` $45
+once (reconciled). Concurrency: 8 same-key writes → 1 ledger entry; 8 conditional writes from one version → 1.
 
 ## Test suite (at the time of writing)
 
-* Backend: 226 passed (`cd backend && ../.venv/bin/pytest -m "not ollama"`), ruff and mypy clean.
-* Frontend: 14 Vitest, 13 Playwright passed (2 promotion tests skipped by design, gated by `E2E_PROMOTION`).
+* Backend: 278 passed (`cd backend && ../.venv/bin/pytest -m "not ollama"`), ruff and mypy clean.
+* Frontend: 14 Vitest, 14 Playwright passed (2 promotion tests skipped by design, gated by `E2E_PROMOTION`).
 * `scripts/v3_smoke.sh` against the running stack: OK.

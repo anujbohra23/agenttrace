@@ -44,3 +44,24 @@ The refund agent is replayed as a single stage (its state lives in the simulator
 be faithful).
 
 The V2 research-agent replay modes (reconstruction / full / stage_synthesis) are unchanged.
+
+## Time-of-check / time-of-use and idempotency (simulator)
+
+`SimulatedOrderService.issue_refund` locks the order row (`SELECT … FOR UPDATE`) for the whole write, so
+concurrent writes to one order serialize and the idempotency-key check cannot race (the unique
+`(env_id, idempotency_key)` constraint is a second line of defence). With `expected_version` the call is a
+conditional write: under the lock the service re-checks the version, status, ownership, refund window and
+refundable remainder, and on any change refuses with `precondition_failed` and writes nothing (logged as
+`precondition_failed` in `sim_effect_attempts`). Without `expected_version` it keeps the v1 "plain payments
+API" semantics, so the frozen benchmark and its historical numbers are unchanged.
+
+The refund agent's `conditional_write` knob (default off) passes the last observed version. After a timed-out
+write it reconciles from fresh order state instead of assuming, and records how the unknown effect was resolved
+(`refund_attempt:<key>` state transition: duplicate response or reconciliation read). A write refused by the
+service is recorded `applied_effect=false`; a timeout without resolution stays `null` (unknown).
+
+Measured (tests/test_refund_toctou.py): with the flawed fast-path workflow plus `conditional_write`, valid,
+duplicate, timeout-retry and stale-state cases are correct and invalid refunds are refused at write time. 8
+concurrent writes with one key apply once; 8 concurrent conditional writes from one version apply once; 4
+concurrent unconditional writes with distinct keys all apply (the hazard the knob exists for). Process
+policies still report attempts made without a check, even when the service refused them.

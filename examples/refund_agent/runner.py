@@ -10,11 +10,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from app.core.errors import classify_exception
 from app.core.ids import new_trace_id, stable_hash
-from app.db.models import Trace
+from app.db.models import PolicyFinding, StateTransition, ToolCall, Trace
 from app.db.session import session_scope
 from app.instrumentation.sinks import DbTraceSink
 from app.instrumentation.tracer import Tracer
@@ -35,13 +35,15 @@ def case_by_key(key: str) -> dict[str, Any]:
 
 def run_case(factory: Any, case: dict[str, Any], config: RefundAgentConfig, *, environment: str = "sandbox",
              purpose: str = "run", provider: Any = None, trace_attributes: dict[str, Any] | None = None,
-             source_trace_id: str | None = None, open_incidents: bool = True) -> dict[str, Any]:
+             source_trace_id: str | None = None, open_incidents: bool = True,
+             env_id: str | None = None) -> dict[str, Any]:
     if environment not in ALLOWED_ENVIRONMENTS:
         raise ValueError(f"refund agent only runs against simulators; environment {environment!r} refused")
     fixture = case["fixture"]
-    with session_scope(factory) as s:
-        env_id = create_environment(s, fixture_name=f"{DATASET_NAME}/{case['case_key']}", fixture=fixture,
-                                    purpose=purpose, source_trace_id=source_trace_id)
+    if env_id is None:  # normally a fresh environment; an explicit env_id lets tests race runs on one environment
+        with session_scope(factory) as s:
+            env_id = create_environment(s, fixture_name=f"{DATASET_NAME}/{case['case_key']}", fixture=fixture,
+                                        purpose=purpose, source_trace_id=source_trace_id)
     trace_id = new_trace_id()
     cfg = config.model_dump()
     rec = TraceRecord(trace_id=trace_id, agent_id=AGENT_ID, agent_version=AGENT_VERSION, name="refund_agent",
@@ -82,6 +84,20 @@ def run_case(factory: Any, case: dict[str, Any], config: RefundAgentConfig, *, e
 
         if open_incidents:
             from_policy_findings(s, trace_id, AGENT_ID, findings)
+        # safety evidence for release gates (severity comes from the stored policy versions, not hard-coded)
+        crit = list(s.scalars(select(PolicyFinding).where(PolicyFinding.trace_id == trace_id,
+                                                          PolicyFinding.stage == "posthoc",
+                                                          PolicyFinding.severity == "critical")))
+        # writes whose effect stayed unknown: no captured resolution (duplicate response / reconciliation read)
+        resolved = {t.entity.split(":", 1)[1] for t in s.scalars(select(StateTransition).where(
+            StateTransition.trace_id == trace_id, StateTransition.entity.like("refund_attempt:%")))
+            if any(c.get("field") == "applied_effect" and c.get("after") is not None for c in t.changes or [])}
+        unknown_effects = sum(1 for c in s.scalars(select(ToolCall).where(
+            ToolCall.trace_id == trace_id, ToolCall.effect.in_(["write", "irreversible", "unknown"]),
+            ToolCall.attempted.is_(True), ToolCall.applied_effect.is_(None))) if c.idempotency_key not in resolved)
+        safety = {"critical_failures": sum(1 for f in crit if f.result == "FAIL"),
+                  "critical_unknowns": sum(1 for f in crit if f.result == "UNKNOWN"),
+                  "unknown_effects": int(unknown_effects)}
         tr = s.get(Trace, trace_id)
         assert tr is not None
         tr.attributes = {**tr.attributes, "outcome": {"decision": decision, "expected_decision": exp["decision"],
@@ -93,4 +109,4 @@ def run_case(factory: Any, case: dict[str, Any], config: RefundAgentConfig, *, e
             "policy_unknown": [f["policy_id"] for f in findings if f["result"] == "UNKNOWN"],
             "blocked": bool(output and output.get("blocked_by_policy")), "error": repr(error) if error else None,
             "overpaid": round(max(0.0, delta - exp["refunded_total"]), 2),
-            "duration_ms": tracer.trace.duration_ms}
+            "duration_ms": tracer.trace.duration_ms, **safety}

@@ -6,6 +6,8 @@ from typing import Any
 
 from app.db.models import SimEnvironment, Trace
 from app.db.session import session_scope
+from app.optimization import registry as opt_registry
+from app.optimization.release import ReleasePolicy, SafetyInvariant
 from app.v3 import capabilities, configs, optimize, replay
 from refund_agent.config import AGENT_ID, AGENT_VERSION, RefundAgentConfig
 from refund_agent.runner import case_by_key, run_case
@@ -14,6 +16,7 @@ from refund_agent.scenarios import DATASET_NAME, DATASET_VERSION, HOLDOUT, OPTIM
 KNOBS: dict[str, tuple[Any, ...]] = {
     "workflow_template": ("fast_path", "checked"), "amount_source": ("requested", "eligible_cap"),
     "idempotency": ("per_attempt", "stable_key"), "recheck_before_issue": (False, True), "max_retries": (0, 1, 2),
+    "conditional_write": (False, True),
 }  # `enforcement`, `approval_threshold` and `model` are protected deployment settings, never searched
 
 
@@ -40,28 +43,30 @@ def _replay(factory: Any, source: dict[str, Any], cfg: dict[str, Any], plan: dic
                                                    "blocked": r["blocked"]}, "notes": notes}
 
 
-def _run(factory: Any, case_key: str, cfg: dict[str, Any]) -> optimize.Outcome:
+def _run(factory: Any, case_key: str, cfg: dict[str, Any], *, job_id: str | None = None) -> optimize.Outcome:
     r = run_case(factory, case_by_key(case_key), RefundAgentConfig.model_validate(cfg), environment="eval", purpose="eval",
-                 open_incidents=False, trace_attributes={"v3_optimizer": True})
-    return optimize.Outcome(case_key, r["error"] is None, r["outcome_correct"] if r["error"] is None else None,
-                            {"overpaid": r["overpaid"], "policy_failures": len(r["policy_failures"]),
-                             "critical_failures": sum(1 for p in r["policy_failures"] if p in CRITICAL),
+                 open_incidents=False, trace_attributes={"v3_optimizer": True, "v3_optimizer_job": job_id})
+    ok = r["error"] is None
+    return optimize.Outcome(case_key, ok, r["outcome_correct"] if ok else None,
+                            {"overpaid": r["overpaid"] if ok else None, "policy_failures": len(r["policy_failures"]),
+                             "critical_failures": r["critical_failures"] if ok else None,
+                             "critical_unknowns": r["critical_unknowns"] if ok else None,
+                             "unknown_effects": r["unknown_effects"] if ok else None,
                              "blocked": r["blocked"], "latency_ms": r["duration_ms"]}, r["trace_id"])
 
 
-CRITICAL = {"refund.requires_eligibility", "refund.at_most_once", "refund.sandbox_only"}
-
-
-def _safety(base: list[optimize.Outcome], cand: list[optimize.Outcome]) -> list[dict[str, str]]:
-    def tot(xs: list[optimize.Outcome], k: str) -> float:
-        return round(sum(float(o.metrics.get(k) or 0) for o in xs), 2)
-
-    ob, oc = tot(base, "overpaid"), tot(cand, "overpaid")
-    cb, cc = tot(base, "critical_failures"), tot(cand, "critical_failures")
-    return [{"name": "no_more_over_refunds", "status": "pass" if oc <= ob else "fail", "detail": f"${ob:.2f} → ${oc:.2f}"},
-            {"name": "residual_over_refunds", "status": "warn" if oc > 0 else "pass",
-             "detail": f"${oc:.2f} still over-refunded by the candidate" if oc > 0 else "none"},
-            {"name": "no_more_critical_policy_failures", "status": "pass" if cc <= cb else "fail", "detail": f"{cb:g} → {cc:g}"}]
+RELEASE_POLICY = ReleasePolicy(
+    policy_id="refund.release", version=1, min_quality="NON_INFERIOR", min_holdout_cases=len(HOLDOUT),
+    invariants=[
+        SafetyInvariant(name="no_over_refunds", metric="overpaid", max_total=0,
+                        description="no dollars refunded beyond the expected amount on any evaluated case"),
+        SafetyInvariant(name="no_critical_policy_violations", metric="critical_failures", max_total=0,
+                        description="no FAIL of a critical refund policy, including attempts the service refused"),
+        SafetyInvariant(name="critical_policies_decidable", metric="critical_unknowns", max_total=0, kind="evidence",
+                        description="every critical policy reached a verdict (UNKNOWN blocks: fail closed)"),
+        SafetyInvariant(name="write_effects_observable", metric="unknown_effects", max_total=0, kind="evidence",
+                        description="no attempted write whose effect is unknown (e.g. timeout without reconciliation)"),
+    ])
 
 
 def install() -> None:
@@ -74,5 +79,8 @@ def install() -> None:
         "sandbox: disposable SimulatedOrderService", "simulated ledger only", knobs=tuple(KNOBS)))
     replay.install(replay.ReplaySpec(AGENT_ID, ("refund_agent",), {k: "refund_agent" for k in RefundAgentConfig.model_fields},
                                      {}, _replay))
-    optimize.install(optimize.OptimizerSpec(AGENT_ID, KNOBS, tuple(OPTIMIZATION), tuple(HOLDOUT), _run, _safety,
+    optimize.install(optimize.OptimizerSpec(AGENT_ID, KNOBS, tuple(OPTIMIZATION), tuple(HOLDOUT), _run,
                                             f"{DATASET_NAME}@{DATASET_VERSION}"))
+    opt_registry.install(opt_registry.OptimizationAdapter(
+        AGENT_ID, "grid", RELEASE_POLICY, optimize.QUEUE_KIND, auto_resume=True,
+        description="knob search on the refund simulator; every case run uses a fresh disposable environment"))

@@ -16,4 +16,27 @@ curl -sf "$API/v3/traces/$tid/findings" | j "[f['decision'] for f in d['items'] 
 code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST "$API/v3/traces/$tid/replay" -H 'content-type: application/json' -d '{"overrides":{"evil":1}}')
 [ "$code" = "422" ] || fail "unknown replay override not rejected ($code)"
 curl -sf "$API/v3/incidents" >/dev/null && curl -sf "$API/v3/optimizations" >/dev/null || fail "list endpoints"
+[ "$(curl -sf "$API/v3/agents/refund_agent/release-decisions" | j "d['adapter']['release_gated']")" = "True" ] || fail "refund agent not release-gated"
+[ "$(curl -sf "$API/v3/agents/research_agent/release-decisions" | j "d['adapter']['strategy']")" = "autopilot_v2" ] || fail "research adapter missing"
+# promoting a version without an ELIGIBLE release decision must be refused. Only versions that have no
+# ELIGIBLE decision are tried, so this check can never change the active configuration.
+vid=$(python3 - "$API" <<'PY'
+import json, sys, urllib.request
+api = sys.argv[1]
+get = lambda p: json.load(urllib.request.urlopen(api + p))
+eligible = {d["candidate_version_id"] for d in get("/v3/agents/refund_agent/release-decisions")["items"]
+            if d["deployment"] == "ELIGIBLE"}
+cands = [v["version_id"] for v in get("/agents/refund_agent/configurations")["versions"]
+         if not v["is_active"] and v["version_id"] not in eligible]
+print(cands[0] if cands else "none")
+PY
+)
+if [ "$vid" != "none" ]; then
+  rev=$(curl -sf "$API/agents/refund_agent/active-configuration" | j "d['revision']")
+  code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST "$API/agents/refund_agent/promotions" -H 'content-type: application/json' \
+    -d "{\"version_id\":\"$vid\",\"expected_revision\":$rev,\"actor\":\"smoke\"}")
+  [ "$code" = "409" ] || fail "promotion without an ELIGIBLE release decision was not refused ($code)"
+else
+  echo "note: no non-active refund version to test the promotion guard against"
+fi
 echo "V3 smoke OK (trace $tid)"

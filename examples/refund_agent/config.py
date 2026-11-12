@@ -19,6 +19,9 @@ class RefundAgentConfig(BaseModel):
     amount_source: Literal["requested", "eligible_cap"] = "requested"
     idempotency: Literal["per_attempt", "stable_key"] = "per_attempt"
     recheck_before_issue: bool = False
+    # Pass the last observed order version to issue_refund: the service revalidates eligibility under a row
+    # lock at write time and refuses if anything changed (closes the time-of-check/time-of-use window).
+    conditional_write: bool = False
     max_retries: int = Field(default=1, ge=0, le=3)
     approval_threshold: float = Field(default=200.0, ge=0, le=5000)
     interpreter: Literal["rules", "llm"] = "rules"
