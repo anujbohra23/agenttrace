@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Ban, Check, ShieldAlert, ShieldCheck, ShieldQuestion, Wand2, X } from "lucide-react";
 import { api, newKey, type AgentReg, type ApiError, type OptEvents, type OptJob, type OptJobDetail, type Page, type ReleaseDecisionT, type TraceSummary, type V3Gate } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
@@ -15,11 +16,16 @@ const DECISION_TONE: Record<string, "ok" | "bad" | "warn" | "neutral"> = {
 };
 
 export default function OptimizePage() {
+  return <Suspense fallback={<LoadingBlock />}><Optimize /></Suspense>;
+}
+
+function Optimize() {
+  const params = useSearchParams();
   const agents = useResource(() => api.get<{ items: AgentReg[] }>("/v3/agents"), []);
   const jobs = useResource(() => api.get<{ items: OptJob[] }>("/v3/optimizations"), [], { pollMs: 5000 });
   const optimizable = (agents.data?.items ?? []).filter((a) => a.effective_level === "OPTIMIZE" && a.agent_id !== "research_agent");
   const [agent, setAgent] = useState("refund_agent");
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(params.get("job"));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<ApiError | null>(null);
   const recent = useResource(() => api.get<Page<TraceSummary>>(`/traces?agent_id=${agent}&limit=1`), [agent]);
@@ -163,6 +169,7 @@ function JobDetail({ id, onChange }: { id: string; onChange: () => void }) {
       <div className="space-y-5">
         <Card><CardHeader title="Timeline" subtitle="persisted events" />
           <ul className="max-h-96 space-y-1 overflow-y-auto px-5 py-4 text-xs text-muted">{(events.length ? events : data.events).map((e, i) => <li key={i}><span className="font-mono text-faint">{e.stage}</span> {e.message}</li>)}</ul></Card>
+        <Link href={`/configurations?agent=${data.agent_id}`} className="block text-xs text-accent hover:underline">Configuration history and rollback for {data.agent_id} →</Link>
         <InfoNote>Approval promotes a new registry version with optimistic concurrency, and the server re-checks the release decision (policy version, baseline, verdict) at that moment. Rollback is on the agent&apos;s configuration history.</InfoNote>
       </div>
     </div>

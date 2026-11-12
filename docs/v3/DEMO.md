@@ -44,3 +44,24 @@ Check: `./scripts/v3_smoke.sh`.
 * Why the optimizer cannot fix it: the needed cases are only in the holdout, and moving them would leak the
   holdout. The safe path exists (conditional writes + reconciliation, `docs/v3/REPLAY_AND_SAFETY.md`) and a
   safe improvement from a safe baseline is ELIGIBLE (`tests/test_release_gates.py`).
+
+## 6. An ELIGIBLE optimization: approve and roll back (Optimize → Configurations)
+
+Reproduce (backend + worker running): `.venv/bin/python scripts/v3_eligible_demo.py` (dry run) then `--apply`.
+It uses the safe-baseline scenario from `tests/test_release_gates.py`:
+
+1. **Baseline safety check (fail closed):** the candidate baseline (checked workflow, stable keys, recheck,
+   conditional writes, no amount capping) runs on all 18 frozen scenarios; the script stops unless all four refund
+   release invariants are zero. Measured on the dev stack (2026-11-12): all zero, 16/18 correct (`rf-wrong-amount`,
+   `rf-partial-refund-remaining` wrong: amounts are not capped).
+2. **Operator baseline activation:** that config becomes the active version with a `baseline_activated` audit
+   event (actor `demo-setup`, evidence in the reason). This is the only step outside the release gate: the gate
+   certifies candidates relative to a baseline, not the baseline itself. Splits, cases and policies are unchanged.
+3. **Optimization on the normal queue:** measured result: `amount_source=eligible_cap`; optimization 8 → 9 of 9;
+   holdout 1 improved (`rf-partial-refund-remaining`), 0 regressed of 9; every safety invariant 0 →
+   `RECOMMEND`, `SAFE_IMPROVEMENT`, deployment ELIGIBLE, status AWAITING_REVIEW.
+
+In the UI: open `/optimize?job=<id>` (printed by the script), check the green "Eligible for promotion" panel and
+the holdout table, then **Approve & promote**. Use "Configuration history and rollback" (or
+`/configurations?agent=refund_agent`) to see the new active version and **Roll back** to the demo baseline or to
+the original v1. Approval and rollback both re-check the revision; rollback is not release-gated.

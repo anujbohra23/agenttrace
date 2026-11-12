@@ -74,3 +74,20 @@ test("optimization runs in the background with live progress and can be cancelle
   await expect(page.getByText(/cancelled after \d+ case run|cancellation requested/).first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("cell", { name: "CANCELLED" }).first()).toBeVisible({ timeout: 20_000 });
 });
+
+test("eligible refund optimization is approvable in the UI and rollback is offered (no clicks that change state)", async ({ page, request }) => {
+  const jobs = (await (await request.get("http://127.0.0.1:8000/api/v3/optimizations?agent_id=refund_agent")).json()).items as
+    { job_id: string; status: string; recommendation: { release?: { deployment: string } } | null }[];
+  const eligible = jobs.find((j) => j.status === "AWAITING_REVIEW" && j.recommendation?.release?.deployment === "ELIGIBLE");
+  test.skip(!eligible, "run scripts/v3_eligible_demo.py --apply first");
+  await page.goto(`/optimize?job=${eligible!.job_id}`);
+  await expect(page.getByText("Eligible for promotion")).toBeVisible();
+  await expect(page.getByText("safety compliant", { exact: true })).toBeVisible();
+  await expect(page.getByText("amount_source: requested → eligible_cap")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approve & promote/ })).toBeEnabled();
+  await page.getByRole("link", { name: /Configuration history and rollback for refund_agent/ }).click();
+  await expect(page).toHaveURL(/\/configurations\?agent=refund_agent/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Refund agent (simulated) configurations");
+  await expect(page.getByText("baseline activated").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Roll back to v1/ })).toBeVisible();
+});
