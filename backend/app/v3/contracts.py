@@ -42,6 +42,8 @@ class RunEvent(_Event):
     config_version: str | None = Field(default=None, max_length=32)
     config_hash: str | None = Field(default=None, max_length=64)
     parent_traceparent: str | None = None  # W3C traceparent of the calling span in another trace
+    # label of a deliberately injected test failure (never set for observed failures)
+    synthetic_fault: str | None = Field(default=None, pattern=r"^[a-z0-9_.:\-]{1,64}$")
 
     @field_validator("parent_traceparent")
     @classmethod

@@ -20,6 +20,11 @@
 * **Durability scope.** Grid jobs auto-resume up to 3 times; V2 research jobs still need a manual resume.
   Progress is polled (1 s), not pushed. Ownership is a recorded actor; local mode has a single user. An
   interrupted case run leaves an orphan sandbox environment row (harmless, not garbage-collected).
+* **External LangGraph agent is observation-only.** `examples/external_react_agent` has no replay or optimizer
+  adapter. Its search results are synthetic fixture data on loopback, not the web; the real model's
+  reaction to a failing tool (retry vs give up) varies between runs. SDK runs report no run-level model or
+  config, so the trace header shows "Model: none" / "Config: unknown" (the model is on each LLM span).
+  Automatic SDK evaluation runs inside the ingest request; it is cheap and pure, but not queued.
 * **Simulator conditional writes model a guarded API.** Real payment providers differ; the default
   (unconditional) path keeps v1 benchmark semantics.
 * **Posthoc policies see only recorded evidence.** State changes nobody recorded (stale state after a check)

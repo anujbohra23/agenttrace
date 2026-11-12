@@ -53,7 +53,17 @@ export default function CausalEvents({ traceId, onSpan }: { traceId: string; onS
         {data.metrics.length > 0 && <div>
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Agent-reported metrics &amp; evaluations</div>
           <div className="flex flex-wrap gap-1.5">{data.metrics.map((m) => <Badge key={m.id} tone={m.passed === false ? "bad" : m.passed ? "ok" : "neutral"}>{m.name}{m.value !== null ? ` = ${m.value}${m.unit ? " " + m.unit : ""}` : ""}{m.passed !== null ? (m.passed ? " ✓" : " ✗") : ""}</Badge>)}</div></div>}
-        {(data.links.length > 0 || data.incoming_links.length > 0) && <div className="text-xs text-muted">
+        {data.links.some((l) => !l.to_trace_id) && <div>
+          <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Node transitions &amp; retries (from LangGraph callbacks)</div>
+          <ol className="space-y-0.5 text-xs">{data.links.filter((l) => !l.to_trace_id).map((l) => {
+            const a = l.attributes ?? {};
+            return <li key={l.id} className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={l.link_type === "retry_of" ? "warn" : "neutral"}>{l.link_type.replace("_", " ")}</Badge>
+              {l.link_type === "follows_from" && a.from_node ? <span className="font-mono">{String(a.from_node)} → {String(a.to_node)}{a.to_step != null ? ` (step ${String(a.to_step)})` : ""}</span>
+                : l.link_type === "retry_of" ? <span className="font-mono">{String(a.tool ?? "tool")} attempt {String(a.attempt ?? "?")} retries a failed call</span> : null}
+              <span className="text-faint">span</span>{spanLink(l.from_span_id)}<span className="text-faint">←</span>{spanLink(l.to_span_id)}
+            </li>; })}</ol></div>}
+        {(data.links.some((l) => l.to_trace_id) || data.incoming_links.length > 0) && <div className="text-xs text-muted">
           {data.links.filter((l) => l.to_trace_id).map((l) => <div key={l.id}>{l.link_type} → <Link href={`/runs/${l.to_trace_id}`} className="text-accent hover:underline">linked run {l.to_trace_id!.slice(0, 8)}</Link></div>)}
           {data.incoming_links.map((l) => <div key={l.id}>started by <Link href={`/runs/${l.from_trace_id}?span=${l.from_span_id}`} className="text-accent hover:underline">run {l.from_trace_id.slice(0, 8)}</Link> ({l.link_type})</div>)}
         </div>}

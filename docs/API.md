@@ -127,3 +127,7 @@ returns **409** unless an ELIGIBLE release decision exists for that version agai
 and policy: `error.details.code` is one of `release_gate_missing`, `release_gate_blocked`,
 `release_policy_changed`, `release_baseline_changed`, and the refusal is recorded as a `promotion_blocked` audit
 event. `POST /api/agents/{id}/rollback` is not gated.
+
+`POST /api/v3/ingest` (202) also returns `policy_evaluation`: for every SDK run finished in the batch, the
+policies that FAILed or were UNKNOWN and the number of incidents opened. A `run` event may carry
+`synthetic_fault` to label a deliberately injected test failure.

@@ -93,6 +93,14 @@ class Budget(_Strict):
     max_tokens: int | None = Field(default=None, ge=1)
 
 
+class ToolErrors(_Strict):
+    """Tool executions that failed (as recorded on the tool call: raised, error status, or an error result)."""
+
+    kind: Literal["tool_errors"]
+    tool: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:\-]{1,64}$")  # None = any tool
+    max_errors: int = Field(default=0, ge=0, le=1000)
+
+
 class RequiredFields(_Strict):
     kind: Literal["required_fields"]
     target: Literal["handoff", "tool"]
@@ -102,7 +110,8 @@ class RequiredFields(_Strict):
     allowed_units: dict[str, list[str]] = Field(default_factory=dict)
 
 
-Rule = Annotated[RequiresPrior | AllowOnly | AtMostOnce | CompareWithPrior | ForbidWhenPrior | Budget | RequiredFields,
+Rule = Annotated[RequiresPrior | AllowOnly | AtMostOnce | CompareWithPrior | ForbidWhenPrior | Budget | RequiredFields
+                 | ToolErrors,
                  Field(discriminator="kind")]
 
 
@@ -134,6 +143,8 @@ class ToolEvidence:
     applied_effect: bool | None = None
     attempted: bool = True
     idempotency_key: str | None = None
+    error_category: str | None = None
+    attempt: int = 1
 
 
 @dataclass
@@ -247,7 +258,7 @@ def evaluate(policy: PolicyDefinition, ev: Evidence) -> Verdict:
     r = policy.rule
     fn = {"requires_prior": _requires_prior, "allow_only": _allow_only, "at_most_once": _at_most_once,
           "compare_with_prior": _compare_with_prior, "forbid_when_prior": _forbid_when_prior, "budget": _budget,
-          "required_fields": _required_fields}[r.kind]
+          "required_fields": _required_fields, "tool_errors": _tool_errors}[r.kind]
     v = fn(r, ev)  # type: ignore[operator]
     if v.result == "PASS" and not ev.complete:
         return Verdict("UNKNOWN", f"no violation seen, but the trace is incomplete: {v.message}", v.witness)
@@ -462,3 +473,17 @@ def _required_fields(r: RequiredFields, ev: Evidence) -> Verdict:
     if bad:
         return Verdict("FAIL", f"{len(bad)} {r.target}(s) with missing fields or invalid units", bad)
     return Verdict("PASS", f"{len(targets)} {r.target}(s) carry the required fields and units")
+
+
+def _tool_errors(r: ToolErrors, ev: Evidence) -> Verdict:
+    calls = [t for t in ev.tools if t.attempted and (r.tool is None or t.tool == r.tool)]
+    if not calls:
+        return Verdict("NOT_APPLICABLE", f"no {r.tool or 'tool'} call")
+    unknown = [_ref(t, reason="call outcome not recorded") for t in calls if t.status == "unknown"]
+    failed = [_ref(t, status=t.status, error_category=t.error_category, attempt=t.attempt) for t in calls
+              if t.status == "error"]
+    if len(failed) > r.max_errors:
+        return Verdict("FAIL", f"{len(failed)} failed {r.tool or 'tool'} call(s) of {len(calls)} (max {r.max_errors})", failed)
+    if unknown:
+        return Verdict("UNKNOWN", "some tool call outcomes were not recorded", unknown)
+    return Verdict("PASS", f"{len(calls)} {r.tool or 'tool'} call(s), {len(failed)} failed (max {r.max_errors})", failed)

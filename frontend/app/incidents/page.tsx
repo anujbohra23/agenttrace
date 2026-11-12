@@ -52,7 +52,7 @@ export default function IncidentsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={i.severity === "critical" ? "bad" : i.severity === "high" ? "warn" : "neutral"}>{i.severity}</Badge>
                   <Badge tone={i.kind === "policy_violation" ? "accent" : "violet"}>{i.kind.replace("_", " ")}</Badge>
-                  <Link href={`/runs/${i.trace_id}`} className="font-medium hover:text-accent">{i.title}</Link>
+                  <Link href={`/runs/${i.trace_id}${i.root_cause?.span_id ? `?span=${i.root_cause.span_id as string}` : ""}`} className="font-medium hover:text-accent">{i.title}</Link>
                   <span className="text-xs text-faint">{i.agent_id} · {ago(i.created_at)}</span>
                 </div>
                 <p className="mt-1 text-xs text-muted">{i.summary}</p>

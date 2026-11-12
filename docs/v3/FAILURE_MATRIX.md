@@ -47,3 +47,10 @@ Paths are relative to `backend/tests/`.
 | 40 | cancellation (queued, running, non-owner, V2) | cancelled before next case; ownership enforced | `test_cancel_running_job_stops_before_next_case`, `test_cancel_queued_job_and_ownership`, `test_optimization_unification.py` |
 | 41 | runaway job | case-run / wall-clock budget → NEEDS_MORE_EVIDENCE, blocked | `test_budget_bounds_execution_and_blocks_release` |
 | 42 | concurrent first-time registry writes | serialized by advisory lock | `test_concurrent_submissions_create_one_job` (regression for a unique-violation race) |
+| 43 | external agent's tool returns an error instead of raising | recorded as error (`exception_in_result`), parent tool `nested_tool_error` | `test_external_react_agent.py::test_injected_http_500_is_detected_with_evidence` |
+| 44 | agent retries a failing tool | `attempt` n + `retry_of` links | same |
+| 45 | tool failure that a repeat budget would miss | `tool_errors` FAIL, high incident with span evidence | same; `test_v3_sdk_policy_eval.py` |
+| 46 | injected vs observed failure | `synthetic_fault` on trace; incident title and `failure_origin` | `test_injected_fault_label_is_carried_to_trace_and_incident`, `test_finished_sdk_run_is_evaluated_and_observed_failure_opens_incident` |
+| 47 | events after an SDK run was evaluated | posthoc findings recomputed | `test_late_events_trigger_reevaluation` |
+| 48 | external agent asks for replay / optimization | 409, stays OBSERVE | `test_external_agent_stays_observe_only` |
+| 49 | vendored upstream code drifts | hash check against pinned commit fails | `test_upstream_source_is_byte_identical_to_pinned_commit` |

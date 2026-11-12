@@ -26,18 +26,26 @@ def from_policy_findings(s: Session, trace_id: str, agent_id: str, findings: lis
                          severities: tuple[str, ...] = ("critical",)) -> int:
     from sqlalchemy import select
 
-    from app.db.models import PolicyFinding
+    from app.db.models import PolicyFinding, Trace
 
+    tr = s.get(Trace, trace_id)
+    injected = tr.synthetic_fault if tr is not None else None
     n = 0
     for f in s.scalars(select(PolicyFinding).where(PolicyFinding.trace_id == trace_id, PolicyFinding.stage == "posthoc",
                                                    PolicyFinding.result == "FAIL",
                                                    PolicyFinding.severity.in_(severities))):
         open_incident(s, dedupe_key=f"policy:{trace_id}:{f.policy_id}:{f.policy_version}", trace_id=trace_id,
                       kind="policy_violation", severity=f.severity, agent_id=agent_id,
-                      title=f"{f.policy_id} violated", summary=f.message,
+                      title=(f"[injected fault: {injected}] " if injected else "") + f"{f.policy_id} violated",
+                      summary=f.message,
                       root_cause={"policy_id": f.policy_id, "version": f.policy_version,
                                   "span_id": next((w.get("span_id") for w in f.witness if w.get("span_id")), None)},
-                      evidence={"witness": f.witness}, basis="policy_rule")
+                      evidence={"witness": f.witness, "finding_id": f.id,
+                                "span_ids": [w["span_id"] for w in f.witness if w.get("span_id")],
+                                "tool_call_ids": [w["tool_call_id"] for w in f.witness if w.get("tool_call_id")],
+                                # observed vs deliberately injected is recorded, never inferred
+                                "failure_origin": "injected" if injected else "observed",
+                                "injected_fault": injected}, basis="policy_rule")
         n += 1
     return n
 

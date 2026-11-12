@@ -367,7 +367,8 @@ export interface TraceEvents {
     transformations: string[]; delivery: string; sent_at: string | null }[];
   state_transitions: { id: string; span_id: string | null; agent_id: string | null; entity: string;
     changes: { field: string; before: unknown; after: unknown }[]; observation: string; at: string | null }[];
-  links: { id: string; from_span_id: string; to_span_id: string; to_trace_id: string | null; link_type: string }[];
+  links: { id: string; from_span_id: string; to_span_id: string; to_trace_id: string | null; link_type: string;
+    attributes?: Record<string, unknown> }[];
   metrics: { id: string; span_id: string | null; name: string; kind: string; value: number | null; unit: string | null;
     passed: boolean | null; details: Record<string, unknown> }[];
   incoming_links: { id: string; from_trace_id: string; from_span_id: string; link_type: string }[];

@@ -56,3 +56,26 @@ capabilities struck through, with the reason (e.g. "no trusted replay adapter is
 
 V2 `/api/ingest` payloads are still accepted. Agents seen only through V2 are back-filled as SDK registrations
 labelled "legacy (v2 or unregistered)" at OBSERVE.
+
+## LangGraph agents (V3 events, no code changes to the agent)
+
+```python
+from agenttrace_sdk import V3Client, trace_run
+from agenttrace_sdk.langgraph_v3 import LangGraphV3Handler   # needs langchain-core
+
+with trace_run(client, "my_graph", input=inputs, environment="sandbox", synthetic_fault=None):
+    handler = LangGraphV3Handler(tool_effects={"search": "read"})   # undeclared tools default to "unknown"
+    result = await graph.ainvoke(inputs, config={"callbacks": [handler], "recursion_limit": 12})
+```
+
+Every event comes from a LangChain/LangGraph callback: graph, node, routing-function, chat-model and tool runs
+become nested spans (LangGraph-internal runs tagged `langsmith:hidden` are folded into their parent); node
+transitions become `follows_from` links with LangGraph's `langgraph_step`; tool executions become `tool_call`
+events; a call of a tool after a failed call of the same tool becomes `attempt` n and a `retry_of` link. Tool
+errors are recorded with how they surfaced (`raised`, `tool_message_status`, `exception_in_result`,
+`nested_tool_error`). `synthetic_fault` labels a deliberately injected test failure. Worked example:
+`examples/external_react_agent` (unmodified `langchain-ai/react-agent`).
+
+When an SDK run's terminal `run` event is ingested, AgentTrace evaluates every active posthoc policy on it and
+opens incidents for high/critical FAILs (see POLICIES.md). The ingest response reports the results under
+`policy_evaluation`.
