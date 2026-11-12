@@ -9,11 +9,12 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.ids import new_id, stable_hash
@@ -23,45 +24,66 @@ from app.execution.service import ExecutionRequestError
 
 ACTIVATING_EVENTS = ("baseline_activated", "promoted", "rolled_back")
 
+log = logging.getLogger(__name__)
+
 
 class ConcurrencyConflict(ExecutionRequestError):
     def __init__(self, message: str) -> None:
         super().__init__(message, status_code=409)
 
 
-def _validate(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+def _spec(agent_id: str) -> tuple[Any, str, Any] | None:
+    """(config model, agent version, provenance fn | None) from the execution catalog or V3 config specs."""
     agent = get_agent(agent_id)
-    if agent is None:
+    if agent is not None:
+        return agent.config_model, agent.version, agent.provenance
+    from app.v3 import configs
+
+    spec = configs.get(agent_id)
+    return (spec.model, spec.version, None) if spec else None
+
+
+def _validate(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    spec = _spec(agent_id)
+    if spec is None:
         raise ExecutionRequestError(f"unknown agent {agent_id!r}", status_code=404)
     try:
-        return agent.config_model.model_validate(config).model_dump(mode="json")
+        return spec[0].model_validate(config).model_dump(mode="json")
     except ValidationError as exc:
         raise ExecutionRequestError("invalid configuration", details=exc.errors(include_url=False)) from exc
 
 
 def _prompt_hashes(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
-    agent = get_agent(agent_id)
-    assert agent is not None
-    if agent.provenance is None:
+    spec = _spec(agent_id)
+    assert spec is not None
+    model, _, provenance = spec
+    if provenance is None:
         return {}
-    return agent.provenance(agent.config_model.model_validate(config)).get("prompt_hashes", {})
+    return dict(provenance(model.model_validate(config)).get("prompt_hashes", {}))
+
+
+def _lock(session: Session, agent_id: str) -> None:
+    """Serialize registry writes per agent (transaction-scoped, re-entrant): version numbering and first-boot
+    baseline creation are read-then-write and would otherwise race."""
+    session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"agenttrace-registry:{agent_id}"})
 
 
 def register_version(session: Session, agent_id: str, config: dict[str, Any], *, source: str, actor: str,
                      parent_id: str | None = None, job_id: str | None = None, note: str | None = None,
                      evaluation_refs: dict[str, Any] | None = None) -> tuple[AgentConfigVersion, bool]:
     cfg = _validate(agent_id, config)
+    _lock(session, agent_id)
     h = stable_hash(cfg)
     existing = session.scalar(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id,
                                                                AgentConfigVersion.config_hash == h))
     if existing is not None:
         return existing, False
-    agent = get_agent(agent_id)
-    assert agent is not None
+    spec = _spec(agent_id)
+    assert spec is not None
     nxt = (session.scalar(select(func.max(AgentConfigVersion.version))
                           .where(AgentConfigVersion.agent_id == agent_id)) or 0) + 1
     v = AgentConfigVersion(id=new_id(), agent_id=agent_id, version=nxt, parent_id=parent_id, config=cfg,
-                           config_hash=h, prompt_hashes=_prompt_hashes(agent_id, cfg), agent_version=agent.version,
+                           config_hash=h, prompt_hashes=_prompt_hashes(agent_id, cfg), agent_version=spec[1],
                            source=source, source_job_id=job_id, evaluation_refs=evaluation_refs or {}, note=note,
                            created_by=actor)
     session.add(v)
@@ -73,10 +95,13 @@ def register_version(session: Session, agent_id: str, config: dict[str, Any], *,
 
 def ensure_baseline(session: Session, agent_id: str) -> None:
     """First boot: register the agent's default config as version 1 and activate it."""
-    agent = get_agent(agent_id)
-    if agent is None or session.get(AgentActiveConfig, agent_id) is not None:
+    spec = _spec(agent_id)
+    if spec is None:
         return
-    v, _ = register_version(session, agent_id, agent.config_model().model_dump(mode="json"), source="baseline",
+    _lock(session, agent_id)
+    if session.get(AgentActiveConfig, agent_id, populate_existing=True) is not None:
+        return
+    v, _ = register_version(session, agent_id, spec[0]().model_dump(mode="json"), source="baseline",
                             actor="system", note="default configuration at registry creation")
     session.add(AgentActiveConfig(agent_id=agent_id, version_id=v.id, revision=1))
     session.add(ConfigAuditEvent(agent_id=agent_id, event="baseline_activated", to_version_id=v.id, actor="system",
@@ -116,6 +141,28 @@ def _activate(session: Session, agent_id: str, version_id: str, expected_revisio
 
 def promote(session: Session, agent_id: str, version_id: str, *, expected_revision: int, actor: str,
             reason: str | None = None, job_id: str | None = None) -> AgentActiveConfig:
+    """Activate a version. Release-gated agents additionally need an ELIGIBLE release-gate decision for
+    exactly this version, measured against the currently active version, under the current release policy.
+    Rollback (to a previously approved version) does not go through this gate."""
+    from app.optimization.release import PromotionBlocked, guard_promotion
+
+    current = get_active(session, agent_id)
+    try:
+        guard_promotion(session, agent_id, version_id, active_version_id=current[1].id if current else None)
+    except PromotionBlocked as exc:
+        # the caller's transaction is rolled back on this error: record the refusal in its own transaction.
+        # Bounded wait: if a row it references is still uncommitted in the caller's transaction, give up on the
+        # audit row rather than deadlock; the refusal itself is returned either way.
+        try:
+            with Session(bind=session.get_bind()) as audit:
+                audit.execute(text("SET LOCAL lock_timeout = '2s'"))
+                audit.add(ConfigAuditEvent(agent_id=agent_id, event="promotion_blocked", to_version_id=version_id,
+                                           actor=actor, reason=f"{exc.code}: {exc.message}"[:2000], job_id=job_id))
+                audit.commit()
+        except Exception:  # never let audit failure turn a refusal into an error or a hang
+            log.exception("could not record promotion_blocked audit event", extra={"agent_id": agent_id})
+        raise ExecutionRequestError(exc.message, status_code=409,
+                                    details={"code": exc.code, "release_decision_id": exc.decision_id}) from exc
     return _activate(session, agent_id, version_id, expected_revision, event="promoted", actor=actor,
                      reason=reason, job_id=job_id)
 

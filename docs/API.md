@@ -104,3 +104,26 @@ keys override it. Overridden runs are not attributed to the version (`config_ver
 | GET | `/autopilot/jobs/{id}/recommendation` | Decision, gates, evidence, caveats (including caveats derived from stored evidence) |
 | POST | `/autopilot/jobs/{id}/resume`, `/autopilot/jobs/{id}/reject` | Resume a FAILED job (completed evaluations kept) / reject a recommendation |
 | GET | `/autopilot/partitions` | Frozen partitions: counts, hashes, held-out uses. Held-out keys are not listed |
+
+## v3: Reliability (all under `/api/v3`)
+
+| Method & path | Purpose |
+|---|---|
+| `GET /agents`, `GET /agents/{id}`, `GET /agents/{id}/overview`, `POST /agents/register` | registry, server-granted capability |
+| `POST /ingest` | SDK v3 event batches (≤ 1000) |
+| `GET /traces/{id}/events` · `/findings` · `/localization` · `POST /traces/{id}/evaluate-policies` | causal events, policy findings, lineage |
+| `GET/POST /policies`, `POST /policies/test`, `GET /findings` | typed policies, dry-run tests |
+| `GET /refund/cases`, `POST /refund/run`, `GET /workflow/cases`, `POST /workflow/run` | synthetic sandbox runs (rules interpreter, in-request) |
+| `GET /incidents`, `GET /incidents/{id}`, `POST /incidents/{id}/status` | incidents |
+| `GET /agents/{id}/replay-spec`, `POST /traces/{id}/replay` | sandbox replay (409 `REPLAY_UNAVAILABLE`, 422 bad overrides) |
+| `POST /agents/{id}/optimize` | **202**: queue an optimization (`Idempotency-Key` header; 409 `job_already_active` with `details.job_id`) |
+| `GET /optimizations`, `GET /optimizations/{id}` | jobs with owner, progress, recommendation, release decision, candidates, case results |
+| `GET /optimizations/{id}/events?after=<id>` | incremental persisted events + progress (live UI) |
+| `POST /optimizations/{id}/cancel` | cancel a queued or running job of any strategy (owner, or local mode / `approve` scope) |
+| `GET /agents/{id}/release-decisions` | adapter (strategy, gating, policy + hash) and recent release decisions |
+
+Promotion stays on `POST /api/agents/{id}/promotions` (job id or version id). For release-gated agents it
+returns **409** unless an ELIGIBLE release decision exists for that version against the current active version
+and policy: `error.details.code` is one of `release_gate_missing`, `release_gate_blocked`,
+`release_policy_changed`, `release_baseline_changed`, and the refusal is recorded as a `promotion_blocked` audit
+event. `POST /api/agents/{id}/rollback` is not gated.

@@ -9,8 +9,21 @@
 
 from agenttrace_sdk.client import AgentTraceClient, DeliveryReport
 from agenttrace_sdk.tracing import current_span, span, trace
+from agenttrace_sdk.v3 import (
+    V3Client,
+    record_evaluation,
+    record_handoff,
+    record_metric,
+    record_state_transition,
+    start_span,
+    trace_run,
+    trace_tool,
+    traceparent,
+)
 
-__all__ = ["AgentTraceClient", "DeliveryReport", "current_span", "instrument_langgraph", "span", "trace"]
+__all__ = ["AgentTraceClient", "DeliveryReport", "V3Client", "current_span", "instrument_langgraph", "record_evaluation",
+           "record_handoff", "record_metric", "record_state_transition", "span", "start_span", "trace", "trace_run",
+           "trace_tool", "traceparent"]
 
 
 def instrument_langgraph(graph, *, client: AgentTraceClient | None = None, project: str | None = None,  # type: ignore[no-untyped-def]

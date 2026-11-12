@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { AlertTriangle, ArrowRight, GitBranch, Wand2 } from "lucide-react";
-import { api, newKey, type AutopilotJob, type ConfigVersion, type Page, type TraceSummary } from "@/lib/api";
+import { api, newKey, type AutopilotJob, type ConfigVersion, type Page, type TraceDetail, type TraceSummary } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { ago, label } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -28,7 +28,13 @@ function StartForm() {
   const params = useSearchParams();
   const preset = params.get("trace") ?? "";
   const failed = useResource(() => api.get<Page<TraceSummary>>("/traces?agent_id=research_agent&limit=100"), []);
-  const options = useMemo(() => (failed.data?.items ?? []).filter((t) => (t.evaluation && t.evaluation.passed === false && !t.synthetic_fault) || t.trace_id === preset), [failed.data, preset]);
+  // a deep-linked run may be older than the 100 most recent: fetch it so the preset is always selectable
+  const presetTrace = useResource(() => (preset ? api.get<TraceDetail>(`/traces/${preset}`) : Promise.resolve(null)), [preset]);
+  const options = useMemo(() => {
+    const recent = (failed.data?.items ?? []).filter((t) => (t.evaluation && t.evaluation.passed === false && !t.synthetic_fault) || t.trace_id === preset);
+    const extra = presetTrace.data?.trace;
+    return extra && !recent.some((t) => t.trace_id === extra.trace_id) ? [extra, ...recent] : recent;
+  }, [failed.data, preset, presetTrace.data]);
   const [trace, setTrace] = useState(preset);
   const [goal, setGoal] = useState("fix_failure");
   const [dims, setDims] = useState<string[]>(["prompt"]);

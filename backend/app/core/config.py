@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     job_lease_s: float = 60.0
 
     max_preview_chars: int = Field(default=2000, ge=100, le=20000)
+    auth_mode: str = Field(default="local", pattern="^(local|token)$")
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 

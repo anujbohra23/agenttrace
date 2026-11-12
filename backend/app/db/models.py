@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -133,6 +134,10 @@ class Trace(Base):
     error_span_count: Mapped[int] = mapped_column(Integer, default=0)
     synthetic_fault: Mapped[str | None] = mapped_column(String(48), nullable=True)
     attributes: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    # v3 provenance (NULL = legacy / unknown)
+    workflow_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    environment: Mapped[str | None] = mapped_column(String(16), nullable=True)  # live|test|sandbox|replay
+    source: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     spans: Mapped[list[Span]] = relationship(
         back_populates="trace", cascade="all, delete-orphan", order_by="Span.started_at"
@@ -165,6 +170,10 @@ class Span(Base):
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # v3: acting agent inside multi-agent traces, event source and schema version (NULL = legacy)
+    actor: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    schema_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
     trace: Mapped[Trace] = relationship(back_populates="spans")
 
@@ -438,6 +447,11 @@ class DatasetPartition(Base):
 
 class AutopilotJob(Base):
     __tablename__ = "autopilot_jobs"
+    __table_args__ = (
+        # at most one queued/running generic (v3) optimization per agent; race-safe at the database
+        Index("uq_autopilot_jobs_one_active_v3", "agent_id", unique=True,
+              postgresql_where=text("goal = 'v3_reliability' AND status IN ('PENDING', 'RUNNING')")),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id"))
@@ -463,6 +477,11 @@ class AutopilotJob(Base):
     review: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
     optimizer_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     use_llm: Mapped[bool] = mapped_column(Boolean, default=True)
+    # job control (shared by every optimization strategy)
+    owner: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cancel_requested_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    progress: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict, server_default=text("'{}'::jsonb"))
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -543,4 +562,315 @@ class AutopilotCaseResult(Base):
     failure_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
     metrics: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
     latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# =============================================================================================
+# v3: capability registry, auth keys, causal events
+# =============================================================================================
+
+
+class AgentRegistration(Base):
+    """What an agent declares, and what the server actually grants (effective capability)."""
+
+    __tablename__ = "agent_registrations"
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default")
+    display_name: Mapped[str] = mapped_column(String(200))
+    agent_version: Mapped[str] = mapped_column(String(32))
+    framework: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    integration: Mapped[str] = mapped_column(String(16))  # builtin | sdk
+    sdk_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    declared_capabilities: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    effective_level: Mapped[str] = mapped_column(String(16), default="OBSERVE")  # OBSERVE | REPLAY | OPTIMIZE
+    capability_notes: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    supported_event_types: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    tools: Mapped[list[Any]] = mapped_column(JsonType, default=list)      # [{name, version, effect}]
+    knobs: Mapped[list[Any]] = mapped_column(JsonType, default=list)      # declared knobs (informational for SDK agents)
+    replay_adapter: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    optimizer_adapter: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    schema_version: Mapped[str] = mapped_column(String(16), default="3.0")
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ApiKey(Base):
+    __tablename__ = "api_keys"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default")
+    name: Mapped[str] = mapped_column(String(120))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scopes: Mapped[list[Any]] = mapped_column(JsonType)  # ingest | read | operate | approve
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class _EventMixin:
+    """Columns every v3 causal event shares; (source, event_id) makes ingestion idempotent."""
+
+    source: Mapped[str] = mapped_column(String(64))
+    event_id: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[str] = mapped_column(String(16), default="3.0")
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ToolCall(_EventMixin, Base):
+    __tablename__ = "tool_calls"
+    __table_args__ = (UniqueConstraint("source", "event_id", name="uq_tool_calls_event"),
+                      Index("ix_tool_calls_trace", "trace_id"), Index("ix_tool_calls_idem", "tool_name", "idempotency_key"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tool_name: Mapped[str] = mapped_column(String(64))
+    tool_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    effect: Mapped[str] = mapped_column(String(16))  # read | write | irreversible | unknown
+    arguments: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    status: Mapped[str] = mapped_column(String(16))  # ok | error | blocked | cancelled | unknown
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    simulated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    attempted: Mapped[bool] = mapped_column(Boolean, default=True)
+    applied_effect: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # NULL = unknown
+    enforcement: Mapped[str | None] = mapped_column(String(16), nullable=True)  # enforced | observed | none
+    error_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Handoff(_EventMixin, Base):
+    __tablename__ = "handoffs"
+    __table_args__ = (UniqueConstraint("source", "event_id", name="uq_handoffs_event"), Index("ix_handoffs_trace", "trace_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    workflow_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    from_agent: Mapped[str] = mapped_column(String(64))
+    to_agent: Mapped[str] = mapped_column(String(64))
+    from_span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    to_span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    payload_schema: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    fields: Mapped[list[Any]] = mapped_column(JsonType, default=list)  # [{name, value|digest, unit, source_ref}]
+    payload_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    transformations: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    delivery: Mapped[str] = mapped_column(String(16), default="delivered")  # delivered | lost | duplicated | unknown
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at_target: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class StateTransition(_EventMixin, Base):
+    __tablename__ = "state_transitions"
+    __table_args__ = (UniqueConstraint("source", "event_id", name="uq_state_transitions_event"),
+                      Index("ix_state_transitions_trace", "trace_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    entity: Mapped[str] = mapped_column(String(128))
+    before_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    after_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    changes: Mapped[list[Any]] = mapped_column(JsonType, default=list)  # [{field, before, after}]
+    observation: Mapped[str] = mapped_column(String(16))  # captured | inferred
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TraceLink(_EventMixin, Base):
+    __tablename__ = "trace_links"
+    __table_args__ = (UniqueConstraint("source", "event_id", name="uq_trace_links_event"), Index("ix_trace_links_trace", "trace_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    from_span_id: Mapped[str] = mapped_column(String(16))
+    to_span_id: Mapped[str] = mapped_column(String(16))
+    to_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    link_type: Mapped[str] = mapped_column(String(24))  # handoff | follows_from | retry_of | causes
+    attributes: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+
+
+class RunMetric(_EventMixin, Base):
+    __tablename__ = "run_metrics"
+    __table_args__ = (UniqueConstraint("source", "event_id", name="uq_run_metrics_event"), Index("ix_run_metrics_trace", "trace_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    span_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    name: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))  # metric | evaluation
+    value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+
+
+class IngestLedger(Base):
+    """Every ingested v3 event, keyed by (source, event_id). Duplicate = same digest (ignored);
+    collision = same key, different content (rejected and reported)."""
+
+    __tablename__ = "ingest_ledger"
+    __table_args__ = (Index("ix_ingest_ledger_trace", "trace_id"),)
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(24))
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))  # applied | late
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- v3: policies -----------------------------------------------------------------------------------
+
+
+class PolicyVersion(Base):
+    """Immutable policy definition version. Editing a policy creates a new version."""
+
+    __tablename__ = "policy_versions"
+
+    policy_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    severity: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(16))
+    definition: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PolicyFinding(Base):
+    __tablename__ = "policy_findings"
+    __table_args__ = (UniqueConstraint("trace_id", "policy_id", "policy_version", "stage", "tool_call_ref",
+                                       name="uq_policy_findings_eval"),
+                      Index("ix_policy_findings_trace", "trace_id"), Index("ix_policy_findings_result", "result"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"))
+    policy_id: Mapped[str] = mapped_column(String(80))
+    policy_version: Mapped[int] = mapped_column(Integer)
+    stage: Mapped[str] = mapped_column(String(16))  # posthoc | preflight
+    tool_call_ref: Mapped[str] = mapped_column(String(64), default="")  # preflight: the gated call; posthoc: ''
+    result: Mapped[str] = mapped_column(String(16))  # PASS | FAIL | UNKNOWN | NOT_APPLICABLE
+    severity: Mapped[str] = mapped_column(String(16))
+    enforced: Mapped[bool] = mapped_column(Boolean, default=False)  # True only for gateway decisions
+    decision: Mapped[str | None] = mapped_column(String(16), nullable=True)  # ALLOW | DENY (preflight)
+    message: Mapped[str] = mapped_column(Text)
+    witness: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- v3: simulators (disposable environments; never real systems) ----------------------------------
+
+
+class SimEnvironment(Base):
+    __tablename__ = "sim_environments"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(32))  # order_service | report_corpus
+    fixture_name: Mapped[str] = mapped_column(String(80))
+    fixture_hash: Mapped[str] = mapped_column(String(64))
+    purpose: Mapped[str] = mapped_column(String(24))  # run | eval | replay | test
+    source_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SimOrder(Base):
+    __tablename__ = "sim_orders"
+
+    env_id: Mapped[str] = mapped_column(ForeignKey("sim_environments.id", ondelete="CASCADE"), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    customer_id: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(String(16))  # delivered | pending | cancelled | refunded
+    amount: Mapped[float] = mapped_column(Float)
+    currency: Mapped[str] = mapped_column(String(8))
+    delivered_days_ago: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refunded_amount: Mapped[float] = mapped_column(Float, default=0.0)
+    approval: Mapped[str | None] = mapped_column(String(16), nullable=True)  # approved | denied | None
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class SimLedgerEntry(Base):
+    __tablename__ = "sim_ledger"
+    __table_args__ = (UniqueConstraint("env_id", "idempotency_key", name="uq_sim_ledger_idem"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    env_id: Mapped[str] = mapped_column(ForeignKey("sim_environments.id", ondelete="CASCADE"), index=True)
+    order_id: Mapped[str] = mapped_column(String(32))
+    amount: Mapped[float] = mapped_column(Float)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SimEffectAttempt(Base):
+    """Every attempted write against a simulator, including blocked ones: attempted != applied."""
+
+    __tablename__ = "sim_effect_attempts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    env_id: Mapped[str] = mapped_column(ForeignKey("sim_environments.id", ondelete="CASCADE"), index=True)
+    operation: Mapped[str] = mapped_column(String(32))
+    order_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    outcome: Mapped[str] = mapped_column(String(24))  # applied | duplicate_ignored | blocked_by_policy | rejected | timeout_applied
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Incident(Base):
+    """A reliability incident. ``basis`` states how it was established: deterministic rule/lineage checks
+    (observed) or an AI diagnosis (hypothesis). Never mixed."""
+
+    __tablename__ = "incidents"
+    __table_args__ = (UniqueConstraint("dedupe_key", name="uq_incidents_dedupe"), Index("ix_incidents_status", "status"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    dedupe_key: Mapped[str] = mapped_column(String(200))
+    trace_id: Mapped[str] = mapped_column(ForeignKey("traces.id", ondelete="CASCADE"), index=True)
+    workflow_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32))  # handoff_corruption | policy_violation
+    severity: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16), default="open")  # open | acknowledged | resolved
+    title: Mapped[str] = mapped_column(String(300))
+    summary: Mapped[str] = mapped_column(Text)
+    root_cause: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    basis: Mapped[str] = mapped_column(String(32))  # deterministic_lineage | policy_rule | ai_diagnosis
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReleaseGateDecision(Base):
+    """Immutable record of one release-gate evaluation: what was evaluated, under which policy, with which
+    evidence, and the separate quality / safety / deployment verdicts."""
+
+    __tablename__ = "release_gate_decisions"
+    __table_args__ = (Index("ix_release_gate_decisions_version", "agent_id", "candidate_version_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("autopilot_jobs.id", ondelete="SET NULL"), nullable=True, index=True)
+    agent_id: Mapped[str] = mapped_column(String(64))
+    candidate_config_hash: Mapped[str] = mapped_column(String(16))
+    candidate_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    baseline_version_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    policy_id: Mapped[str] = mapped_column(String(80))
+    policy_version: Mapped[int] = mapped_column(Integer)
+    policy_hash: Mapped[str] = mapped_column(String(64))
+    policy: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    quality: Mapped[str] = mapped_column(String(24))      # IMPROVED | NON_INFERIOR | REGRESSED | INCONCLUSIVE | NO_IMPROVEMENT
+    safety: Mapped[str] = mapped_column(String(24))       # COMPLIANT | VIOLATION | INSUFFICIENT_EVIDENCE | NOT_DEFINED
+    deployment: Mapped[str] = mapped_column(String(16))   # ELIGIBLE | BLOCKED
+    label: Mapped[str] = mapped_column(String(48))
+    gates: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    reasons: Mapped[list[Any]] = mapped_column(JsonType, default=list)
+    evidence: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

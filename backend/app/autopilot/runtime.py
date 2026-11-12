@@ -51,6 +51,10 @@ class ProviderUnavailable(Exception):
     pass
 
 
+class JobCancelled(Exception):
+    """Raised at the next evaluation checkpoint after a cancellation request (shared job-control contract)."""
+
+
 def emit(factory: sessionmaker[Session], job_id: str, stage: str, kind: str, message: str, **data: Any) -> None:
     with session_scope(factory) as s:
         s.add(AutopilotEvent(job_id=job_id, stage=stage, kind=kind, message=message, data=data))
@@ -78,6 +82,10 @@ class JobRuntime:
                 self.used.update({k: v for k, v in job.budget_used.items() if k in self.used})
 
     def check(self) -> None:
+        with session_scope(self.factory) as s:
+            job = s.get(AutopilotJob, self.job_id)
+            if job is not None and job.cancel_requested_at is not None:
+                raise JobCancelled(f"cancelled by {job.cancel_requested_by or 'unknown'}")
         b = self.budget
         if self.used["executions"] >= b["max_executions"]:
             raise BudgetExceeded(f"execution budget exhausted ({b['max_executions']})")

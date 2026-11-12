@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Job
 
 INTERACTIVE_KINDS = ("execution", "diagnosis", "replay")
-BATCH_KINDS = ("eval_run", "experiment", "autopilot")
+BATCH_KINDS = ("eval_run", "experiment", "autopilot", "v3_optimize")
 
 
 @dataclass

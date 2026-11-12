@@ -51,14 +51,18 @@ def build_worker(factory: Any) -> Any:
     from app.execution.worker import Worker
     from app.experiments.service import mark_experiment_interrupted, run_experiment
     from app.replay.service import mark_replay_interrupted, run_replay
+    from app.v3.optimize import mark_interrupted as mark_v3_interrupted
+    from app.v3.optimize import run_job as run_v3_optimize
 
     return Worker(
         factory,
         handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
-                  "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job},
+                  "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job,
+                  "v3_optimize": run_v3_optimize},
         interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
                             "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
-                            "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted},
+                            "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted,
+                            "v3_optimize": mark_v3_interrupted},
     )
 
 
@@ -74,6 +78,16 @@ def bootstrap_catalog(factory: Any) -> None:
         sync_agents(s)
         sync_all_datasets(s, settings.datasets_dir, get_retrieval_engine().corpus)
         ensure_baseline(s, "research_agent")
+        from app.v3.registry import sync_builtin, sync_legacy
+
+        sync_builtin(s)
+        from refund_agent.policies import seed_policies
+
+        seed_policies(s, actor="bootstrap")  # idempotent: unchanged definitions keep their version
+        from finance_workflow.policies import seed_policies as seed_finance
+
+        seed_finance(s, actor="bootstrap")
+        sync_legacy(s)
 
 
 def create_app(*, start_worker: bool | None = None, warm: bool = True, database_url: str | None = None) -> FastAPI:
@@ -122,9 +136,17 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         return JSONResponse(status_code=500, content={"error": {"code": "internal_error",
                                                                 "message": type(exc).__name__}})
 
+    from fastapi import Depends
+
+    from app.api import routes_v3, routes_v3_policy, routes_v3_reliability
+    from app.v3.auth import authorize
+
+    def auth_dependency(request: Request) -> None:
+        request.state.auth = authorize(request, request.app.state.session_factory)
+
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
-              routes_replay_registry, routes_autopilot):
-        app.include_router(r.router, prefix="/api")
+              routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability):
+        app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 
 

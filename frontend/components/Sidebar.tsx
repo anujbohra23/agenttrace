@@ -2,13 +2,17 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, Stethoscope, Wand2 } from "lucide-react";
+import { Activity, Beaker, Bot, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { cn } from "@/lib/cn";
 
 const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Health of all agent runs" },
+  { href: "/agents", label: "Agents", icon: Bot, hint: "Connected agents and their capabilities" },
+  { href: "/policies", label: "Policies", icon: ShieldCheck, hint: "Behavioural policies and refund simulator" },
+  { href: "/incidents", label: "Incidents", icon: Siren, hint: "Policy violations and handoff corruption" },
+  { href: "/optimize", label: "Optimize", icon: Sparkles, hint: "Generic optimizer for adapter-backed agents" },
   { href: "/playground", label: "Playground", icon: Play, hint: "Run the research agent" },
   { href: "/runs", label: "Run explorer", icon: ListTree, hint: "Every recorded trace" },
   { href: "/evaluations", label: "Evaluations", icon: Beaker, hint: "Score runs on a frozen dataset" },

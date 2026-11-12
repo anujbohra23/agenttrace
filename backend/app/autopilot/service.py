@@ -110,6 +110,9 @@ def run_job(factory: sessionmaker[Session], job_id: str) -> str:
         job = s.get(AutopilotJob, job_id)
         if job is None or job.status not in ("PENDING", "RUNNING"):
             return job.status if job else "MISSING"
+        if job.cancel_requested_at is not None:
+            job.status, job.stage, job.finished_at = "CANCELLED", "cancelled", datetime.now(UTC)
+            return "CANCELLED"
         job.status, job.started_at = "RUNNING", job.started_at or datetime.now(UTC)
         trace_id = new_trace_id()
         job.optimizer_trace_id = trace_id
@@ -133,11 +136,17 @@ def run_job(factory: sessionmaker[Session], job_id: str) -> str:
     with session_scope(factory) as s:
         job = s.get(AutopilotJob, job_id)
         assert job is not None
-        if error is not None:
+        from app.autopilot.runtime import JobCancelled
+
+        if isinstance(error, JobCancelled):
+            job.status, job.stage, job.error_message = "CANCELLED", "cancelled", str(error)[:2000]
+            job.decision = None
+        elif error is not None:
             job.status, job.error_message = "FAILED", f"{type(error).__name__}: {error}"[:2000]
         job.finished_at = datetime.now(UTC)
         status = job.status
-    emit(factory, job_id, "job", "error" if error else "info",
+    emit(factory, job_id, "job", "warning" if status == "CANCELLED" else "error" if error else "info",
+         "Optimizer cancelled; nothing promoted" if status == "CANCELLED" else
          f"Optimizer failed: {error}" if error else f"Optimizer finished: {status}")
     return status
 
