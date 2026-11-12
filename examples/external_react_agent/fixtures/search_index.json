@@ -1,0 +1,14 @@
+{
+  "_note": "SYNTHETIC test fixture for AgentTrace. Fictional places, people and numbers. Not real search results.",
+  "documents": [
+    {"keywords": ["orrin", "observatory"], "title": "Orrin Valley Observatory (fixture)",
+     "url": "https://fixture.local/orrin-valley-observatory",
+     "content": "[synthetic fixture] The Orrin Valley Observatory was founded in 1911 by the astronomer Mara Ellison. Its main telescope has a 1.4 metre mirror."},
+    {"keywords": ["ellison", "mara"], "title": "Mara Ellison (fixture)",
+     "url": "https://fixture.local/mara-ellison",
+     "content": "[synthetic fixture] Mara Ellison (1874-1952) was an astronomer who founded the Orrin Valley Observatory in 1911."},
+    {"keywords": ["kestrel", "ferry"], "title": "Kestrel Island ferry (fixture)",
+     "url": "https://fixture.local/kestrel-ferry",
+     "content": "[synthetic fixture] The Kestrel Island ferry crossing takes 42 minutes and runs six times a day."}
+  ]
+}

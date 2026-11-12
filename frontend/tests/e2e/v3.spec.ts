@@ -91,3 +91,36 @@ test("eligible refund optimization is approvable in the UI and rollback is offer
   await expect(page.getByText("baseline activated").first()).toBeVisible();
   await expect(page.getByRole("button", { name: /Roll back to v1/ })).toBeVisible();
 });
+
+test("external LangGraph agent: hierarchy, tool errors, retries, policy FAIL and injected incident are visible", async ({ page, request }) => {
+  const API = "http://127.0.0.1:8000/api";
+  const traces = (await (await request.get(`${API}/traces?agent_id=external_react_agent&limit=50`)).json()).items as
+    { trace_id: string; synthetic_fault: string | null }[];
+  const failed = traces.find((t) => t.synthetic_fault === "tavily_http_500");
+  const ok = traces.find((t) => !t.synthetic_fault);
+  test.skip(!failed || !ok, "run `python -m external_react_agent.run --mode ok` and `--mode http_500` first");
+  const shots = process.env.E2E_SCREENSHOT_DIR;
+
+  await page.goto(`/runs/${ok!.trace_id}`);
+  await expect(page.getByText("node.call_model").first()).toBeVisible();
+  await expect(page.getByText("tool.tavily_search").first()).toBeVisible();
+  await expect(page.getByText(/Node transitions/)).toBeVisible();
+  await expect(page.getByText("call_model → tools", { exact: false }).first()).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/external-agent-success-trace.png`, fullPage: true });
+
+  await page.goto(`/runs/${failed!.trace_id}`);
+  await expect(page.getByText(/^Synthetic · /).first()).toBeVisible(); // injected-fault badge (never shown for observed failures)
+  await expect(page.getByText("FAIL", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("external.react_agent.search_errors").first()).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/external-agent-injected-failure-trace.png`, fullPage: true });
+
+  await page.goto("/incidents");
+  const inc = page.getByRole("link", { name: /\[injected fault: tavily_http_500\] external\.react_agent\.search_errors violated/ }).first();
+  await expect(inc).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/external-agent-incident.png`, fullPage: true });
+  await inc.click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${failed!.trace_id}\\?span=`));
+
+  await page.goto("/agents/external_react_agent");
+  await expect(page.getByText("observe").first()).toBeVisible();
+});

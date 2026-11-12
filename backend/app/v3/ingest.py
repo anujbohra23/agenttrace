@@ -7,6 +7,7 @@ Ingested content is data. Nothing in an event is ever executed or used as an ins
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +32,8 @@ from app.instrumentation.redaction import bound_attributes, redact_obj, to_previ
 from app.instrumentation.types import SpanKind, SpanRecord, SpanStatus, TraceStatus
 from app.tracing import store
 from app.v3.contracts import TRACEPARENT, V3Event
+
+log = logging.getLogger(__name__)
 
 MAX_EVENTS = 1000
 MAX_EVENT_BYTES = 64_000
@@ -88,6 +91,8 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
     res: dict[str, Any] = {"accepted": 0, "duplicates": 0, "collisions": [], "rejected": [], "late": 0,
                            "ignored_fields": 0, "traces": set()}
     touched: set[str] = set()
+    finished: set[str] = set()  # traces whose terminal run event was applied in this batch
+    late_traces: set[str] = set()
     for i, raw in enumerate(events):
         if len(json.dumps(raw, default=str)) > MAX_EVENT_BYTES:
             res["rejected"].append({"index": i, "error": f"event larger than {MAX_EVENT_BYTES} bytes"})
@@ -123,6 +128,10 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
         res["accepted"] += 1
         res["late"] += int(late)
         touched.add(ev.trace_id)
+        if ev.type == "run" and ev.status in ("completed", "failed", "cancelled"):
+            finished.add(ev.trace_id)
+        elif late:
+            late_traces.add(ev.trace_id)
     for tid in touched:
         t_row = s.get(Trace, tid)
         if t_row is not None:
@@ -131,7 +140,43 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
                 setattr(t_row, k, v)
     s.execute(update(Agent).where(Agent.id == agent_id).values(name=Agent.name))
     res["traces"] = sorted(touched)
+    if source != "in_process":  # built-in agents evaluate in their own runners
+        res["policy_evaluation"] = _evaluate_finished(s, finished, late_traces)
     return res
+
+
+def _evaluate_finished(s: Session, finished: set[str], late_traces: set[str]) -> dict[str, Any]:
+    """Generic posthoc evaluation for externally reported runs (any SDK agent): when a run finishes, evaluate
+    every active posthoc policy over its recorded evidence and open incidents for high/critical FAILs. If
+    events arrive after the run already finished and was evaluated, its posthoc findings are recomputed from
+    the now more complete evidence (findings are derived data; incidents are deduplicated)."""
+    from sqlalchemy import delete
+
+    from app.db.models import PolicyFinding
+    from app.v3.incidents import from_policy_findings
+    from app.v3.policy.service import evaluate_trace
+
+    out: dict[str, Any] = {}
+    redo = {t for t in late_traces - finished
+            if s.scalar(select(PolicyFinding.id).where(PolicyFinding.trace_id == t, PolicyFinding.stage == "posthoc").limit(1))}
+    for tid in sorted(finished | redo):
+        sp = s.begin_nested()
+        try:
+            if tid in redo:
+                s.execute(delete(PolicyFinding).where(PolicyFinding.trace_id == tid, PolicyFinding.stage == "posthoc",
+                                                      PolicyFinding.enforced.is_(False)))
+            results = evaluate_trace(s, tid)
+            tr = s.get(Trace, tid)
+            opened = from_policy_findings(s, tid, tr.agent_id if tr else "unknown", results, severities=("critical", "high"))
+            sp.commit()
+            out[tid] = {"evaluated": len(results), "fail": [r["policy_id"] for r in results if r["result"] == "FAIL"],
+                        "unknown": [r["policy_id"] for r in results if r["result"] == "UNKNOWN"],
+                        "incidents_opened": opened, "reevaluated_after_late_events": tid in redo}
+        except Exception as exc:  # observability must not reject the batch; the error is reported to the client
+            sp.rollback()
+            log.exception("posthoc policy evaluation failed", extra={"trace_id": tid})
+            out[tid] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    return out
 
 
 def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
@@ -151,6 +196,8 @@ def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
         if ev.ended_at:
             tr.ended_at = ev.ended_at
             tr.duration_ms = (ev.ended_at - ev.started_at).total_seconds() * 1000
+        if ev.synthetic_fault:
+            tr.synthetic_fault = ev.synthetic_fault
         attrs = {k: v for k, v in (tr.attributes or {}).items() if k != "placeholder"}
         attrs["v3"] = {"config_version": ev.config_version, "config_hash": ev.config_hash, "status": ev.status}
         tr.attributes = attrs

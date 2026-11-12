@@ -13,6 +13,7 @@ matching `^(args|result)(\.[A-Za-z0-9_]{1,64}){1,4}$`, and tool names are restri
 | `forbid_when_prior` | forbid an action when an earlier observed state matches |
 | `budget` | max tool calls, repeats per tool, duration, tokens |
 | `required_fields` | handoff/tool payloads must carry fields and units (with allowed unit lists) |
+| `tool_errors` | at most `max_errors` failed calls of `tool` (or any tool); an unrecorded outcome is UNKNOWN |
 
 ## Results
 
@@ -54,3 +55,13 @@ content) or creates the next version and retires the previous one. Findings refe
 
 Known blind spot: a concurrent cancellation after the eligibility check (`rf-stale-state`) leaves every policy
 PASSing on recorded evidence; only the recheck knob or simulator ground truth reveals it.
+
+## Automatic evaluation of SDK runs (any external agent)
+
+When ingestion applies a terminal `run` event (`completed`, `failed`, `cancelled`) from an SDK source, every
+active posthoc policy is evaluated on that run's recorded evidence, and incidents are opened for FAILs of
+severity high or critical (deduplicated per trace and policy version). Events that arrive after a run was
+evaluated trigger re-evaluation of its posthoc findings. Built-in agents (`in_process` source) evaluate in their
+own runners and are skipped here. Nothing is special-cased per agent: an agent is affected only by policies
+whose scope includes it. Incidents on runs labelled with `synthetic_fault` are titled `[injected fault: …]` and
+record `failure_origin: injected`; all others record `observed`.

@@ -1,0 +1,6 @@
+# Runtime dependencies of the vendored upstream agent's modules (pinned; installed into the project venv).
+# The upstream pyproject also lists OpenAI/Anthropic/Fireworks integrations: not needed for the Ollama provider.
+langgraph==1.2.20
+langchain==1.3.17
+langchain-tavily==0.2.18
+langchain-ollama==1.1.0

@@ -83,3 +83,11 @@ Resume from here after an interruption: check `git status` and this file before 
   * Fixed on the way: registry first-boot/version-numbering race (advisory lock), recommendation `diff` shape
     shown as "undefined → undefined" in the UI, unknown-effect over-counting for reconciled retries.
   * Tests: 278 backend (51 more than before), 14 Vitest, 14 Playwright (+1 live progress/cancel), smoke OK.
+- External LangGraph integration (2026-11-12, branch feat/external-langgraph-integration from main 1dd10d5):
+  official langgraph/examples is archived (ReAct notebooks are redirect stubs), so the maintained
+  langchain-ai/react-agent @ d3b77136 (MIT) is vendored byte-identically (hash-checked). SDK
+  `LangGraphV3Handler`; `tool_errors` rule kind; `synthetic_fault` on V3 run events; generic posthoc evaluation +
+  incidents for finished SDK runs; local Tavily fixture server. Real Ollama runs on the dev stack: success trace
+  8f2f72527c94a471221cad9066c63878 (both policies PASS); injected HTTP 500 trace
+  2dd37c12dcf0290c448596926019c58a (search failed on attempts 1 and 2; search_errors FAIL; incident
+  df126dd392e1411c8b21deaecb72b740). Tests: 296 backend + 2 real-Ollama.

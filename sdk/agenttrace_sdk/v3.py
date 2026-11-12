@@ -169,8 +169,10 @@ def traceparent() -> str | None:
 @contextmanager
 def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: str | None = None,
               environment: str = "live", agent_version: str = "unknown", config_version: str | None = None,
-              parent_traceparent: str | None = None, agent_id: str | None = None) -> Iterator[SpanHandle]:
-    """A run (trace) with a root agent span. Use ``parent_traceparent`` to link a run started by another service."""
+              parent_traceparent: str | None = None, agent_id: str | None = None,
+              synthetic_fault: str | None = None) -> Iterator[SpanHandle]:
+    """A run (trace) with a root agent span. Use ``parent_traceparent`` to link a run started by another service.
+    ``synthetic_fault`` labels a deliberately injected test failure so it is never mistaken for an observed one."""
     if parent_traceparent is not None and not _TP.match(parent_traceparent):
         parent_traceparent = None  # malformed headers are ignored, never trusted
     trace_id, span_id = secrets.token_hex(16), secrets.token_hex(8)
@@ -178,7 +180,8 @@ def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: st
     started = _now()
     base = {"trace_id": trace_id, "agent_id": aid, "agent_version": agent_version, "name": name,
             "workflow_id": workflow_id, "environment": environment, "started_at": started,
-            "input": bounded(input), "config_version": config_version, "parent_traceparent": parent_traceparent}
+            "input": bounded(input), "config_version": config_version, "parent_traceparent": parent_traceparent,
+            "synthetic_fault": synthetic_fault}
     client.emit({"type": "run", "event_id": client._event_id("run"), "status": "running", **base})
     h = SpanHandle(span_id, trace_id)
     token = _ctx.set(_Ctx(client, trace_id, span_id, aid, workflow_id))
