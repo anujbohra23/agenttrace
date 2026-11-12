@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_db, not_found
+from app.api.routes_agents import request_error
+from app.db.models import AgentRegistration
+from app.execution.service import ExecutionRequestError
+from app.v3 import registry as reg
+from app.v3.contracts import ID, AgentRegistrationIn
+from app.v3.ingest import IngestBatchError, ingest_batch
+
+router = APIRouter(prefix="/v3", tags=["v3"])
+
+
+@router.get("/agents")
+def list_agents(db: Session = Depends(get_db)) -> dict[str, Any]:
+    rows = list(db.scalars(select(AgentRegistration).order_by(AgentRegistration.integration, AgentRegistration.agent_id)))
+    stats = reg.agent_stats(db, [r.agent_id for r in rows])
+    return {"items": [reg.registration_json(r, stats.get(r.agent_id)) for r in rows]}
+
+
+@router.get("/agents/{agent_id}")
+def get_agent(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    r = db.get(AgentRegistration, agent_id)
+    if r is None:
+        raise not_found("agent registration")
+    return reg.registration_json(r, reg.agent_stats(db, [agent_id])[agent_id])
+
+
+@router.post("/agents/register")
+def register(body: AgentRegistrationIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """SDK self-registration. Declared capabilities are recorded; the effective level is decided by the server."""
+    try:
+        return reg.registration_json(reg.register_sdk_agent(db, body))
+    except ExecutionRequestError as exc:
+        raise request_error(exc) from exc
+
+
+class IngestBody(BaseModel):
+    schema_version: str = Field(max_length=16)
+    source: str = Field(pattern=ID)
+    agent_id: str = Field(pattern=ID)
+    events: list[dict[str, Any]] = Field(max_length=1000)
+
+
+@router.post("/ingest", status_code=202)
+def ingest(body: IngestBody, db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        out = ingest_batch(db, source=body.source, schema_version=body.schema_version, agent_id=body.agent_id,
+                           events=body.events)
+    except IngestBatchError as exc:
+        raise HTTPException(422, detail={"code": "unsupported_batch", "message": str(exc)}) from exc
+    reg.touch(db, body.agent_id)
+    return out
+
+
+@router.get("/traces/{trace_id}/events")
+def trace_events(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """V3 causal events recorded for a trace (tool calls, handoffs, state transitions, links, metrics)."""
+    from app.db.models import Handoff, RunMetric, StateTransition, ToolCall, Trace, TraceLink
+
+    if db.get(Trace, trace_id) is None:
+        raise not_found("trace")
+
+    def rows(model: Any, order: Any) -> list[Any]:
+        return list(db.scalars(select(model).where(model.trace_id == trace_id).order_by(order)))
+    return {
+        "tool_calls": [{"id": t.id, "span_id": t.span_id, "agent_id": t.agent_id, "tool_name": t.tool_name,
+                        "tool_version": t.tool_version, "effect": t.effect, "arguments": t.arguments, "result": t.result,
+                        "status": t.status, "attempt": t.attempt, "idempotency_key": t.idempotency_key,
+                        "simulated": t.simulated, "attempted": t.attempted, "applied_effect": t.applied_effect,
+                        "enforcement": t.enforcement, "error_category": t.error_category, "started_at": t.started_at}
+                       for t in rows(ToolCall, ToolCall.started_at)],
+        "handoffs": [{"id": h.id, "from_agent": h.from_agent, "to_agent": h.to_agent, "from_span_id": h.from_span_id,
+                      "to_span_id": h.to_span_id, "payload_schema": h.payload_schema, "fields": h.fields,
+                      "transformations": h.transformations, "delivery": h.delivery, "sent_at": h.sent_at}
+                     for h in rows(Handoff, Handoff.sent_at)],
+        "state_transitions": [{"id": x.id, "span_id": x.span_id, "agent_id": x.agent_id, "entity": x.entity,
+                               "changes": x.changes, "observation": x.observation, "at": x.at}
+                              for x in rows(StateTransition, StateTransition.at)],
+        "links": [{"id": x.id, "from_span_id": x.from_span_id, "to_span_id": x.to_span_id, "to_trace_id": x.to_trace_id,
+                   "link_type": x.link_type, "attributes": x.attributes} for x in rows(TraceLink, TraceLink.received_at)],
+        "metrics": [{"id": x.id, "span_id": x.span_id, "name": x.name, "kind": x.kind, "value": x.value,
+                     "unit": x.unit, "passed": x.passed, "details": x.details} for x in rows(RunMetric, RunMetric.received_at)],
+        "incoming_links": [{"id": x.id, "from_trace_id": x.trace_id, "from_span_id": x.from_span_id,
+                            "link_type": x.link_type} for x in db.scalars(select(TraceLink).where(TraceLink.to_trace_id == trace_id))],
+    }
+
+
+@router.get("/agents/{agent_id}/overview")
+def agent_overview(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Rates always come with their denominators; metrics that the data cannot support are null."""
+    from sqlalchemy import func
+
+    from app.db.models import AgentConfigVersion, RunMetric, ToolCall, Trace
+    from app.evaluation.stats import percentile
+
+    r = db.get(AgentRegistration, agent_id)
+    if r is None:
+        raise not_found("agent registration")
+    base = select(Trace).where(Trace.agent_id == agent_id)
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    done = list(db.scalars(base.where(Trace.status.in_(["COMPLETED", "FAILED", "TIMED_OUT"]))
+                           .order_by(Trace.started_at.desc()).limit(500)))
+    lat = [t.duration_ms for t in done if t.duration_ms is not None]
+    n_done = len(done)
+    tool = db.execute(select(func.count(), func.count().filter(ToolCall.status == "error"),
+                             func.count().filter(ToolCall.effect.in_(["write", "irreversible"])))
+                      .join(Trace, Trace.id == ToolCall.trace_id).where(Trace.agent_id == agent_id)).one()
+    evals = db.execute(select(func.count(), func.count().filter(RunMetric.passed.is_(True)),
+                              func.count().filter(RunMetric.passed.is_(False)))
+                       .join(Trace, Trace.id == RunMetric.trace_id)
+                       .where(Trace.agent_id == agent_id, RunMetric.kind == "evaluation")).one()
+    recent = list(db.scalars(base.order_by(Trace.started_at.desc()).limit(10)))
+    from app.tracing.queries import trace_summary
+    from app.v3.registry import config_version_labels
+
+    labels = config_version_labels(db, recent)
+    versions = list(db.scalars(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id)
+                               .order_by(AgentConfigVersion.version.desc()).limit(10)))
+    return {
+        "registration": reg.registration_json(r),
+        "runs": {"total": total, "finished_sample": n_done,
+                 "success": {"count": sum(1 for t in done if t.status == "COMPLETED"), "of": n_done},
+                 "failed": {"count": sum(1 for t in done if t.status != "COMPLETED"), "of": n_done},
+                 "with_span_errors": {"count": sum(1 for t in done if t.error_span_count), "of": n_done}},
+        "latency_ms": {"p50": percentile(lat, 50), "p95": percentile(lat, 95), "n": len(lat)},
+        "tool_calls": {"total": tool[0], "errors": tool[1], "writes": tool[2]},
+        "evaluations": {"recorded": evals[0], "passed": evals[1], "failed": evals[2]},
+        "recent": [{**trace_summary(t), "config_version": labels.get(t.id)} for t in recent],
+        "config_versions": [{"version": v.version, "version_id": v.id, "source": v.source, "created_at": v.created_at}
+                            for v in versions],
+        "note": "Rates are over the most recent ≤500 finished runs; 'of' is the denominator.",
+    }

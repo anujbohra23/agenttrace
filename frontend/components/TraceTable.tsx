@@ -29,6 +29,8 @@ export default function TraceTable({ traces, compact = false }: { traces: TraceS
                   <SyntheticBadge fault={t.synthetic_fault} />
                   {t.experiment_id && <Badge>experiment</Badge>}
                   {!t.experiment_id && t.eval_run_id && <Badge>eval run</Badge>}
+                  {t.config_version && <Badge title={`config: ${t.config_version.basis}`}>{t.config_version.label}</Badge>}
+                  {t.environment && !["legacy_unknown", "live", "unknown"].includes(t.environment) && <Badge tone={t.environment === "sandbox" || t.environment === "replay" ? "violet" : "info"}>{t.environment}</Badge>}
                 </div>
               </Td>
               <Td>

@@ -29,8 +29,6 @@ from app.db.session import get_engine, get_session_factory, session_scope  # noq
 from tests.fakes import ScriptedProvider  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[1]
-TABLES = ["spans", "traces", "eval_results", "executions", "eval_runs", "eval_cases", "eval_datasets",
-          "experiments", "diagnoses", "jobs", "agent_versions", "agents"]
 
 
 @pytest.fixture(scope="session")
@@ -58,8 +56,11 @@ def migrated(test_db_url: str) -> str:
 @pytest.fixture
 def factory(migrated: str):
     engine = get_engine(migrated)
+    from app.db.models import Base
+
+    tables = [t.name for t in Base.metadata.sorted_tables]  # every table, so new ones can't leak state between tests
     with engine.begin() as conn:
-        conn.execute(text(f"TRUNCATE {', '.join(TABLES)} RESTART IDENTITY CASCADE"))
+        conn.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
     f = get_session_factory(engine)
     from app.main import bootstrap_catalog
 

@@ -24,6 +24,7 @@ def trace_summary(t: Trace, eval_outcome: dict[str, Any] | None = None) -> dict[
         "error_span_count": t.error_span_count, "input_tokens": t.input_tokens, "output_tokens": t.output_tokens,
         "cost_usd": t.cost_usd, "synthetic_fault": t.synthetic_fault, "experiment_id": t.experiment_id,
         "eval_run_id": t.eval_run_id, "retrieval_strategy": (t.config or {}).get("retrieval_strategy"),
+        "environment": t.environment, "source": t.source, "workflow_id": t.workflow_id,
         "evaluation": eval_outcome,
     }
 
@@ -37,6 +38,7 @@ def span_dict(s: Span, trace_start: datetime) -> dict[str, Any]:
         "input_preview": s.input_preview, "output_preview": s.output_preview, "attributes": s.attributes,
         "tool_name": s.tool_name, "model_name": s.model_name, "input_tokens": s.input_tokens,
         "output_tokens": s.output_tokens, "error_category": s.error_category, "error_message": s.error_message,
+        "actor": s.actor, "source": s.source,
     }
 
 
@@ -77,7 +79,11 @@ def list_traces(session: Session, *, agent_id: str | None = None, status: str | 
     total = session.scalar(select(func.count()).select_from(q.subquery())) or 0
     rows = list(session.scalars(q.order_by(Trace.started_at.desc()).limit(limit).offset(offset)))
     outcomes = _eval_outcomes(session, [t.id for t in rows])
-    return {"items": [trace_summary(t, outcomes.get(t.id)) for t in rows], "total": total,
+    from app.v3.registry import config_version_labels
+
+    labels = config_version_labels(session, rows)
+    return {"items": [{**trace_summary(t, outcomes.get(t.id)), "config_version": labels.get(t.id)} for t in rows],
+            "total": total,
             "limit": limit, "offset": offset}
 
 
@@ -98,8 +104,10 @@ def get_trace_detail(session: Session, trace_id: str) -> dict[str, Any] | None:
     ex = session.get(Execution, t.execution_id) if t.execution_id else None
     diagnoses = list(session.scalars(select(Diagnosis).where(Diagnosis.target_trace_id == trace_id)
                                      .order_by(Diagnosis.created_at.desc()).limit(5)))
+    from app.v3.registry import config_version_labels
+
     return {
-        "trace": trace_summary(t, outcome),
+        "trace": {**trace_summary(t, outcome), "config_version": config_version_labels(session, [t]).get(t.id)},
         "config": t.config,
         "attributes": t.attributes,
         "spans": [span_dict(s, t.started_at) for s in spans],

@@ -72,6 +72,7 @@ export default function SpanTree({ spans, totalMs, selected, onSelect, running }
                 ) : <span className="w-4" />}
                 <KindDot kind={s.kind} />
                 <span className={cn("truncate font-mono text-[12px]", isErr ? "text-bad" : "text-fg")} title={s.name}>{s.name}</span>
+                {s.actor && s.actor !== s.name && <span className="shrink-0 rounded bg-panel-2 px-1 text-[10px] text-muted" title="acting agent">{s.actor}</span>}
                 {isErr && <XCircle className="h-3.5 w-3.5 shrink-0 text-bad" aria-label="error" />}
                 {s.status === "RUNNING" && <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-info" aria-label="running" />}
                 <span className="ml-auto shrink-0 pl-2 text-[11px] tabular-nums text-faint">{s.duration_ms !== null ? ms(s.duration_ms) : running ? "running" : "—"}</span>

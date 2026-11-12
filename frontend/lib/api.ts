@@ -58,6 +58,8 @@ export interface TraceSummary {
   tool_call_count: number; error_span_count: number; input_tokens: number | null; output_tokens: number | null;
   cost_usd: number | null; synthetic_fault: string | null; experiment_id: string | null; eval_run_id: string | null;
   retrieval_strategy: string | null; evaluation: EvalOutcome | null;
+  environment?: string | null; source?: string | null; workflow_id?: string | null;
+  config_version?: { label: string; basis: string; version_id: string | null } | null;
 }
 
 export interface Span {
@@ -66,6 +68,7 @@ export interface Span {
   input_preview: string | null; output_preview: string | null; attributes: Record<string, unknown>;
   tool_name: string | null; model_name: string | null; input_tokens: number | null; output_tokens: number | null;
   error_category: string | null; error_message: string | null;
+  actor?: string | null; source?: string | null;
 }
 
 export interface Citation {
@@ -327,4 +330,104 @@ export interface ReplayRecord {
   verdict: string | null; provenance?: Record<string, unknown>; reconstruction?: Record<string, unknown> | null;
   comparison?: { case: { case_key: string; expected_answer: string | null } | null; original: ExecSummary; replay: ExecSummary;
     verdict: string; config_diff: Record<string, { from: unknown; to: unknown }>; answer_changed: boolean; note: string } | null;
+}
+
+// ---- v3 ------------------------------------------------------------------------------------------
+export interface ConfigVersionLabel { label: string; basis: string; version_id: string | null }
+
+export interface AgentReg {
+  agent_id: string; display_name: string; agent_version: string; framework: string | null; integration: string;
+  sdk_version: string | null; declared_capabilities: string[]; effective_level: "OBSERVE" | "REPLAY" | "OPTIMIZE";
+  capability_notes: string[]; supported_event_types: string[]; tools: { name: string; version?: string | null; effect: string }[];
+  knobs: string[]; replay_adapter: string | null; optimizer_adapter: string | null;
+  adapters: { adapter_id: string; kind: string; description: string; environment: string; side_effects: string; knobs: string[] }[];
+  last_seen_at: string | null; created_at: string;
+  stats?: { runs: number; completed: number; failed: number; last_run_at: string | null };
+}
+
+export interface Ratio { count: number; of: number }
+export interface AgentOverview {
+  registration: AgentReg;
+  runs: { total: number; finished_sample: number; success: Ratio; failed: Ratio; with_span_errors: Ratio };
+  latency_ms: { p50: number | null; p95: number | null; n: number };
+  tool_calls: { total: number; errors: number; writes: number };
+  evaluations: { recorded: number; passed: number; failed: number };
+  recent: (TraceSummary & { config_version?: ConfigVersionLabel })[];
+  config_versions: { version: number; version_id: string; source: string; created_at: string }[];
+  note: string;
+}
+
+export interface TraceEvents {
+  tool_calls: { id: string; span_id: string | null; agent_id: string | null; tool_name: string; effect: string;
+    arguments: Record<string, unknown>; result: unknown; status: string; attempt: number; idempotency_key: string | null;
+    simulated: boolean | null; attempted: boolean; applied_effect: boolean | null; enforcement: string | null;
+    error_category: string | null; started_at: string | null }[];
+  handoffs: { id: string; from_agent: string; to_agent: string; from_span_id: string | null; to_span_id: string | null;
+    payload_schema: string | null; fields: { name: string; value: unknown; unit: string | null; source_ref: string | null }[];
+    transformations: string[]; delivery: string; sent_at: string | null }[];
+  state_transitions: { id: string; span_id: string | null; agent_id: string | null; entity: string;
+    changes: { field: string; before: unknown; after: unknown }[]; observation: string; at: string | null }[];
+  links: { id: string; from_span_id: string; to_span_id: string; to_trace_id: string | null; link_type: string }[];
+  metrics: { id: string; span_id: string | null; name: string; kind: string; value: number | null; unit: string | null;
+    passed: boolean | null; details: Record<string, unknown> }[];
+  incoming_links: { id: string; from_trace_id: string; from_span_id: string; link_type: string }[];
+}
+
+export type PolicyResult = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
+export interface PolicyVersionT {
+  policy_id: string; version: number; title: string; severity: string; stage: string; definition: Record<string, unknown>;
+  content_hash: string; created_by: string; created_at: string; retired_at: string | null;
+  posthoc_counts?: Record<PolicyResult, number>;
+}
+export interface Finding {
+  id: string; trace_id: string; policy_id: string; policy_version: number; stage: "posthoc" | "preflight";
+  tool_call_ref: string | null; result: PolicyResult; severity: string; enforced: boolean; decision: "ALLOW" | "DENY" | null;
+  message: string; witness: Record<string, unknown>[]; evaluated_at: string;
+}
+export interface TraceFindings {
+  items: Finding[];
+  simulator: null | { env_id: string; ledger: { order_id: string; amount: number; idempotency_key: string }[];
+    attempts: { operation: string; order_id: string | null; amount: number | null; outcome: string }[];
+    outcome: { decision: string; expected_decision: string; refunded_delta: number; expected_refunded: number; correct: boolean } | null };
+}
+export interface RefundCase { case_key: string; tags: string[]; message: string; partition: string | null }
+export interface RefundRunResult {
+  trace_id: string; case_key: string; decision: string; refunded_delta: number; outcome_correct: boolean;
+  policy_failures: string[]; policy_unknown: string[]; blocked: boolean; error: string | null;
+}
+
+export interface FieldCheckT { field: string; status: "ok" | "corrupt" | "unverifiable"; reason: string; observed: unknown; expected: unknown; evidence: Record<string, unknown> }
+export interface RootCause { agent: string; span_id: string | null; handoff_id: string; field: string; reason: string; status: string;
+  observed?: unknown; expected?: unknown; evidence?: Record<string, unknown>; downstream_corruption?: RootCause }
+export interface Localization {
+  status: "clean" | "corruption_found" | "unverifiable" | "no_handoffs"; basis: string; root: RootCause | null;
+  chain: { handoff_id: string; from_agent: string; to_agent: string; span_id: string | null; payload_schema: string | null;
+    status: "ok" | "corrupt" | "unverifiable" | "propagated" | "unchecked"; checks: FieldCheckT[] }[];
+  unchecked_schemas?: string[];
+}
+export interface IncidentT {
+  id: string; trace_id: string; workflow_id: string | null; agent_id: string | null; kind: string; severity: string;
+  status: "open" | "acknowledged" | "resolved"; title: string; summary: string; root_cause: Record<string, unknown>;
+  basis: string; created_at: string; updated_at: string;
+}
+
+export interface ReplaySpecT { available: boolean; agent_id: string; reason?: string; stages?: string[]; knob_stage?: Record<string, string>;
+  knobs?: Record<string, unknown[]>; partitions?: { optimization: string[]; holdout: string[] } | null }
+export interface ReplayResultT { replay_trace_id: string; source_trace_id: string; environment: string;
+  plan: { start_stage: string; reused: string[]; invalidated: string[]; changed_knobs: Record<string, unknown>; reasons: string[] };
+  original_outcome: Record<string, unknown> | null; replay_outcome: Record<string, unknown> | null; notes: string[] }
+export interface V3Gate { name: string; status: "pass" | "fail" | "warn"; detail: string }
+export interface OptJob {
+  job_id: string; agent_id: string; status: string; decision: string | null; source_trace_id: string; knobs: string[];
+  baseline_config: Record<string, unknown>; baseline_version_id: string | null; error_message: string | null;
+  recommendation: null | { decision: string; diff: Record<string, { from: unknown; to: unknown }>; version_id: string | null; gates: V3Gate[];
+    reasons: string[]; holdout: { improved: string[]; regressed: string[]; unchanged: string[]; inconclusive: string[]; n: number } | null;
+    optimization: { baseline: number; finalist: number; n: number }; candidates_evaluated: number };
+  review: { action: string; actor: string; reason: string | null; at: string } | null; created_at: string; finished_at: string | null;
+  budget_used?: Record<string, number>;
+}
+export interface OptJobDetail extends OptJob {
+  candidates: { id: string; name: string; role: string; status: string; diff: Record<string, unknown>; scores: Record<string, { passed: number; n: number }> }[];
+  case_results: { candidate_id: string; case_key: string; partition: string; rung: number; passed: boolean | null; trace_id: string | null; metrics: Record<string, unknown> }[];
+  events: { stage: string; kind: string; message: string; at: string }[];
 }

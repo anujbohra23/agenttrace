@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ListTree, Search } from "lucide-react";
-import { api, type Page, type TraceSummary } from "@/lib/api";
+import { api, type AgentReg, type Page, type TraceSummary } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { Button, ButtonLink, Card, Empty, ErrorBox, LoadingBlock, PageHeader, Select } from "@/components/ui";
 import TraceTable from "@/components/TraceTable";
@@ -28,6 +28,7 @@ export default function RunsPage() {
   if (origin === "organic") params.set("synthetic", "false");
   const qs = params.toString();
   const { data, error, loading, reload } = useResource(() => api.get<Page<TraceSummary>>(`/traces?${qs}`), [qs], { pollMs: 5000 });
+  const agents = useResource(() => api.get<{ items: AgentReg[] }>("/v3/agents"), []);
   const total = data?.total ?? 0;
 
   return (
@@ -43,8 +44,8 @@ export default function RunsPage() {
               className="h-9 w-full rounded-lg border border-line-2 bg-panel-2 pl-8 pr-3 text-sm outline-none placeholder:text-faint focus:border-accent" />
           </label>
           <Select value={agent} onChange={(v) => { setAgent(v); setOffset(0); }} options={[
-            { value: "research_agent", label: "Research agent" }, { value: "retrieval_probe", label: "Retrieval probe" },
-            { value: "failure_investigator", label: "Failure investigator" }, { value: "", label: "All agents" }]} />
+            ...(agents.data?.items ?? [{ agent_id: "research_agent", display_name: "Research Agent" } as AgentReg]).map((a) => ({ value: a.agent_id, label: a.display_name })),
+            { value: "", label: "All agents" }]} />
           <Select value={status} onChange={(v) => { setStatus(v); setOffset(0); }} options={[
             { value: "", label: "Any status" }, { value: "COMPLETED", label: "Completed" }, { value: "FAILED", label: "Failed" },
             { value: "TIMED_OUT", label: "Timed out" }, { value: "RUNNING", label: "Running" }]} />

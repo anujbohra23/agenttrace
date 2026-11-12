@@ -14,6 +14,10 @@ import SpanInspector from "@/components/SpanInspector";
 import AnswerPanel from "@/components/AnswerPanel";
 import EvaluatePanel from "@/components/EvaluatePanel";
 import ReplayPanel from "@/components/autopilot/ReplayPanel";
+import CausalEvents from "@/components/v3/CausalEvents";
+import FindingsPanel from "@/components/v3/Findings";
+import LineagePanel from "@/components/v3/Lineage";
+import ReplayLab from "@/components/v3/ReplayLab";
 
 export default function TracePage({ params }: { params: Promise<{ traceId: string }> }) {
   const { traceId } = use(params);
@@ -64,6 +68,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{t.name}</span><span className="text-faint">v{t.agent_version}</span>·<span>trace</span><IdChip id={t.trace_id} n={12} />
             <SyntheticBadge fault={t.synthetic_fault} />
+            {t.environment && t.environment !== "legacy_unknown" && <Badge tone={t.environment === "sandbox" || t.environment === "replay" ? "violet" : "neutral"} title={`source: ${t.source ?? "unknown"}`}>{t.environment}</Badge>}
             {t.experiment_id && <Link href={`/experiments/${t.experiment_id}`}><Badge tone="accent">part of an experiment</Badge></Link>}
             {t.eval_run_id && <Link href={`/evaluations/${t.eval_run_id}`}><Badge tone="accent">part of an evaluation run</Badge></Link>}
           </div>
@@ -77,10 +82,11 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
       </div>
       {diagError && <div className="mb-4"><ErrorBox error={{ message: diagError }} title="Could not start diagnosis" /></div>}
 
-      <div className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-4 lg:grid-cols-8">
+      <div className="mb-5 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line sm:grid-cols-4 lg:grid-cols-9">
         {[
           ["Status", <StatusBadge key="s" status={t.status} />],
           ["Duration", running ? "running…" : ms(t.duration_ms)],
+          ["Config", <span key="c" title={t.config_version?.basis}>{t.config_version?.label ?? "unknown"}</span>],
           ["Model", <span key="m" className="font-mono text-xs">{t.model_name ?? "none"}</span>],
           ["Retrieval", label(t.retrieval_strategy)],
           ["Spans", t.span_count || data.spans.length],
@@ -125,6 +131,10 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_360px]">
         <div className="space-y-5 min-w-0">
+          <FindingsPanel traceId={t.trace_id} onSpan={setSelected} />
+          <LineagePanel traceId={t.trace_id} onSpan={setSelected} />
+          {t.environment && t.environment !== "legacy_unknown" && <ReplayLab traceId={t.trace_id} agentId={t.agent_id} config={(data.config ?? {}) as Record<string, unknown>} />}
+          <CausalEvents traceId={t.trace_id} onSpan={setSelected} />
           {data.execution?.output && "answer" in data.execution.output && <AnswerPanel output={data.execution.output} />}
           {data.execution?.output?.ranked_passage_ids && (
             <Card><CardHeader title="Ranked passages" subtitle="Retrieval probe output (no LLM)" />

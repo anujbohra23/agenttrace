@@ -74,7 +74,9 @@ def start_job(body: JobCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
 @router.get("/jobs")
 def list_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
               db: Session = Depends(get_db)) -> dict[str, Any]:
-    q = select(AutopilotJob, Trace).join(Trace, Trace.id == AutopilotJob.source_trace_id)
+    # V3 generic-optimizer jobs share these tables but are listed by /api/v3/optimizations
+    q = (select(AutopilotJob, Trace).join(Trace, Trace.id == AutopilotJob.source_trace_id)
+         .where(AutopilotJob.goal != "v3_reliability"))
     if status:
         q = q.where(AutopilotJob.status == status)
     rows = db.execute(q.order_by(AutopilotJob.created_at.desc()).limit(limit).offset(offset)).all()

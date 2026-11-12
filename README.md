@@ -38,6 +38,24 @@ Real-model outcomes (docs/AUTOPILOT_EVALUATION.md):
 
 Docs: [AUTOPILOT_ARCHITECTURE](docs/AUTOPILOT_ARCHITECTURE.md) · [AUTOPILOT_EVALUATION](docs/AUTOPILOT_EVALUATION.md) · [AUTOPILOT_DEMO](docs/AUTOPILOT_DEMO.md) · [SDK](docs/SDK.md)
 
+## v3: Agent reliability engineering
+
+| | |
+|---|---|
+| **Connect any agent** | SDK v3 events (runs, spans, tool calls with effect and attempted vs applied, handoffs with units and sources, state changes, links, metrics); idempotent, out-of-order-safe ingestion; server-granted capability levels OBSERVE / REPLAY / OPTIMIZE |
+| **Policies** | Typed JSON rules (no code), deterministic PASS / FAIL / UNKNOWN / N/A with witnesses; posthoc detection plus a fail-closed preflight gateway for sensitive writes |
+| **Simulated side effects** | Refund agent on a disposable PostgreSQL order/ledger simulator; the live refund path always refuses; outcomes graded from the ledger |
+| **Multi-agent provenance** | Researcher → Analyst → Writer; lineage checks localize the earliest corrupted handoff field; incidents record their evidence basis |
+| **Generic replay & optimizer** | Stage checkpoints with downstream invalidation; one optimizer core for any adapter-backed agent, with paired holdout comparison, safety gates and approval-only promotion |
+
+Deterministic, synthetic results (docs/v3/EVALUATION.md): the refund optimizer went from 4 to 9 of 9 on the
+optimization split and improved 3 of 9 holdout cases with 0 regressions. Over-refunds fell from $370 to
+$100, and the remaining $100 is flagged. The finance workflow went from 2 to 4 of 4 with a non-inferior
+holdout, flagged "no holdout improvement". Injected handoff corruption was localized to the right agent and
+field in 8 of 8 cases.
+
+Docs: [ARCHITECTURE](docs/v3/ARCHITECTURE.md) · [INTEGRATION_GUIDE](docs/v3/INTEGRATION_GUIDE.md) · [POLICIES](docs/v3/POLICIES.md) · [REPLAY_AND_SAFETY](docs/v3/REPLAY_AND_SAFETY.md) · [OPTIMIZER](docs/v3/OPTIMIZER.md) · [EVALUATION](docs/v3/EVALUATION.md) · [DEMO](docs/v3/DEMO.md) · [FAILURE_MATRIX](docs/v3/FAILURE_MATRIX.md) · [LIMITATIONS](docs/v3/LIMITATIONS.md)
+
 ## Measured results (from this repository's runs; see docs/EVALUATION.md)
 
 Retrieval-only, NDCG@5, all four strategies on two frozen datasets:
@@ -120,4 +138,4 @@ scripts/            bootstrap · run_backend · run_frontend · seed_demo · smo
 * [Demo script](docs/DEMO.md) and [interview notes](docs/INTERVIEW.md)
 * [Limitations](docs/LIMITATIONS.md)
 
-Local-only software: there is no authentication. Do not expose it to a network.
+Local-only software. The default auth mode (`AGENTTRACE_AUTH_MODE=local`) accepts loopback clients only; `token` mode adds scoped API keys but there is no user management. Do not expose it to a network.

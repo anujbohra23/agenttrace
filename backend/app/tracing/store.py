@@ -31,6 +31,9 @@ def _span_row(rec: SpanRecord) -> dict[str, Any]:
     data["id"] = data.pop("span_id")
     data["kind"] = str(rec.kind)
     data["status"] = str(rec.status)
+    actor = rec.attributes.get("actor")
+    if isinstance(actor, str) and actor:
+        data["actor"] = actor[:64]
     return {k: v for k, v in data.items() if k in _SPAN_COLUMNS}
 
 
