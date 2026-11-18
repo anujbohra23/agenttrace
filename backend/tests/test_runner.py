@@ -76,7 +76,8 @@ def test_isolation_labels_never_claim_a_verified_sandbox() -> None:
     assert declared.level == "declared_container" and declared.verified is False and "cannot verify" in declared.notes
     with pytest.raises(ValueError, match="reserved"):
         isolation_for("hosted_sandbox")
-    assert "not a sandbox" in ISOLATION_NOTICE and "claims" in ISOLATION_NOTICE
+    assert "NOT production-grade sandboxing" in ISOLATION_NOTICE and "claims" in ISOLATION_NOTICE
+    assert "not production-grade sandboxing" in dev.notes
 
 
 def test_runner_and_examples_never_import_the_backend() -> None:

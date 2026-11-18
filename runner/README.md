@@ -4,7 +4,8 @@ Runs an agent on evaluation cases under one or more configurations. It runs **on
 an enforced deadline, virtualized tools, repeated runs, full provenance and an **advisory** baseline-vs-candidate
 comparison.
 
-> **Isolation is development-only. This is not a sandbox.**
+> **Isolation is development-only. Subprocess execution and the development network guard are not
+> production-grade sandboxing.**
 > The runner gives you:
 > - a subprocess and process group per case, with a deadline;
 > - an allow-listed environment;
@@ -74,6 +75,9 @@ are unredacted. Only redacted tails go into results.
      enforces this whatever a scorer returns.
    - Evidence counts as incomplete if any failed batch, dropped event or ingest rejection occurred.
 
+Note on names: the `sandbox` *tool mode* means "apply the effect to a per-case, in-memory store". It is a
+simulated store, not an isolation boundary.
+
 ## Trust model
 
 - **The parent runner is trusted. The child process runs agent code and is not.** Everything the child reports is
@@ -88,7 +92,8 @@ are unredacted. Only redacted tails go into results.
   are `enforcement="observed"`, everything else `"none"`. Only AgentTrace's trusted server-side gateway may set
   `enforced`.
 - **Known server-side gap (pilot blocker):** AgentTrace's ingest currently stores a client-supplied `enforcement`
-  value as-is. A modified client could claim `enforced`. See `docs/architecture/m2-runner-foundation.md`.
+  value as-is. A modified client could claim `enforced`. **This is a blocker before any external customer pilot**
+  (decision AD-16; see `docs/architecture/m2-runner-foundation.md` §4).
 
 ## Comparison (advisory only)
 

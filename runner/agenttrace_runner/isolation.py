@@ -1,6 +1,7 @@
 """Development-only isolation for the runner.
 
-THIS IS NOT A SECURITY SANDBOX. It reduces accidental side effects while running agents on evaluation cases:
+THIS IS NOT A SECURITY SANDBOX: subprocess execution and the development network guard are not production-grade
+sandboxing. They reduce accidental side effects while running agents on evaluation cases:
 
 * ``resolve_tool_modes`` refuses a run before it starts if any tool would act on the real world;
 * each case runs in its own subprocess and process group, with a wall-clock deadline (``executor``);
@@ -26,7 +27,8 @@ from typing import Any
 from agenttrace_runner.contract import Isolation, ToolDecl, ToolMode
 
 ISOLATION_NOTICE = (
-    "Isolation: DEVELOPMENT ONLY, not a sandbox. Each case ran in its own subprocess with a deadline and an "
+    "Isolation: DEVELOPMENT ONLY. Subprocess execution and the network guard are NOT production-grade "
+    "sandboxing. Each case ran in its own subprocess with a deadline and an "
     "allow-listed environment; tool calls were virtualized (fixture / sandbox / deny); outbound connections from "
     "runner processes were limited to loopback by a Python audit hook. Native code, processes that leave the "
     "process group and hostile code can bypass this. Effects and tool records reported by the agent process are "
@@ -105,7 +107,8 @@ def isolation_for(declared: str | None = None) -> Isolation:
                   "tool_virtualization"]
     if declared is None:
         return Isolation(level="dev_guard", mechanisms=mechanisms,
-                         notes="Development guards only. Not a sandbox; not verified.")
+                         notes="Development guards only: subprocess execution and the network guard are not "
+                               "production-grade sandboxing. Not verified.")
     if declared == "container":
         return Isolation(level="declared_container", mechanisms=mechanisms,
                          notes="The operator declared that the runner runs inside a container. AgentTrace cannot "

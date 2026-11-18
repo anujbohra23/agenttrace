@@ -145,6 +145,19 @@ def test_unsafe_requests_are_refused_before_any_process_starts(live_api, tmp_pat
         assert res.status == "refused" and res.passed is None and res.trace_id is None and res.refusal_reasons
 
 
+def test_rejected_telemetry_is_never_scored(live_api, tmp_path) -> None:
+    res = execute(request("reject_event"), settings(live_api, tmp_path / "w"), REGISTRY)
+    assert res.status == "completed" and res.passed is None and res.outcome == "evidence_incomplete"
+    assert any(m.name == "delivery_failed" and m.value is True for m in res.metrics)
+
+
+def test_lost_tool_telemetry_is_never_scored(live_api, tmp_path) -> None:
+    res = execute(request("phantom_record"), settings(live_api, tmp_path / "w"), REGISTRY)
+    assert res.status == "completed" and res.passed is None and res.outcome == "evidence_incomplete"
+    m = next(m for m in res.metrics if m.name == "evidence_mismatch")
+    assert m.value is True and m.evidence["missing_persisted_tool_calls"] == ["lookup#1:ok"]
+
+
 def test_denied_write_reaches_the_agent_as_an_error(live_api, tmp_path) -> None:
     req = request("write_tool", tool_modes={"write_thing": "deny"})
     res = execute(req, settings(live_api, tmp_path / "w"), REGISTRY)

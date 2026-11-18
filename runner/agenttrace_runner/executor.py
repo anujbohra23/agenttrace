@@ -80,6 +80,15 @@ def _read_back(http: httpx.Client, endpoint: str, trace_id: str) -> tuple[list[T
     return calls, findings
 
 
+def missing_tool_records(reported: list[ToolCallRecord], persisted: list[ToolCallRecord]) -> list[str]:
+    """Runner-virtualized tool actions (reported by the case worker) that AgentTrace did not persist.
+
+    Both lists originate in the agent process, so this catches lost or rejected telemetry, not a hostile agent
+    that suppresses both. It is a consistency check, not verification."""
+    have = {(p.tool, p.attempt, p.status) for p in persisted}
+    return [f"{r.tool}#{r.attempt}:{r.status}" for r in reported if (r.tool, r.attempt, r.status) not in have]
+
+
 def _trace_status(http: httpx.Client, endpoint: str, trace_id: str) -> str | None:
     r = http.get(f"{endpoint}/api/traces/{trace_id}")
     if r.status_code == 404:
@@ -180,6 +189,10 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
     metrics_pre: list[Metric] = []
     if out is not None and out.delivery_failed:  # evidence incomplete: the run becomes not scorable
         metrics_pre.append(Metric(name="delivery_failed", value=True, kind="evidence"))
+    missing = missing_tool_records(out.reported_tool_records if out else [], tool_calls) if trace_status else []
+    if missing:  # a tool action the runner virtualized never reached AgentTrace: do not score
+        metrics_pre.append(Metric(name="evidence_mismatch", value=True, kind="evidence",
+                                  evidence={"missing_persisted_tool_calls": missing}))
     result = finish(
         status=status, output=out.output if out else None, error=error,
         trace_id=req.trace_id if trace_status is not None else None,

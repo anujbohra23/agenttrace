@@ -74,15 +74,17 @@ with tool_action(name, *, effect, simulated: bool, arguments=None, attempt=1, ve
 - Close any trace the child left without a terminal event (timeout, crash, missing end event).
 
 **Cannot do. These are not claimed, and are labelled in every result:**
-- It is **not a sandbox.** Native code, `setsid()` escapes, filesystem access, memory/CPU exhaustion and hostile code
-  are not contained. `isolation.verified` is always false.
+- It is **not production-grade sandboxing.** Subprocess execution and the development network guard don't
+  contain native code, `setsid()` escapes, filesystem access, memory/CPU exhaustion or hostile code.
+  `isolation.verified` is always false. (The `sandbox` *tool mode* is a simulated in-memory store, not an isolation
+  boundary.)
 - It **can't verify** that it runs inside a container. `declared_container` is an operator statement.
 - It **can't deny** an unmodified agent's network tool in-process. It can only redirect it to a fixture, or refuse
   to run it.
 - It **can't prove enforcement** to AgentTrace. Refusals are reported as `enforcement="observed"`.
 - It doesn't run live write tools under any configuration.
 
-## 4. Blocker for customer pilots: server-side enforcement trust
+## 4. SECURITY BLOCKER before any external customer pilot: server-side enforcement trust
 
 AgentTrace's ingest (`backend/app/v3/ingest.py`, `_apply`, `tool_call` branch) stores the client-supplied
 `enforcement` value as-is. This SDK never sends `enforced`, but a modified or malicious client could, and the UI,
@@ -116,7 +118,7 @@ This PR documents the gap and doesn't change backend behaviour, as approved.
 | Check | Result |
 |---|---|
 | `pytest -m "not ollama"` (full backend suite) | **334 passed, 6 deselected, 0 skipped, 0 failed** (7 min 28 s): 296 pre-existing + 38 new (13 process, 8 SDK, 17 runner). No case-worker process left running afterwards |
-| `pytest -m ollama` (Ollama `qwen2.5:7b-instruct` + API from the branch) | 5 passed, 1 failed: `test_real_research_agent_run` hit `ToolTimeoutError: search_documents exceeded its 5.0s timeout`, a cold retrieval-model load. **Rerun alone: passed** (31 s). This branch doesn't change `backend/app` or the research agent; the test is flaky on a cold start |
+| `pytest -m ollama` (Ollama `qwen2.5:7b-instruct` + API from the branch) | 5 passed, 1 failed: `test_real_research_agent_run` hit `ToolTimeoutError: search_documents exceeded its 5.0s timeout`. **Rerun alone: passed** (31 s). This branch doesn't change `backend/app` or the research agent. The cause is **unproven**: a slow first retrieval-model load is a hypothesis only. It is classified as **unverified flakiness** until it is reproduced |
 | New real-model test `test_runner_real_model` | passed: real ReAct agent, 2 cases × 2 configs × 2 repeats in subprocesses. r01 passed 2/2 in both configs; r07 (injected HTTP 500) passed 0/2 (tool failure detected) in both; every case stable; advisory decision PASS (no change; CI [0, 0]) |
 | `ruff check app tests ../examples ../sdk ../runner` | all checks passed. No pre-existing file was reformatted |
 | `mypy` (backend) / `mypy` (runner package) | no issues (114 files) / no issues (13 files). Pre-existing SDK findings are followed silently (§1) |
@@ -129,3 +131,18 @@ Bugs found and fixed during this PR:
   object.
 - The runner treated events rejected by ingest as delivered (`DeliveryReport.errors` vs `batches_failed`). Any
   delivery error now makes the evidence incomplete and the run not scorable.
+
+Pre-review fixes (separate commit, 2026-11-18):
+- **Oversized arguments.** `bounded()` truncates oversized values into a *string*, which ingest rejects for
+  `arguments`. `tool_action` now always sends an object. The server applies its own size limit when storing.
+- **Evidence cross-check.** Every tool action the runner virtualized must appear in the tool calls AgentTrace
+  persisted. A missing one adds an `evidence_mismatch` metric, and the run is not scorable.
+  - Both sides come from the agent process, so this catches lost or rejected telemetry, not a hostile agent that
+    suppresses both.
+  - Rejected telemetry (`delivery_failed`) and missing records (`evidence_mismatch`) are each covered by a test
+    showing the run is never scored.
+- **Isolation wording.** Every description now says explicitly that subprocess execution and the development
+  network guard are **not production-grade sandboxing**. It also clarifies that the `sandbox` tool mode is a
+  simulated in-memory store, not an isolation boundary.
+- **Known, out of scope:** the existing `trace_tool` decorator has the same latent oversized-arguments issue
+  (pre-existing; not changed here).

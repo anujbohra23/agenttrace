@@ -28,11 +28,15 @@ def phrase_groups(text: str | None, groups: list[list[str]]) -> tuple[bool, list
     return not missing, missing
 
 
+# Evidence problems that make a completed run unscorable. Each is recorded as an ``evidence`` metric set to True.
+EVIDENCE_PROBLEMS = ("delivery_failed", "evidence_mismatch")
+
+
 def not_scorable(result: RunResult) -> tuple[None, str] | None:
     """(None, reason) when the result must not be scored; None when it may be scored."""
     if result.status != "completed":
         return None, {"refused": "refused", "timeout": "timeout", "failed": "run_failed"}[result.status]
-    if any(m.name == "delivery_failed" and m.value for m in result.metrics):
+    if any(m.name in EVIDENCE_PROBLEMS and m.value for m in result.metrics):
         return None, "evidence_incomplete"
     return None
 

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from agenttrace_runner.contract import Case, Metric, RunResult, ToolDecl
+from agenttrace_runner.contract import Case, Metric, RunResult, ToolCallRecord, ToolDecl
 from agenttrace_runner.evaluators import not_scorable
 from agenttrace_runner.interface import AgentOutput, Entrypoint
 from agenttrace_runner.isolation import EgressBlocked
@@ -94,6 +94,20 @@ def _write_tool(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -
     return AgentOutput(output={"result": tools.call("write_thing", value=1)})
 
 
+def _reject_event(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
+    # an event the ingest contract rejects (arguments must be an object): telemetry is incomplete
+    tools.client.emit({"type": "tool_call", "event_id": "tool-bad-1", "trace_id": tools.trace_id,
+                       "tool_name": "lookup", "arguments": ["not", "an", "object"], "status": "ok"})
+    return AgentOutput(output={"ok": True})
+
+
+def _phantom_record(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
+    # a tool record the runner believes happened but that never reached AgentTrace (lost telemetry)
+    tools.records.append(ToolCallRecord(tool="lookup", effect="read", mode="fixture", attempt=1, status="ok",
+                                        applied_effect=False, simulated=True))
+    return AgentOutput(output={"ok": True})
+
+
 def _ep(name: str, fn: Any, *, instrumentation: str = "runner", tools: tuple[ToolDecl, ...] = ()) -> Entrypoint:
     return Entrypoint(name=name, version="test/1", agent_id="runner_test_agent", agent_version="test-1",
                       display_name="runner test agent", source="agenttrace-runner-test", run_name=name, tools=tools,
@@ -107,4 +121,5 @@ ENTRYPOINTS = {e.name: e for e in [
     _ep("wrong_trace", _wrong_trace, instrumentation="self"),
     _ep("write_tool", _write_tool, tools=(ToolDecl(name="write_thing", effect="write"),)),
     _ep("uncontrollable", _ok, tools=(ToolDecl(name="pay", effect="write", virtualization="none"),)),
+    _ep("reject_event", _reject_event), _ep("phantom_record", _phantom_record),
 ]}

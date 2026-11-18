@@ -175,7 +175,7 @@ def _require_loopback(url: str, what: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="agenttrace_runner", description="AgentTrace evaluation runner (development "
-                                 "isolation only; not a sandbox)")
+                                 "isolation only; not production-grade sandboxing)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run cases under one or more configurations")
     r.add_argument("--registry", required=True, help="entrypoint registry 'package.module:ATTRIBUTE'")

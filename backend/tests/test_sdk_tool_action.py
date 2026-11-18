@@ -95,6 +95,19 @@ def test_blocked_and_simulated_fields_are_persisted_by_ingest(api) -> None:
         "blocked", True, False, True, "observed")
 
 
+def test_oversized_arguments_are_truncated_but_still_persisted(api) -> None:
+    c = client(api)
+    with trace_run(c, "run", trace_id=TID), tool_action("upload", effect="write", simulated=True,
+                                                         arguments={"blob": "x" * 10_000}) as a:
+        a.succeeded(applied_effect=True)
+    report = c.flush()
+    assert report.batches_failed == 0 and report.errors == []  # nothing rejected by ingest
+    row = api.get(f"/api/v3/traces/{TID}/events").json()["tool_calls"][0]
+    assert (row["tool_name"], row["status"], row["applied_effect"], row["simulated"]) == ("upload", "ok", True, True)
+    # the server applies its own size limit to stored arguments; the point is that the action was not rejected
+    assert row["arguments"] == "[omitted: dict too large]" or "truncated" in row["arguments"]
+
+
 def test_trace_run_preallocated_id_and_root_attributes(api) -> None:
     c = client(api)
     with trace_run(c, "run", trace_id=TID, attributes={"agenttrace.runner.repeat": 2}):

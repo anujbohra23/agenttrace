@@ -4,7 +4,8 @@ The runner, not the agent, decides what each tool call does:
 
 * ``fixture``          returns the case's canned response; nothing is applied anywhere;
 * ``fixture_http_500`` fails like an upstream HTTP 500 (a deliberately injected fault);
-* ``sandbox``          applies the effect to a fresh, per-case in-memory store (simulated, never real);
+* ``sandbox``          applies the effect to a fresh, per-case in-memory store (simulated, never real). This tool
+                       mode is a simulated store, not an isolation boundary or a security sandbox;
 * ``deny``             refuses before the tool body runs and raises ``ToolDenied`` to the agent.
 
 Each call is recorded with the SDK's ``tool_action`` helper, which never claims server-side enforcement. These

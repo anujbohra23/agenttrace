@@ -335,9 +335,12 @@ def tool_action(name: str, *, effect: Effect = "unknown", simulated: bool, argum
                 sp.fail(*act.error)
             else:
                 sp.set_output(act.result)
+            safe_args = bounded(args)
+            if not isinstance(safe_args, dict):  # bounded() truncates oversized values to a string
+                safe_args = {"truncated": safe_args}
             c.client.emit({"type": "tool_call", "event_id": c.client._event_id("tool"), "trace_id": c.trace_id,
                            "span_id": sp.span_id, "agent_id": c.agent_id, "tool_name": name, "tool_version": version,
-                           "effect": effect, "arguments": bounded(args), "result": bounded(act.result),
+                           "effect": effect, "arguments": safe_args, "result": bounded(act.result),
                            "status": status, "attempt": attempt, "simulated": simulated, "attempted": True,
                            "applied_effect": act.applied_effect,
                            "enforcement": "observed" if status == "blocked" else "none",

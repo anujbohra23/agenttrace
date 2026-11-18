@@ -1,6 +1,7 @@
 """agenttrace-runner: execute an agent on evaluation cases, one subprocess per case, with virtualized tools.
 
-Isolation is DEVELOPMENT-ONLY (see ``agenttrace_runner.isolation``): it is not a security sandbox.
+Isolation is DEVELOPMENT-ONLY (see ``agenttrace_runner.isolation``): subprocess execution and the development
+network guard are not production-grade sandboxing.
 The runner never imports the AgentTrace backend; it talks to AgentTrace only through the SDK and the HTTP API.
 """
 
