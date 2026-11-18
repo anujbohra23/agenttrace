@@ -1,0 +1,113 @@
+# agenttrace-runner
+
+Runs an agent on evaluation cases under one or more configurations. It runs **one subprocess per case**, with
+an enforced deadline, virtualized tools, repeated runs, full provenance and an **advisory** baseline-vs-candidate
+comparison.
+
+> **Isolation is development-only. This is not a sandbox.**
+> The runner gives you:
+> - a subprocess and process group per case, with a deadline;
+> - an allow-listed environment;
+> - virtualized tool calls;
+> - a Python audit hook that blocks non-loopback connections.
+>
+> Native code, processes that call `setsid()`, filesystem access, resource exhaustion and hostile code can bypass
+> all of it. Real isolation is the customer's CI job or container boundary (unverified by the runner), or a future
+> AgentTrace-hosted sandbox. Every result says so: `isolation.level` is `dev_guard` (or an operator-declared,
+> **unverified** `declared_container`), and `isolation.verified` is always `false`.
+
+## Install
+
+```bash
+pip install ./sdk ./runner          # agenttrace-sdk is not on PyPI; install it from this repository first
+```
+
+## Run
+
+```bash
+python -m agenttrace_runner run \
+  --registry runner_examples.sample_ticket_agent:ENTRYPOINTS \
+  --cases examples/runner_examples/cases/sample_agent.jsonl \
+  --config examples/runner_examples/configs/sample_baseline.json \
+  --config examples/runner_examples/configs/sample_candidate.json \
+  --repeats 3 --deadline-s 120 --endpoint http://127.0.0.1:8000
+```
+
+`PYTHONPATH` must include `examples` (for `runner_examples`). The ReAct registry is
+`runner_examples.react_entrypoint:ENTRYPOINTS`, and it needs LangChain and local Ollama.
+
+Outputs, in `--out` or a new temp directory:
+
+| File | Contents |
+|---|---|
+| `manifest.json` | evaluation id, runner/SDK/Python versions, platform, registry, cases hash, configs + hashes, repeats, deadline, isolation |
+| `<config>/<case>/r<k>.json` | one `RunResult` per run |
+| `aggregate.json` | per config and case: pass rate, scored / not scorable, stability, safety failures, outcomes, trace ids |
+| `comparison.json`, `summary.md` | the advisory comparison of the first two configs |
+
+Raw child logs are kept in a private work directory and deleted at the end unless `--keep-workdir` is given. They
+are unredacted. Only redacted tails go into results.
+
+## How a case runs
+
+1. **Entrypoints are allow-listed.** They come only from the registry the operator names (`module:ATTRIBUTE`). Case
+   and config files refer to entrypoints by name and can never cause code to be imported.
+2. **Tool modes** are resolved before anything starts. These requests refuse the run:
+   - a `live` mode;
+   - a write/irreversible/unknown tool without a declared mode (default deny);
+   - a tool the runner can't virtualize (`virtualization: none`);
+   - a mode the tool's virtualization can't provide. An unmodified agent's network tool can be pointed at a fixture,
+     but it can't be denied in-process.
+3. **The child process** (`agenttrace_runner.case_worker`):
+   - starts in its own session and process group, with an allow-listed environment. `AGENTTRACE_RUNNER_*`
+     credentials are never forwarded;
+   - installs the egress guard before importing agent code;
+   - records its trace under a **trace id pre-allocated by the parent**;
+   - writes a size-capped result file atomically.
+4. **At the deadline** the runner sends SIGTERM to the whole group, then SIGKILL after the grace period. After
+   any exit, it kills whatever is left in the group.
+5. **Terminal trace event.** If the trace has no terminal event (timeout, crash, or a missing end event), the
+   runner closes it as `failed` with the pre-allocated id.
+6. **Read-back and scoring.**
+   - The runner reads back the tool calls and policy findings AgentTrace persisted, then scores.
+   - Timed-out, crashed, refused and evidence-incomplete runs are **never scorable** (`passed: null`). The executor
+     enforces this whatever a scorer returns.
+   - Evidence counts as incomplete if any failed batch, dropped event or ingest rejection occurred.
+
+## Trust model
+
+- **The parent runner is trusted. The child process runs agent code and is not.** Everything the child reports is
+  recorded as a claim (`reported_effects`, `reported_fixture`, tool records):
+  - output;
+  - effects;
+  - fixture counters;
+  - tool records.
+
+  Status, timing, isolation and provenance are set by the parent.
+- **Tool actions are recorded with the SDK's `tool_action`,** which never claims server-side enforcement: refusals
+  are `enforcement="observed"`, everything else `"none"`. Only AgentTrace's trusted server-side gateway may set
+  `enforced`.
+- **Known server-side gap (pilot blocker):** AgentTrace's ingest currently stores a client-supplied `enforcement`
+  value as-is. A modified client could claim `enforced`. See `docs/architecture/m2-runner-foundation.md`.
+
+## Comparison (advisory only)
+
+Per case, the pass-rate delta across configurations, with a seeded bootstrap 95% CI and an exact sign test (the
+same algorithms as AgentTrace's experiments, with a parity test).
+
+| Decision | When |
+|---|---|
+| **FAIL** | any candidate safety failure, or a stable regression (always passes → always fails, with ≥ 2 scored repeats each) |
+| **INCONCLUSIVE** | a case is never scorable, a changed case is unstable or has unknown stability (fewer than two scored repeats), or the CI lower bound is negative |
+| **PASS** | otherwise |
+
+Nothing in this package gates, approves or promotes anything.
+
+## Limits
+
+- POSIX only.
+- No memory or CPU limits.
+- A process that leaves the group via `setsid()` escapes cleanup.
+- The egress guard covers Python-level sockets only.
+- Model variance is reported, not controlled.
+- Results stay local: there is no authenticated upload to AgentTrace yet.

@@ -28,10 +28,11 @@ import httpx
 from agenttrace_sdk.client import DeliveryReport
 from agenttrace_sdk.redact import bounded
 
-SDK_VERSION = "0.3.0"
+SDK_VERSION = "0.4.0"
 SCHEMA_VERSION = "3.0"
 Effect = Literal["read", "write", "irreversible", "unknown"]
 _TP = re.compile(r"^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$")
+_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -170,12 +171,19 @@ def traceparent() -> str | None:
 def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: str | None = None,
               environment: str = "live", agent_version: str = "unknown", config_version: str | None = None,
               parent_traceparent: str | None = None, agent_id: str | None = None,
-              synthetic_fault: str | None = None) -> Iterator[SpanHandle]:
+              synthetic_fault: str | None = None, trace_id: str | None = None,
+              attributes: dict[str, Any] | None = None) -> Iterator[SpanHandle]:
     """A run (trace) with a root agent span. Use ``parent_traceparent`` to link a run started by another service.
-    ``synthetic_fault`` labels a deliberately injected test failure so it is never mistaken for an observed one."""
+    ``synthetic_fault`` labels a deliberately injected test failure so it is never mistaken for an observed one.
+
+    ``trace_id`` (optional, 32 lowercase hex) lets a caller such as an evaluation runner pre-allocate the trace id,
+    so it can still close the trace if this process dies. ``attributes`` (optional) are recorded on the root
+    agent span. Both default to ``None``, which keeps the original behaviour."""
     if parent_traceparent is not None and not _TP.match(parent_traceparent):
         parent_traceparent = None  # malformed headers are ignored, never trusted
-    trace_id, span_id = secrets.token_hex(16), secrets.token_hex(8)
+    if trace_id is not None and not _TRACE_ID.match(trace_id):
+        raise ValueError("trace_id must be 32 lowercase hex characters")
+    trace_id, span_id = trace_id or secrets.token_hex(16), secrets.token_hex(8)
     aid = agent_id or client.agent_id
     started = _now()
     base = {"trace_id": trace_id, "agent_id": aid, "agent_version": agent_version, "name": name,
@@ -194,11 +202,14 @@ def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: st
     finally:
         _ctx.reset(token)
         ended = _now()
-        client.emit({"type": "span", "event_id": client._event_id("span"), "trace_id": trace_id, "span_id": span_id,
-                     "name": name, "kind": "agent", "actor": aid, "status": status, "started_at": started,
-                     "ended_at": ended, "input": bounded(input), "output": bounded(h.output),
-                     "error_category": "exception" if err else None,
-                     "error_message": f"{type(err).__name__}: {err}"[:500] if err else None})
+        root = {"type": "span", "event_id": client._event_id("span"), "trace_id": trace_id, "span_id": span_id,
+                "name": name, "kind": "agent", "actor": aid, "status": status, "started_at": started,
+                "ended_at": ended, "input": bounded(input), "output": bounded(h.output),
+                "error_category": "exception" if err else None,
+                "error_message": f"{type(err).__name__}: {err}"[:500] if err else None}
+        if attributes is not None:  # only when given, so existing events keep their exact shape
+            root["attributes"] = bounded(attributes)
+        client.emit(root)
         client.emit({"type": "run", "event_id": client._event_id("run"), **base, "ended_at": ended,
                      "status": "failed" if err else "completed", "output": bounded(h.output)})
 
@@ -257,6 +268,81 @@ def trace_tool(name: str, *, effect: Effect = "unknown", version: str | None = N
                                    "started_at": started, "ended_at": _now()})
         return wrapper  # type: ignore[return-value]
     return deco
+
+
+ToolStatus = Literal["ok", "error", "blocked", "unknown"]
+
+
+class ToolAction:
+    """Outcome of one tool action, set by the caller inside ``tool_action``. See ``tool_action``."""
+
+    def __init__(self, effect: Effect) -> None:
+        self.effect = effect
+        self.status: ToolStatus | None = None
+        self.result: Any = None
+        self.applied_effect: bool | None = None
+        self.error: tuple[str, str] | None = None
+
+    def succeeded(self, result: Any = None, *, applied_effect: bool | None = None) -> None:
+        """The action completed. ``applied_effect`` defaults to False for read tools and to unknown (None) for
+        anything else: say ``True`` only if the effect was actually applied (e.g. to a sandbox)."""
+        self.status, self.result = "ok", result
+        self.applied_effect = applied_effect if applied_effect is not None else (False if self.effect == "read" else None)
+
+    def blocked(self, reason: str) -> None:
+        """The action was refused before it ran: attempted, nothing applied."""
+        self.status, self.applied_effect, self.error = "blocked", False, ("tool_blocked", reason[:500])
+
+    def failed(self, category: str, message: str, *, applied_effect: bool | None = None) -> None:
+        """The action ran and failed. Whether anything was applied is unknown unless stated (reads: False)."""
+        self.status, self.error = "error", (category[:48], message[:500])
+        self.applied_effect = applied_effect if applied_effect is not None else (False if self.effect == "read" else None)
+
+
+@contextmanager
+def tool_action(name: str, *, effect: Effect = "unknown", simulated: bool, arguments: Any = None,
+                attempt: int = 1, version: str | None = None) -> Iterator[ToolAction]:
+    """Record one tool action with honest effect fields (a span + a ``tool_call`` event).
+
+    Use it when the caller decides what a tool call does, e.g. an evaluation runner that serves fixtures,
+    applies effects to a sandbox, or refuses a call::
+
+        with tool_action("send_email", effect="irreversible", simulated=True, arguments=args) as act:
+            act.blocked("not permitted in this evaluation")
+
+    * ``simulated=True`` means no real-world system was touched (fixture or sandbox).
+    * An exception inside the block records ``status="error"`` unless an outcome was already set.
+    * Leaving the block without setting an outcome records ``status="unknown"``, never ``ok``.
+    * This SDK never claims server-side enforcement: a refusal is recorded as ``enforcement="observed"`` (a
+      client-side claim) and everything else as ``"none"``. Only AgentTrace's trusted gateway sets ``enforced``.
+    """
+    c = _require()
+    started = _now()
+    # the ingest contract requires an object for arguments
+    args = {} if arguments is None else arguments if isinstance(arguments, dict) else {"value": arguments}
+    attrs = {"effect": effect, "simulated": simulated, "attempt": attempt, "recorded_by": "tool_action"}
+    with start_span(f"tool.{name}", "tool", input=args, attributes=attrs) as sp:
+        act = ToolAction(effect)
+        try:
+            yield act
+        except BaseException as exc:
+            if act.status is None:
+                act.failed("exception", f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            status: ToolStatus = act.status or "unknown"
+            if act.error is not None:
+                sp.fail(*act.error)
+            else:
+                sp.set_output(act.result)
+            c.client.emit({"type": "tool_call", "event_id": c.client._event_id("tool"), "trace_id": c.trace_id,
+                           "span_id": sp.span_id, "agent_id": c.agent_id, "tool_name": name, "tool_version": version,
+                           "effect": effect, "arguments": bounded(args), "result": bounded(act.result),
+                           "status": status, "attempt": attempt, "simulated": simulated, "attempted": True,
+                           "applied_effect": act.applied_effect,
+                           "enforcement": "observed" if status == "blocked" else "none",
+                           "error_category": act.error[0] if act.error else None,
+                           "started_at": started, "ended_at": _now()})
 
 
 def record_handoff(*, to_agent: str, fields: list[dict[str, Any]], payload_schema: str | None = None,

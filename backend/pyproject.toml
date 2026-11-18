@@ -23,7 +23,7 @@ dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.8", "mypy>=1.13"]
 external-agents = ["langchain==1.3.17", "langchain-tavily==0.2.18", "langchain-ollama==1.1.0"]
 
 [tool.pytest.ini_options]
-pythonpath = [".", "../examples", "../sdk"]
+pythonpath = [".", "../examples", "../sdk", "../runner"]
 testpaths = ["tests"]
 timeout = 300
 markers = [
@@ -39,7 +39,7 @@ line-length = 120
 target-version = "py312"
 extend-include = []
 extend-exclude = ["../examples/external_react_agent/upstream"]  # vendored upstream code, kept byte-identical
-src = [".", "../examples"]
+src = [".", "../examples", "../runner"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

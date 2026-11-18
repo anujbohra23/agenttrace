@@ -86,3 +86,38 @@ def scripted(monkeypatch: pytest.MonkeyPatch) -> ScriptedProvider:
 def session(factory):
     with session_scope(factory) as s:
         yield s
+
+
+# ---- agenttrace-runner tests: a real HTTP API on loopback (case workers are separate OS processes) -----------------
+
+
+@pytest.fixture
+def live_api(factory, migrated):  # `factory` truncates the test database
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+
+    from app.main import create_app
+    from external_react_agent import policies
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = int(s.getsockname()[1])
+    app = create_app(start_worker=False, warm=False, database_url=migrated)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 30
+    while not server.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("test API did not start")
+        time.sleep(0.05)
+    url = f"http://127.0.0.1:{port}"
+    with httpx.Client(timeout=30) as http:
+        policies.register(http, url)
+        yield url, http
+    server.should_exit = True
+    thread.join(timeout=10)

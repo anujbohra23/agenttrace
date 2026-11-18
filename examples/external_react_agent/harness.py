@@ -90,10 +90,12 @@ def make_client(endpoint: str, http_client: httpx.Client | None = None) -> V3Cli
 
 def run(question: str = DEFAULT_QUESTION, *, mode: Mode = "ok", endpoint: str = "http://127.0.0.1:8000",
         model: str = DEFAULT_MODEL, recursion_limit: int = 12, client: V3Client | None = None,
-        context_overrides: dict[str, Any] | None = None, config_version: str | None = None) -> RunReport:
+        context_overrides: dict[str, Any] | None = None, config_version: str | None = None,
+        trace_id: str | None = None, run_attributes: dict[str, Any] | None = None) -> RunReport:
     """Run the upstream graph once. ``context_overrides`` (optional) sets other upstream ``Context`` fields
-    (only those in ``CONTEXT_OVERRIDES``); ``config_version`` (optional) is recorded on the run. With both left
-    as ``None`` the behaviour is exactly the original one."""
+    (only those in ``CONTEXT_OVERRIDES``); ``config_version`` (optional) is recorded on the run; ``trace_id``
+    (optional) is a pre-allocated trace id (e.g. from an evaluation runner); ``run_attributes`` (optional) are
+    recorded on the root span. With all of them left as ``None`` the behaviour is exactly the original one."""
     from react_agent import graph  # the upstream compiled graph, unmodified
     from react_agent.context import Context
 
@@ -106,7 +108,8 @@ def run(question: str = DEFAULT_QUESTION, *, mode: Mode = "ok", endpoint: str = 
     answer, error, n_messages = None, None, 0
     with (FixtureSearchServer(mode) as fixture, tavily_pointed_at(fixture.url),
           trace_run(client, "react_agent", input={"question": question}, environment="sandbox",
-                    agent_version=AGENT_VERSION, synthetic_fault=fault, config_version=config_version) as root):
+                    agent_version=AGENT_VERSION, synthetic_fault=fault, config_version=config_version,
+                    trace_id=trace_id, attributes=run_attributes) as root):
         handler = LangGraphV3Handler(tool_effects=TOOL_EFFECTS, tool_versions={"tavily_search": "langchain-tavily 0.2.18"})
         try:
             result = asyncio.run(graph.ainvoke(

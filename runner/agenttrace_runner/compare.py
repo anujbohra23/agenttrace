@@ -1,4 +1,4 @@
-"""Paired baseline-vs-candidate comparison of runner results.
+"""Paired baseline-vs-candidate comparison of runner results (single run per case; see ``repeats`` for repeats).
 
 Pairs are matched by case id. A pair is inconclusive when either side is not scorable (``passed=None``: refused,
 failed, or missing evidence); inconclusive pairs are reported and excluded from the statistics.
@@ -16,7 +16,7 @@ import random
 from collections.abc import Sequence
 from typing import Any
 
-from runner_poc.contract import RunResult
+from agenttrace_runner.contract import RunResult
 
 
 def paired_bootstrap_ci(deltas: Sequence[float], *, iterations: int = 2000, alpha: float = 0.05,
