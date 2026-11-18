@@ -1,0 +1,1 @@
+{"name": "sample-candidate", "entrypoint": "sample_ticket_agent", "settings": {"notify_customer": true}}

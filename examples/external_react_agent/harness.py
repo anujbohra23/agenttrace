@@ -43,6 +43,8 @@ DEFAULT_MODEL = "ollama/qwen2.5:7b-instruct"
 DEFAULT_QUESTION = "When was the Orrin Valley Observatory founded, and by whom? Use the search tool."
 FAULTS = {"ok": None, "http_500": "tavily_http_500"}
 TOOL_EFFECTS = {"search": "read", "tavily_search": "read"}  # declared: both only read from a search index
+# Upstream ``Context`` fields a caller (e.g. an evaluation runner) may set besides ``model``. Nothing else is accepted.
+CONTEXT_OVERRIDES = frozenset({"system_prompt", "max_search_results"})
 
 
 @dataclass
@@ -87,22 +89,30 @@ def make_client(endpoint: str, http_client: httpx.Client | None = None) -> V3Cli
 
 
 def run(question: str = DEFAULT_QUESTION, *, mode: Mode = "ok", endpoint: str = "http://127.0.0.1:8000",
-        model: str = DEFAULT_MODEL, recursion_limit: int = 12, client: V3Client | None = None) -> RunReport:
+        model: str = DEFAULT_MODEL, recursion_limit: int = 12, client: V3Client | None = None,
+        context_overrides: dict[str, Any] | None = None, config_version: str | None = None) -> RunReport:
+    """Run the upstream graph once. ``context_overrides`` (optional) sets other upstream ``Context`` fields
+    (only those in ``CONTEXT_OVERRIDES``); ``config_version`` (optional) is recorded on the run. With both left
+    as ``None`` the behaviour is exactly the original one."""
     from react_agent import graph  # the upstream compiled graph, unmodified
     from react_agent.context import Context
 
+    overrides = dict(context_overrides or {})
+    unknown = set(overrides) - CONTEXT_OVERRIDES
+    if unknown:
+        raise ValueError(f"unsupported context override(s): {sorted(unknown)}; allowed: {sorted(CONTEXT_OVERRIDES)}")
     client = client or make_client(endpoint)
     fault = FAULTS[mode]
     answer, error, n_messages = None, None, 0
     with (FixtureSearchServer(mode) as fixture, tavily_pointed_at(fixture.url),
           trace_run(client, "react_agent", input={"question": question}, environment="sandbox",
-                    agent_version=AGENT_VERSION, synthetic_fault=fault) as root):
+                    agent_version=AGENT_VERSION, synthetic_fault=fault, config_version=config_version) as root):
         handler = LangGraphV3Handler(tool_effects=TOOL_EFFECTS, tool_versions={"tavily_search": "langchain-tavily 0.2.18"})
         try:
             result = asyncio.run(graph.ainvoke(
                 {"messages": [("user", question)]},
                 config={"callbacks": [handler], "recursion_limit": recursion_limit},
-                context=Context(model=model)))
+                context=Context(model=model, **overrides)))
             msgs = result["messages"]
             n_messages = len(msgs)
             answer = str(msgs[-1].content)

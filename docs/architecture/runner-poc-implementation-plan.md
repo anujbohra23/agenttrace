@@ -1,6 +1,6 @@
 # Runner proof of concept: file-level implementation plan
 
-Status: **Plan only. Implementation not authorized** (AD-10 approved in direction on 2026-11-17).
+Status: **Implemented** on branch `feat/runner-poc` (2026-11-18), pending review; not pushed or merged. Results, deviations from this plan and findings: `runner-poc-results.md`.
 Date: 2026-11-17 · Spec: `runner-poc.md` · Baseline: `main` @ `960bad9`.
 
 All facts below about existing code were checked against the repository on 2026-11-17.

@@ -27,7 +27,7 @@ Nothing else here is implemented.
 | AD-07 | Customer-supplied evaluator code runs only on the customer side; the control plane runs declarative evaluators and operator-installed plugins | **Approved** (2026-11-17) |
 | AD-08 | Improvement-model providers: Ollama (exists) + one OpenAI-compatible provider; native providers only on demand | **Approved** (2026-11-17) |
 | AD-09 | The first runner form is a **CLI run inside the customer's CI job**; a long-lived pull runner comes later for optimization loops | **Approved** (2026-11-17). Customer acceptance is H4 |
-| AD-10 | Build the runner proof of concept (`runner-poc.md`) now, before Phase 3 infrastructure | **Approved in direction** (2026-11-17). Implementation **not yet authorized**; plan in `runner-poc-implementation-plan.md` |
+| AD-10 | Build the runner proof of concept (`runner-poc.md`) now, before Phase 3 infrastructure | **Approved** (2026-11-17); implemented 2026-11-18 on branch `feat/runner-poc`, pending review (`runner-poc-results.md`) |
 | AD-11 | Reorder the roadmap so an end-to-end external-agent evaluation demo comes second (after M1) | **Approved** (2026-11-17) |
 | AD-12 | M1 = CI, containers, worker split and two data-honesty fixes, with no schema migrations | **PR-1 authorized and implemented** (branch `ci/m1-pr1`, pull request not merged). PR-2, PR-3 and PR-4 not authorized |
 | AD-13 | Development-only trusted-network setting so the containerized stack works in `local` auth mode until real auth lands | Proposed, with mandatory constraints added 2026-11-17 (§5): it must not create a production authentication bypass |
