@@ -895,6 +895,22 @@ These figures reflect the latest reported development run and should be reconfir
 
 Scripted-LLM tests replace the model with deterministic responses. They verify orchestration, persistence, and reliability logic rather than the quality of the underlying language model.
 
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. It has three jobs:
+
+| Job | Steps |
+|---|---|
+| Backend lint and types | `ruff check app tests ../examples ../sdk`, `mypy` |
+| Backend tests | PostgreSQL 16 service; `alembic upgrade head` + `alembic check`; `pytest -m "not ollama"`; JUnit report uploaded as an artifact |
+| Frontend | `npm ci`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` |
+
+Real-model tests (`pytest -m ollama`) and Playwright are **not** run in CI. They need a running Ollama server and the full seeded stack, and remain manual.
+
+- **Reproducible dependencies:** `backend/constraints.txt` pins every backend dependency (direct and transitive) to the versions the local suite was verified with. CI installs with `pip install -c backend/constraints.txt ...`. Regenerate it deliberately, in its own change, after the full local suite passes: `./scripts/refresh_constraints.sh`.
+- **No GPU downloads:** CI installs CPU-only PyTorch from the PyTorch CPU index, and fails if any `nvidia-*` or `triton` package is installed.
+- **Caching:** pip and npm dependencies, and the two retrieval models (`~/.cache/huggingface/hub`).
+
 ---
 
 ## 17. Repository Structure
