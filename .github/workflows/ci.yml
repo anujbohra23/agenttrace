@@ -1,7 +1,8 @@
 # Continuous integration for AgentTrace (M1 PR-1, docs/architecture/m1-implementation-plan.md).
 #
 # Mirrors the documented local commands (CLAUDE.md §5, README):
-#   backend:  ruff check app tests ../examples ../sdk · mypy · alembic upgrade/check · pytest -m "not ollama"
+#   backend:  ruff check app tests ../examples ../sdk ../runner · mypy (backend, runner) · alembic upgrade/check ·
+#             pytest -m "not ollama" (includes the runner's subprocess, timeout and safety tests)
 #   frontend: npm ci · npm run typecheck · npm run lint · npm test · npm run build
 #
 # Not run here, by design (still manual, documented):
@@ -69,10 +70,14 @@ jobs:
 
       - name: Ruff
         working-directory: backend
-        run: ruff check app tests ../examples ../sdk
+        run: ruff check app tests ../examples ../sdk ../runner
 
       - name: Mypy
         working-directory: backend
+        run: mypy
+
+      - name: Mypy (agenttrace-runner package)
+        working-directory: runner
         run: mypy
 
   backend-test:

@@ -16,14 +16,15 @@ from agenttrace_sdk.v3 import (
     record_metric,
     record_state_transition,
     start_span,
+    tool_action,
     trace_run,
     trace_tool,
     traceparent,
 )
 
 __all__ = ["AgentTraceClient", "DeliveryReport", "V3Client", "current_span", "instrument_langgraph", "record_evaluation",
-           "record_handoff", "record_metric", "record_state_transition", "span", "start_span", "trace", "trace_run",
-           "trace_tool", "traceparent"]
+           "record_handoff", "record_metric", "record_state_transition", "span", "start_span", "tool_action", "trace",
+           "trace_run", "trace_tool", "traceparent"]
 
 
 def instrument_langgraph(graph, *, client: AgentTraceClient | None = None, project: str | None = None,  # type: ignore[no-untyped-def]

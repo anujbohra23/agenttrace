@@ -9,7 +9,7 @@ Date: 2026-11-17 · Companion to `agenttrace-v2-rfc.md`, `phased-implementation-
 - **Proposed**: recommended here, not yet accepted.
 - **Open**: needs information we don't have, usually customer evidence.
 
-**Implementation state (2026-11-18):** only M1 PR-1 (CI, AD-14) is implemented, on branch `ci/m1-pr1` (pull request open, not merged).
+**Implementation state (2026-11-18):** M1 PR-1 (CI, AD-14) is merged to `main` (`54ae3d5`). The runner POC (`64d4453`, branch `feat/runner-poc`) and M2 PR 1 (branch `feat/m2-runner-foundation`) are committed locally, pending review.
 Nothing else here is implemented.
 
 > **Engineering direction vs market evidence.** The approvals on 2026-11-17 settle *how we build*. They don't settle
@@ -27,11 +27,13 @@ Nothing else here is implemented.
 | AD-07 | Customer-supplied evaluator code runs only on the customer side; the control plane runs declarative evaluators and operator-installed plugins | **Approved** (2026-11-17) |
 | AD-08 | Improvement-model providers: Ollama (exists) + one OpenAI-compatible provider; native providers only on demand | **Approved** (2026-11-17) |
 | AD-09 | The first runner form is a **CLI run inside the customer's CI job**; a long-lived pull runner comes later for optimization loops | **Approved** (2026-11-17). Customer acceptance is H4 |
-| AD-10 | Build the runner proof of concept (`runner-poc.md`) now, before Phase 3 infrastructure | **Approved in direction** (2026-11-17). Implementation **not yet authorized**; plan in `runner-poc-implementation-plan.md` |
+| AD-10 | Build the runner proof of concept (`runner-poc.md`) now, before Phase 3 infrastructure | **Approved** (2026-11-17); implemented 2026-11-18 on branch `feat/runner-poc`, pending review (`runner-poc-results.md`) |
 | AD-11 | Reorder the roadmap so an end-to-end external-agent evaluation demo comes second (after M1) | **Approved** (2026-11-17) |
 | AD-12 | M1 = CI, containers, worker split and two data-honesty fixes, with no schema migrations | **PR-1 authorized and implemented** (branch `ci/m1-pr1`, pull request not merged). PR-2, PR-3 and PR-4 not authorized |
 | AD-13 | Development-only trusted-network setting so the containerized stack works in `local` auth mode until real auth lands | Proposed, with mandatory constraints added 2026-11-17 (§5): it must not create a production authentication bypass |
 | AD-14 | Pin the backend dependency set used in CI (constraints file from the verified environment) | **Approved and implemented** in M1 PR-1 (branch `ci/m1-pr1`, not merged) |
+| AD-15 | M2 PR 1 runner foundation: installable `agenttrace-runner` package, one subprocess per case with enforced deadline and process-group cleanup, SDK `tool_action`, repeats with advisory comparison, isolation labels (`dev_guard`, never verified) | **Approved** (2026-11-18); implemented on branch `feat/m2-runner-foundation`, pending review (`m2-runner-foundation.md`) |
+| AD-16 | **Blocker for customer pilots:** ingest must stop trusting client-supplied `enforcement="enforced"` (today stored verbatim) before any runner or SDK source is used with customers | **Open**, required before pilots (`m2-runner-foundation.md` §4) |
 
 ---
 

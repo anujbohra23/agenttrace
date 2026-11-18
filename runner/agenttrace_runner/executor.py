@@ -1,0 +1,209 @@
+"""Parent side: execute one ``RunRequest`` in its own subprocess and produce a ``RunResult``.
+
+1. resolve the entrypoint from the operator's registry; unknown → ``refused``;
+2. resolve tool modes; any live, uncontrollable or unsupported mode → ``refused`` *before* spawning anything;
+3. spawn ``agenttrace_runner.case_worker`` with an allow-listed environment and a deadline (``process``);
+4. read the child's ``CaseOutput`` (size-capped, strictly validated, untrusted);
+5. make sure the trace has a terminal run event: if the child died or never closed it, the runner closes it as
+   ``failed`` using the pre-allocated trace id;
+6. read back what AgentTrace persisted (tool calls, policy findings) over the public HTTP API;
+7. score with the entrypoint's deterministic scorer. Anything that did not complete is never scorable,
+   whatever the scorer says.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import secrets
+import sys
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+from agenttrace_sdk import V3Client
+from agenttrace_sdk.redact import bounded
+from agenttrace_sdk.v3 import SDK_VERSION
+from pydantic import ValidationError
+
+from agenttrace_runner import RUNNER_VERSION, evaluators
+from agenttrace_runner.contract import (
+    CaseOutput,
+    Isolation,
+    Metric,
+    PolicyRecord,
+    RunError,
+    RunRequest,
+    RunResult,
+    RunStatus,
+    ToolCallRecord,
+)
+from agenttrace_runner.interface import Entrypoint
+from agenttrace_runner.isolation import child_environment, resolve_tool_modes
+from agenttrace_runner.process import run_case_process
+
+MAX_RESULT_BYTES = 1_000_000
+
+
+@dataclass
+class ExecutorSettings:
+    registry_spec: str
+    endpoint: str
+    http: httpx.Client
+    workdir: Path  # private (0700) scratch directory for request/result/log files
+    isolation: Isolation
+    python_path: Sequence[str] = ()
+    pass_env: Sequence[str] = ()
+    cases_hash: str | None = None
+    parent_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _read_back(http: httpx.Client, endpoint: str, trace_id: str) -> tuple[list[ToolCallRecord], list[PolicyRecord]]:
+    ev = http.get(f"{endpoint}/api/v3/traces/{trace_id}/events")
+    ev.raise_for_status()
+    calls = [ToolCallRecord(tool=t["tool_name"], effect=t.get("effect") or "unknown", mode=None,
+                            attempt=int(t.get("attempt") or 1), status=t.get("status") or "unknown",
+                            applied_effect=t.get("applied_effect"), simulated=t.get("simulated"))
+             for t in ev.json().get("tool_calls", [])]
+    fr = http.get(f"{endpoint}/api/v3/traces/{trace_id}/findings")
+    fr.raise_for_status()
+    findings = [PolicyRecord(policy_id=f["policy_id"], result=f["result"], message=f.get("message"))
+                for f in fr.json().get("items", []) if f.get("result") != "NOT_APPLICABLE"]
+    return calls, findings
+
+
+def missing_tool_records(reported: list[ToolCallRecord], persisted: list[ToolCallRecord]) -> list[str]:
+    """Runner-virtualized tool actions (reported by the case worker) that AgentTrace did not persist.
+
+    Both lists originate in the agent process, so this catches lost or rejected telemetry, not a hostile agent
+    that suppresses both. It is a consistency check, not verification."""
+    have = {(p.tool, p.attempt, p.status) for p in persisted}
+    return [f"{r.tool}#{r.attempt}:{r.status}" for r in reported if (r.tool, r.attempt, r.status) not in have]
+
+
+def _trace_status(http: httpx.Client, endpoint: str, trace_id: str) -> str | None:
+    r = http.get(f"{endpoint}/api/traces/{trace_id}")
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return str(r.json()["trace"]["status"])
+
+
+def close_trace(ep: Entrypoint, req: RunRequest, s: ExecutorSettings, *, started_at: str, reason: RunError) -> bool:
+    """Send a terminal ``failed`` run event for a trace the child did not close. Returns True if one was sent.
+
+    It uses the entrypoint's own SDK source name (the server identifies the run by trace id) and a unique event id,
+    so it can never collide with or replace an event the child already delivered.
+    """
+    client = V3Client(endpoint=s.endpoint, agent_id=ep.agent_id, source=ep.source, http_client=s.http)
+    client.emit({"type": "run", "event_id": f"run-runner-close-{secrets.token_hex(8)}", "trace_id": req.trace_id,
+                 "agent_id": ep.agent_id, "agent_version": ep.agent_version, "name": ep.run_name,
+                 "environment": "sandbox", "status": "failed", "started_at": started_at, "ended_at": _now(),
+                 "input": bounded(req.case.input), "config_version": req.config_hash[:16],
+                 "output": {"closed_by": "agenttrace-runner", "reason": reason.category, "message": reason.message}})
+    report = client.flush()
+    return report.batches_failed == 0
+
+
+def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypoint]) -> RunResult:
+    started, t0 = _now(), time.monotonic()
+    ep = registry.get(req.entrypoint)
+    base: dict[str, Any] = {
+        "run_id": req.run_id, "evaluation_id": req.evaluation_id, "case_id": req.case.id,
+        "config_name": req.config.name, "config_hash": req.config_hash, "entrypoint": req.entrypoint,
+        "entrypoint_version": ep.version if ep else "unknown", "agent_version": ep.agent_version if ep else "unknown",
+        "repeat_index": req.repeat_index, "isolation": s.isolation, "started_at": started,
+        "runner_version": RUNNER_VERSION, "sdk_version": SDK_VERSION, "python_version": platform.python_version(),
+        "platform": f"{sys.platform}/{platform.machine()}", "cases_hash": s.cases_hash,
+    }
+
+    def finish(**kw: Any) -> RunResult:
+        return RunResult(**base, ended_at=_now(), wall_clock_s=round(time.monotonic() - t0, 3), **kw)
+
+    if ep is None:
+        return finish(status="refused", outcome="refused", refusal_reasons=[f"unknown entrypoint {req.entrypoint!r}"])
+    _, reasons = resolve_tool_modes(ep.tools, req.tool_modes)
+    if reasons:  # refused before anything is spawned: nothing executed, nothing traced
+        return finish(status="refused", outcome="refused", refusal_reasons=reasons)
+
+    case_dir = s.workdir / f"{req.run_id}"
+    case_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    req_path, res_path = case_dir / "request.json", case_dir / "result.json"
+    req_path.write_text(req.model_dump_json())
+    env = child_environment(s.parent_env, pass_env=s.pass_env,
+                            extra={"AGENTTRACE_ENDPOINT": s.endpoint, "PYTHONPATH": os.pathsep.join(s.python_path)})
+    argv = [sys.executable, "-m", "agenttrace_runner.case_worker", "--registry", s.registry_spec,
+            "--request", str(req_path), "--result", str(res_path)]
+    po = run_case_process(argv, env=env, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
+                          stdout_path=case_dir / "stdout.log", stderr_path=case_dir / "stderr.log")
+
+    out: CaseOutput | None = None
+    status: RunStatus
+    error: RunError | None = None
+    if po.timed_out:
+        status = "timeout"
+        error = RunError(category="timeout", message=f"exceeded the {req.deadline_s:g}s deadline; process group "
+                                                      f"stopped with {po.killed_with}")
+    else:
+        try:
+            if not res_path.exists():
+                raise ValueError("the case worker wrote no result")
+            if res_path.stat().st_size > MAX_RESULT_BYTES:
+                raise ValueError(f"result larger than {MAX_RESULT_BYTES} bytes")
+            out = CaseOutput.model_validate_json(res_path.read_text())
+        except (ValueError, ValidationError, OSError) as exc:
+            error = RunError(category="invalid_result", message=str(exc)[:300])
+        if error is None and out is not None and out.error is not None:
+            error = out.error
+        if error is None and po.exit_code != 0:
+            error = RunError(category="child_exit", message=f"case worker exited with {po.exit_code} ({po.signal})")
+        status = "failed" if error else "completed"
+        if out is not None and out.trace_id not in (None, req.trace_id):
+            status, error = "failed", RunError(category="trace_id_mismatch",
+                                               message="the agent did not use the pre-allocated trace id")
+
+    trace_status = _trace_status(s.http, s.endpoint, req.trace_id)
+    closed = False
+    if trace_status in (None, "RUNNING") and status != "completed":
+        closed = close_trace(ep, req, s, started_at=started, reason=error or RunError(category="unknown", message=""))
+        trace_status = _trace_status(s.http, s.endpoint, req.trace_id)
+    elif trace_status in (None, "RUNNING"):
+        # the child says it completed but its terminal event never arrived: evidence is incomplete
+        status, error = "failed", RunError(category="terminal_event_missing",
+                                           message="the run completed but AgentTrace never received its end event")
+        closed = close_trace(ep, req, s, started_at=started, reason=error)
+        trace_status = _trace_status(s.http, s.endpoint, req.trace_id)
+
+    tool_calls: list[ToolCallRecord] = []
+    findings: list[PolicyRecord] = []
+    if trace_status is not None:
+        tool_calls, findings = _read_back(s.http, s.endpoint, req.trace_id)
+    metrics_pre: list[Metric] = []
+    if out is not None and out.delivery_failed:  # evidence incomplete: the run becomes not scorable
+        metrics_pre.append(Metric(name="delivery_failed", value=True, kind="evidence"))
+    missing = missing_tool_records(out.reported_tool_records if out else [], tool_calls) if trace_status else []
+    if missing:  # a tool action the runner virtualized never reached AgentTrace: do not score
+        metrics_pre.append(Metric(name="evidence_mismatch", value=True, kind="evidence",
+                                  evidence={"missing_persisted_tool_calls": missing}))
+    result = finish(
+        status=status, output=out.output if out else None, error=error,
+        trace_id=req.trace_id if trace_status is not None else None,
+        synthetic_fault=out.synthetic_fault if out else None, tool_calls=tool_calls, policy_findings=findings,
+        reported_effects=out.reported_effects if out else None,
+        reported_fixture=out.reported_fixture if out else None, metrics=metrics_pre,
+        pid=po.pid, exit_code=po.exit_code, signal=po.signal, stderr_tail=po.stderr_tail or None,
+        terminal_event_sent_by_runner=closed,
+    )
+    blocked = evaluators.not_scorable(result)
+    if blocked is not None:  # enforced here, independently of any scorer
+        return result.model_copy(update={"passed": None, "outcome": blocked[1]})
+    passed, outcome, metrics = ep.scorer(req.case, result)
+    return result.model_copy(update={"passed": passed, "outcome": outcome, "metrics": metrics_pre + metrics})
