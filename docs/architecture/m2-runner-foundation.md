@@ -86,6 +86,9 @@ with tool_action(name, *, effect, simulated: bool, arguments=None, attempt=1, ve
 
 ## 4. SECURITY BLOCKER before any external customer pilot: server-side enforcement trust
 
+> **Update 2026-11-19:** addressed by AD-16 on branch `feat/ad16-enforcement-trust`, pending review
+> (`ad16-enforcement-trust.md`). This section describes the gap as it existed in M2 PR 1.
+
 AgentTrace's ingest (`backend/app/v3/ingest.py`, `_apply`, `tool_call` branch) stores the client-supplied
 `enforcement` value as-is. This SDK never sends `enforced`, but a modified or malicious client could, and the UI,
 policies and incidents would then present a client claim as server-side enforcement.

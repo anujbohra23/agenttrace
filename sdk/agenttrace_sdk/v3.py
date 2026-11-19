@@ -114,7 +114,9 @@ class V3Client:
                     self.report.batches_sent += 1
                     self.report.spans_accepted += int(data.get("accepted", 0))
                     self.report.spans_duplicate += int(data.get("duplicates", 0))
-                    for rej in data.get("rejected", []) + data.get("collisions", []):
+                    refused = data.get("rejected", []) + data.get("collisions", [])
+                    self.report.rejected_events += len(refused)
+                    for rej in refused:
                         self.report.errors.append(f"event {rej.get('index')}: {rej.get('error')}")
                     return
                 last = f"HTTP {r.status_code}: {r.text[:200]}"

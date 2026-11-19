@@ -34,11 +34,15 @@ class RunEvent(_Event):
     name: str = Field(default="run", max_length=200)
     workflow_id: str | None = Field(default=None, pattern=ID)
     environment: Literal["live", "test", "sandbox", "replay", "unknown"] = "unknown"
-    status: Literal["running", "completed", "failed", "cancelled", "unknown"] = "running"
+    # "timed_out" (AD-16): the run was stopped at a deadline (e.g. by an evaluation runner)
+    status: Literal["running", "completed", "failed", "cancelled", "timed_out", "unknown"] = "running"
     started_at: datetime
     ended_at: datetime | None = None
     input: Any = None
     output: Any = None
+    # AD-16: set when someone other than the agent ended the run (e.g. a runner after a timeout or crash). Such a run
+    # has known telemetry gaps. A client can only *lower* trust with this field, never raise it.
+    closed_by: Literal["runner"] | None = None
     config_version: str | None = Field(default=None, max_length=32)
     config_hash: str | None = Field(default=None, max_length=64)
     parent_traceparent: str | None = None  # W3C traceparent of the calling span in another trace
@@ -89,7 +93,11 @@ class ToolCallEvent(_Event):
     simulated: bool | None = None
     attempted: bool = True
     applied_effect: bool | None = None
+    # AS CLAIMED by the reporter: stored verbatim, never treated as verified enforcement (AD-16).
     enforcement: Literal["enforced", "observed", "none"] | None = None
+    # Reference to a server-side gateway decision. Honoured only on the trusted in-process path; from any other
+    # source it is ignored and counted (AD-16).
+    gateway_ref: str | None = Field(default=None, max_length=64)
     error_category: str | None = Field(default=None, max_length=48)
     started_at: datetime | None = None
     ended_at: datetime | None = None

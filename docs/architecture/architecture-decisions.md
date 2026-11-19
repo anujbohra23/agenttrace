@@ -33,7 +33,7 @@ Nothing else here is implemented.
 | AD-13 | Development-only trusted-network setting so the containerized stack works in `local` auth mode until real auth lands | Proposed, with mandatory constraints added 2026-11-17 (§5): it must not create a production authentication bypass |
 | AD-14 | Pin the backend dependency set used in CI (constraints file from the verified environment) | **Approved and implemented** in M1 PR-1 (branch `ci/m1-pr1`, not merged) |
 | AD-15 | M2 PR 1 runner foundation: installable `agenttrace-runner` package, one subprocess per case with enforced deadline and process-group cleanup, SDK `tool_action`, repeats with advisory comparison, isolation labels (`dev_guard`, never verified) | **Approved** (2026-11-18); implemented on branch `feat/m2-runner-foundation`, pending review (`m2-runner-foundation.md`) |
-| AD-16 | **Blocker for customer pilots:** ingest must stop trusting client-supplied `enforcement="enforced"` (today stored verbatim) before any runner or SDK source is used with customers | **Open**, required before pilots (`m2-runner-foundation.md` §4) |
+| AD-16 | **Blocker for customer pilots:** ingest must stop trusting client-supplied `enforcement="enforced"` and internal source names, and track telemetry integrity | **Approved** (2026-11-19); implemented on branch `feat/ad16-enforcement-trust`, pending review (`ad16-enforcement-trust.md`). Remaining before pilots: per-key source binding (cross-client SDK trace ownership; §5 of that doc) |
 
 ---
 

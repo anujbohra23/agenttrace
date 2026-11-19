@@ -26,6 +26,8 @@ def trace_summary(t: Trace, eval_outcome: dict[str, Any] | None = None) -> dict[
         "eval_run_id": t.eval_run_id, "retrieval_strategy": (t.config or {}).get("retrieval_strategy"),
         "environment": t.environment, "source": t.source, "workflow_id": t.workflow_id,
         "evaluation": eval_outcome,
+        # AD-16: open | complete | incomplete; None for traces recorded before integrity tracking (unknown)
+        "telemetry_status": t.telemetry_status, "telemetry_issues": t.telemetry_issues,
     }
 
 

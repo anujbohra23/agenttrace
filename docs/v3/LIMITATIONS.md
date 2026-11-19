@@ -38,3 +38,10 @@
 * **OTel mapping is partial** (a few GenAI attributes); there is no OTLP receiver.
 * **Incidents open per run.** Default-config demo runs open many similar incidents; there is no grouping or
   alert routing.
+* **Enforcement trust and telemetry integrity (AD-16).**
+  - Clients' enforcement values are claims; only server gateway findings verify enforcement.
+  - Remaining gaps:
+    - SDK clients aren't authenticated against each other, so a client can write to, or mark incomplete, another
+      SDK client's trace until per-key source binding exists;
+    - telemetry "complete" means no known gaps, not proof of full disclosure;
+    - historical allowed refund calls and pre-AD-16 traces stay unverified or unknown.

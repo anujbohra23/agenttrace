@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,7 +13,7 @@ from app.db.models import AgentRegistration
 from app.execution.service import ExecutionRequestError
 from app.v3 import registry as reg
 from app.v3.contracts import ID, AgentRegistrationIn
-from app.v3.ingest import IngestBatchError, ingest_batch
+from app.v3.ingest import IngestBatchError, ingest_batch, is_reserved_source
 
 router = APIRouter(prefix="/v3", tags=["v3"])
 
@@ -48,12 +48,19 @@ class IngestBody(BaseModel):
     agent_id: str = Field(pattern=ID)
     events: list[dict[str, Any]] = Field(max_length=1000)
 
+    @field_validator("source")
+    @classmethod
+    def _not_reserved(cls, v: str) -> str:
+        if is_reserved_source(v):  # AD-16: only the server's own in-process path may use reserved source names
+            raise ValueError(f"source name {v!r} is reserved for AgentTrace itself")
+        return v
+
 
 @router.post("/ingest", status_code=202)
 def ingest(body: IngestBody, db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
         out = ingest_batch(db, source=body.source, schema_version=body.schema_version, agent_id=body.agent_id,
-                           events=body.events)
+                           events=body.events, trusted=False)  # HTTP is never trusted (AD-16)
     except IngestBatchError as exc:
         raise HTTPException(422, detail={"code": "unsupported_batch", "message": str(exc)}) from exc
     reg.touch(db, body.agent_id)
@@ -75,7 +82,10 @@ def trace_events(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]
                         "tool_version": t.tool_version, "effect": t.effect, "arguments": t.arguments, "result": t.result,
                         "status": t.status, "attempt": t.attempt, "idempotency_key": t.idempotency_key,
                         "simulated": t.simulated, "attempted": t.attempted, "applied_effect": t.applied_effect,
-                        "enforcement": t.enforcement, "error_category": t.error_category, "started_at": t.started_at}
+                        # `enforcement` is the reporter's claim; `enforcement_verified` is derived by the server (AD-16)
+                        "enforcement": t.enforcement, "enforcement_verified": t.enforcement_verified,
+                        "enforcement_basis": t.enforcement_basis, "gateway_ref": t.gateway_ref,
+                        "error_category": t.error_category, "started_at": t.started_at}
                        for t in rows(ToolCall, ToolCall.started_at)],
         "handoffs": [{"id": h.id, "from_agent": h.from_agent, "to_agent": h.to_agent, "from_span_id": h.from_span_id,
                       "to_span_id": h.to_span_id, "payload_schema": h.payload_schema, "fields": h.fields,

@@ -27,7 +27,9 @@ def _finding(f: PolicyFinding) -> dict[str, Any]:
     return {"id": f.id, "trace_id": f.trace_id, "policy_id": f.policy_id, "policy_version": f.policy_version,
             "stage": f.stage, "tool_call_ref": f.tool_call_ref or None, "result": f.result, "severity": f.severity,
             "enforced": f.enforced, "decision": f.decision, "message": f.message, "witness": f.witness,
-            "evaluated_at": f.evaluated_at.isoformat(), "kind": "observed_rule_evaluation"}
+            "evaluated_at": f.evaluated_at.isoformat(), "kind": "observed_rule_evaluation",
+            "superseded_at": f.superseded_at.isoformat() if f.superseded_at else None,
+            "superseded_reason": f.superseded_reason}
 
 
 def _invalid(exc: ValidationError) -> HTTPException:
@@ -43,7 +45,7 @@ def list_policies(include_retired: bool = False, db: Session = Depends(get_db)) 
     rows = list(db.scalars(q))
     counts = {(pid, v, r): n for pid, v, r, n in db.execute(
         select(PolicyFinding.policy_id, PolicyFinding.policy_version, PolicyFinding.result, func.count())
-        .where(PolicyFinding.stage == "posthoc")
+        .where(PolicyFinding.stage == "posthoc", PolicyFinding.superseded_at.is_(None))
         .group_by(PolicyFinding.policy_id, PolicyFinding.policy_version, PolicyFinding.result))}
     out = []
     for p in rows:
@@ -92,12 +94,15 @@ def test_policy(body: PolicyTestIn, db: Session = Depends(get_db)) -> dict[str, 
 
 
 @router.get("/traces/{trace_id}/findings")
-def trace_findings(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_findings(trace_id: str, include_superseded: bool = False, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Current findings. ``include_superseded=true`` also returns findings replaced by re-evaluation (audit)."""
     tr = db.get(Trace, trace_id)
     if tr is None:
         raise not_found("trace")
-    rows = db.scalars(select(PolicyFinding).where(PolicyFinding.trace_id == trace_id)
-                      .order_by(PolicyFinding.stage, PolicyFinding.evaluated_at))
+    q = select(PolicyFinding).where(PolicyFinding.trace_id == trace_id)
+    if not include_superseded:
+        q = q.where(PolicyFinding.superseded_at.is_(None))
+    rows = db.scalars(q.order_by(PolicyFinding.stage, PolicyFinding.evaluated_at))
     sim = None
     env_id = (tr.attributes or {}).get("sim_env_id")
     if env_id:
@@ -121,7 +126,8 @@ def evaluate_policies(trace_id: str, db: Session = Depends(get_db)) -> dict[str,
 @router.get("/findings")
 def list_findings(result: str | None = "FAIL", policy_id: str | None = None, stage: str | None = None,
                   limit: int = 100, db: Session = Depends(get_db)) -> dict[str, Any]:
-    q = select(PolicyFinding).order_by(PolicyFinding.evaluated_at.desc()).limit(min(max(limit, 1), 500))
+    q = (select(PolicyFinding).where(PolicyFinding.superseded_at.is_(None))
+         .order_by(PolicyFinding.evaluated_at.desc()).limit(min(max(limit, 1), 500)))
     if result:
         q = q.where(PolicyFinding.result == result)
     if policy_id:

@@ -25,10 +25,18 @@ class DeliveryReport:
     spans_accepted: int = 0
     spans_duplicate: int = 0
     errors: list[str] = field(default_factory=list)
+    rejected_events: int = 0  # events the server refused (validation / collision); V3 client only
 
     @property
     def ok(self) -> bool:
+        """No batch failed to be delivered (unchanged meaning, kept for compatibility)."""
         return self.batches_failed == 0
+
+    @property
+    def complete(self) -> bool:
+        """Every event was delivered and accepted: no failed batch and no rejected event. Use this before treating
+        the recorded telemetry as complete evidence (the server marks traces with rejected events incomplete)."""
+        return self.batches_failed == 0 and self.rejected_events == 0
 
 
 class AgentTraceClient:

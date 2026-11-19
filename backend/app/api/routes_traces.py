@@ -89,6 +89,10 @@ def ingest(batch: IngestBatch, db: Session = Depends(get_db)) -> dict[str, Any]:
     existing = db.get(Trace, batch.trace_id)
     if existing is not None and existing.agent_id != batch.agent_id:
         raise HTTPException(409, detail={"code": "conflict", "message": "trace_id belongs to another agent"})
+    from app.v3.ingest import server_owned
+
+    if existing is not None and server_owned(existing):  # AD-16: no untrusted writes into server-recorded traces
+        raise HTTPException(409, detail={"code": "conflict", "message": "trace_id was recorded by AgentTrace itself"})
     rec = TraceRecord(trace_id=batch.trace_id, agent_id=batch.agent_id, agent_version=batch.agent_version,
                       name=batch.name, started_at=batch.started_at, status=batch.status, ended_at=batch.ended_at,
                       attributes={"source": "ingest_api"})

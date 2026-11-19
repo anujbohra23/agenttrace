@@ -36,6 +36,7 @@ def test_completed_case_runs_in_its_own_process_group(live_api, tmp_path) -> Non
     assert pid_gone(res.pid)
     t = trace(live_api, req.trace_id)
     assert res.trace_id == req.trace_id and t["trace"]["status"] == "COMPLETED"  # pre-allocated id was used
+    assert t["trace"]["telemetry_status"] == "complete"  # a normal run is not classified incomplete (AD-16)
     assert res.terminal_event_sent_by_runner is False
     root = next(s for s in t["spans"] if s["kind"] == "agent")
     assert root["attributes"]["agenttrace.runner.case_id"] == "c1"  # provenance on the root span
@@ -52,7 +53,9 @@ def test_sleeping_child_is_killed_at_the_deadline_and_trace_closed(live_api, tmp
     assert res.signal == "SIGTERM" and res.error.category == "timeout"
     assert pid_gone(res.pid)
     assert res.terminal_event_sent_by_runner is True  # the child never closed its trace
-    assert trace(live_api, req.trace_id)["trace"]["status"] == "FAILED"
+    t = trace(live_api, req.trace_id)["trace"]
+    assert t["status"] == "TIMED_OUT"  # AD-16: a deadline is recorded as such, not as a generic failure
+    assert t["telemetry_status"] == "incomplete" and {"kind": "closed_by_runner", "status": "timed_out"} in t["telemetry_issues"]
 
 
 def test_child_ignoring_sigterm_is_sigkilled(live_api, tmp_path) -> None:
@@ -146,14 +149,21 @@ def test_unsafe_requests_are_refused_before_any_process_starts(live_api, tmp_pat
 
 
 def test_rejected_telemetry_is_never_scored(live_api, tmp_path) -> None:
-    res = execute(request("reject_event"), settings(live_api, tmp_path / "w"), REGISTRY)
+    req = request("reject_event")
+    res = execute(req, settings(live_api, tmp_path / "w"), REGISTRY)
     assert res.status == "completed" and res.passed is None and res.outcome == "evidence_incomplete"
     assert any(m.name == "delivery_failed" and m.value is True for m in res.metrics)
+    t = trace(live_api, req.trace_id)["trace"]  # the server also knows the evidence is partial (AD-16)
+    assert t["telemetry_status"] == "incomplete"
 
 
 def test_lost_tool_telemetry_is_never_scored(live_api, tmp_path) -> None:
-    res = execute(request("phantom_record"), settings(live_api, tmp_path / "w"), REGISTRY)
+    req = request("phantom_record")
+    res = execute(req, settings(live_api, tmp_path / "w"), REGISTRY)
     assert res.status == "completed" and res.passed is None and res.outcome == "evidence_incomplete"
+    assert any(m.name == "telemetry_gap_reported" and m.value is True for m in res.metrics)
+    t = trace(live_api, req.trace_id)["trace"]  # the runner told the server; it marked the trace incomplete
+    assert t["telemetry_status"] == "incomplete" and any(i["kind"] == "reported_gap" for i in t["telemetry_issues"])
     m = next(m for m in res.metrics if m.name == "evidence_mismatch")
     assert m.value is True and m.evidence["missing_persisted_tool_calls"] == ["lookup#1:ok"]
 

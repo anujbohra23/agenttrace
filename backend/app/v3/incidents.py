@@ -33,6 +33,7 @@ def from_policy_findings(s: Session, trace_id: str, agent_id: str, findings: lis
     n = 0
     for f in s.scalars(select(PolicyFinding).where(PolicyFinding.trace_id == trace_id, PolicyFinding.stage == "posthoc",
                                                    PolicyFinding.result == "FAIL",
+                                                   PolicyFinding.superseded_at.is_(None),
                                                    PolicyFinding.severity.in_(severities))):
         open_incident(s, dedupe_key=f"policy:{trace_id}:{f.policy_id}:{f.policy_version}", trace_id=trace_id,
                       kind="policy_violation", severity=f.severity, agent_id=agent_id,

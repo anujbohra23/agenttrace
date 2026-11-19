@@ -152,7 +152,7 @@ class RefundRun:
                             self.rec.tool_call(span_id=sp.span_id, tool="issue_refund", effect="irreversible", arguments=args,
                                                result={"blocked": True, "findings": findings}, status="blocked",
                                                attempt=attempt, idempotency_key=key, attempted=True, applied_effect=False,
-                                               enforcement="enforced")
+                                               enforcement="enforced", gateway_ref=call_ref)
                         self.svc.record_blocked(it.order_id, amount, key)
                         node.set_attribute("blocked", True)
                         return self._finish("escalated", 0.0, it.order_id,
@@ -160,7 +160,8 @@ class RefundRun:
                                             blocked=True)
                 try:
                     res = self._tool("issue_refund", "irreversible", args, self.svc.issue_refund, attempt=attempt,
-                                     idempotency_key=key, enforcement="enforced" if self.gateway else "none")
+                                     idempotency_key=key, enforcement="enforced" if self.gateway else "none",
+                                     gateway_ref=call_ref if self.gateway is not None else None)
                     applied_total += res["amount"] if res["applied"] else 0.0
                     if res.get("duplicate") and key in timed_out:
                         resolve(key, True, "duplicate response for the same idempotency key returned the original refund")

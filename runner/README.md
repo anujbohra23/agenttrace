@@ -91,7 +91,9 @@ simulated store, not an isolation boundary.
 - **Tool actions are recorded with the SDK's `tool_action`,** which never claims server-side enforcement: refusals
   are `enforcement="observed"`, everything else `"none"`. Only AgentTrace's trusted server-side gateway may set
   `enforced`.
-- **Known server-side gap (pilot blocker):** AgentTrace's ingest currently stores a client-supplied `enforcement`
+- **Server-side enforcement trust (AD-16, branch `feat/ad16-enforcement-trust`, pending merge):** the server keeps a
+  client's `enforcement` value only as a claim and verifies enforcement from its own gateway findings. Before AD-16 is
+  merged, the original gap applies: ingest stores a client-supplied `enforcement`
   value as-is. A modified client could claim `enforced`. **This is a blocker before any external customer pilot**
   (decision AD-16; see `docs/architecture/m2-runner-foundation.md` §4).
 
