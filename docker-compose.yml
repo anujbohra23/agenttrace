@@ -1,4 +1,5 @@
-# AgentTrace local stack. DEVELOPMENT ONLY: not a production deployment.
+# AgentTrace local stack. DEVELOPMENT ONLY: not a production deployment. Never expose it beyond this machine: external
+# use needs real user authentication, TLS, tenant isolation and source-bound API keys (none are provided here).
 #
 #   docker compose up -d                       PostgreSQL only (unchanged; used by source mode: scripts/run_*.sh)
 #   ./scripts/compose_secrets.sh               once: generate .secrets/ (gitignored)

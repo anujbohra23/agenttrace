@@ -821,7 +821,8 @@ open http://127.0.0.1:3000
 - The app profile uses the same PostgreSQL volume as source mode, so `migrate` upgrades that database. Back it up
   first.
 - Don't run the containers and source mode at the same time (both use ports 8000 and 3000).
-- See `docs/architecture/m1-pr3-containers.md`.
+- **Development only.** Any external or multi-user use needs real user authentication, TLS, tenant isolation and
+  source-bound API keys, none of which this provides. See `docs/architecture/m1-pr3-containers.md`.
 
 `docker compose up -d` without a profile starts only PostgreSQL, as before.
 

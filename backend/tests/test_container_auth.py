@@ -164,3 +164,54 @@ def test_heartbeat_file_and_worker_health(factory, tmp_path, monkeypatch, capsys
     monkeypatch.setattr(get_settings(), "worker_heartbeat_file", None)
     assert worker_health.main() == 2
     capsys.readouterr()
+
+
+# ---- a shared service key is not a user identity ------------------------------------------------------------------
+
+def _new_research_version(factory) -> tuple[str, int]:
+    from app.db.models import AgentActiveConfig, AgentConfigVersion
+    from app.registry import service as registry
+
+    with session_scope(factory) as s:
+        active = s.get(AgentActiveConfig, "research_agent")
+        assert active is not None
+        base = s.get(AgentConfigVersion, active.version_id)
+        assert base is not None
+        v, _ = registry.register_version(s, "research_agent", {**base.config, "top_k": 7}, source="manual", actor="t")
+        return v.id, active.revision
+
+
+def _last_promotion(factory):
+    from app.db.models import ConfigAuditEvent
+
+    with session_scope(factory) as s:
+        e = s.scalars(select(ConfigAuditEvent).where(ConfigAuditEvent.event == "promoted")
+                      .order_by(ConfigAuditEvent.created_at.desc())).first()
+        assert e is not None
+        s.expunge(e)
+        return e
+
+
+def test_token_mode_records_the_authenticated_key_not_a_self_declared_user(factory, migrated, token_mode) -> None:
+    raw = _secret()
+    with session_scope(factory) as s:
+        keys.ensure_key(s, "web-proxy", WEB_SCOPES, raw)
+    vid, rev = _new_research_version(factory)
+    with _client(migrated, "172.18.0.7") as c:
+        r = c.post("/api/agents/research_agent/promotions", headers={"Authorization": f"Bearer {raw}"},
+                   json={"version_id": vid, "expected_revision": rev, "actor": "alice", "reason": "looks good"})
+        assert r.status_code == 200, r.text
+    e = _last_promotion(factory)
+    assert e.actor == "key:web-proxy"  # the shared service credential, never "alice"
+    assert e.reason is not None and e.reason.startswith("looks good")
+    assert "self-declared actor 'alice': not authenticated" in e.reason
+
+
+def test_local_mode_keeps_the_declared_actor(factory, migrated) -> None:
+    vid, rev = _new_research_version(factory)
+    with _client(migrated, "127.0.0.1") as c:
+        r = c.post("/api/agents/research_agent/promotions",
+                   json={"version_id": vid, "expected_revision": rev, "actor": "alice"})
+        assert r.status_code == 200, r.text
+    e = _last_promotion(factory)
+    assert e.actor == "alice" and e.reason is None  # unchanged behaviour for the single-developer mode

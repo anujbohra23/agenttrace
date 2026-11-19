@@ -54,6 +54,21 @@ def create_key(session: Session, name: str, scopes: list[str]) -> str:
     return raw
 
 
+def attributed_actor(request: Request, declared: str, reason: str | None) -> tuple[str, str | None]:
+    """Who an approval-type action (promotion, rollback, rejection) is recorded as (M1 PR 3).
+
+    In ``local`` mode the self-declared ``actor`` is kept, as before (one developer on loopback). In ``token`` mode
+    the action is attributed to the **authenticated key** (``key:<name>``), never to a client-supplied name: a shared
+    key such as the web container's ``web-proxy`` is a service credential, not a user identity. The declared name is
+    kept in the reason, explicitly labelled as unauthenticated."""
+    auth = getattr(request.state, "auth", None) or {}
+    if auth.get("mode") != "token":
+        return declared, reason
+    principal = str(auth.get("actor") or "key:unknown")[:64]
+    note = f"[self-declared actor {declared!r}: not authenticated; recorded principal {principal}]"
+    return principal, f"{reason}\n{note}" if reason else note
+
+
 def authorize(request: Request, session_factory: Any) -> dict[str, str]:
     scope = required_scope(request.method, request.url.path)
     if scope is None:

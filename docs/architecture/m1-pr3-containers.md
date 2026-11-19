@@ -1,8 +1,19 @@
 # M1 PR 3: Docker containerization and development deployment
 
-Status: **implemented** on branch `feat/m1-pr3-containers` (based on `main` @ `4987d7c`). Committed locally, not
-pushed, not merged, pending review. Date: 2026-11-19. **Development deployment only: not production.** This
-document supersedes the PR-3 section of `m1-implementation-plan.md`.
+Status: **implemented** on branch `feat/m1-pr3-containers` (based on `main` @ `4987d7c`). Pending review, not merged.
+Date: 2026-11-19. This document supersedes the PR-3 section of `m1-implementation-plan.md`.
+
+> **Development only. Not for external or multi-user use.**
+>
+> Before AgentTrace is exposed to anyone beyond the developer on this machine, it needs:
+> 1. **real user authentication:** sessions or OIDC with per-user identities. The shared web key is a service
+>    credential, not a user login;
+> 2. **TLS** on every exposed endpoint;
+> 3. **tenant isolation:** workspace-scoped data and keys, enforced in the database;
+> 4. **source-bound API keys:** per-key source binding, the cross-client trace-isolation blocker from AD-16;
+> 5. production secret management, and a database password that isn't a shared development default.
+>
+> None of these is provided by this PR.
 
 ## 1. Architecture
 
@@ -58,16 +69,34 @@ mode:
    - refuses `.`/`..` segments and encodes segments, so only `/api/<path>` on the configured API is reachable;
    - rewrites redirects to the internal host into relative URLs, and never returns `Set-Cookie`;
    - **fails closed:** a missing or malformed key file returns 500 `proxy_misconfigured`, never an unauthenticated
-     request.
+     request;
+   - **serves only this UI's own origin**, because it holds a credential:
+     - a `Host` allow-list (DNS rebinding): `localhost`, `127.0.0.1` and `[::1]` on any port, plus
+       `AGENTTRACE_WEB_ALLOWED_HOSTS`. Others get 403 `host_not_allowed`;
+     - `Sec-Fetch-Site: cross-site` is refused for every method. Writes are also refused with a foreign or `null`
+       `Origin` or `Sec-Fetch-Site: same-site` (CSRF), with 403 `cross_site_request`. Non-browser clients without
+       these headers still work;
+     - CORS response headers are stripped, so no other origin can read a response;
+     - segments that decode to `/`, `\`, or a control character are refused (400), and bodies are capped at 8 MB (413).
 4. **Source mode is unchanged.** Without a key file the proxy adds nothing, exactly like the former rewrite, and the
    API stays in `local` mode with loopback only.
 5. **AD-16 is unaffected.** HTTP ingest is untrusted whatever key is used: reserved sources stay 422, enforcement
    claims stay unverified, and client gateway references are discarded (tested with the web key).
 
-**Residual risk.** Anyone who can reach the web UI port (`127.0.0.1:3000`) effectively holds the web key's scopes,
-including `approve`. That's the same as anyone on loopback in `local` mode today. Containers on the Compose networks
-get **nothing** from the API without the key: tested from a separate container (401). Real user sessions and
-per-key source binding remain later milestones.
+6. **A shared key is not a user identity.** The `web-proxy` key has every scope (`read`, `ingest`, `operate`,
+   `approve`), because the UI offers approvals and rollbacks. It's one credential for whoever can use the UI.
+   - **What gets recorded:** in token mode, approval-type actions (promotions, rollbacks, Autopilot rejections) are
+     attributed to the **authenticated key**: `actor = key:web-proxy`. The name a client sends (`"actor": "alice"`) is
+     kept only in the reason, labelled `[self-declared actor 'alice': not authenticated …]`. So the audit log can't
+     suggest that a person was authenticated.
+   - **Unchanged:** `local` mode still records the declared name. The V3 routes already used the authenticated
+     principal.
+
+**Residual risk.** Anyone who can use the web UI at `127.0.0.1:3000` (the same machine) holds the web key's scopes,
+including `approve`. That's the same as anyone on loopback in `local` mode today.
+- **Not exposed:** other containers on the Compose networks get **nothing** from the API without the key (tested from
+  a separate container: 401), and other websites in the user's browser are refused by the Host and Origin checks.
+- **Still missing:** per-user sessions and per-key source binding remain required (see the box at the top).
 
 ## 3. Images
 
@@ -123,24 +152,26 @@ hash is unchanged, so an existing `agenttrace-postgres` container is not recreat
 | `backend/app/worker_health.py` | **new**: container health check |
 | `backend/app/execution/worker.py` | heartbeat touches `worker_heartbeat_file` when set |
 | `backend/app/core/config.py` | `extra_provider_hosts` (single-label names only), `worker_heartbeat_file` |
-| `frontend/app/api/[...path]/route.ts`, `frontend/lib/server/apiProxy.ts` | **new**: the server-side proxy |
+| `frontend/app/api/[...path]/route.ts`, `frontend/lib/server/apiProxy.ts` | **new**: the server-side proxy (§2) |
+| `backend/app/v3/auth.py`, `api/routes_replay_registry.py`, `api/routes_autopilot.py` | `attributed_actor`: in token mode, promotions, rollbacks and rejections are recorded as the authenticated key; the self-declared name goes in the reason, labelled. `local` mode is unchanged |
 | `frontend/next.config.ts` | rewrite removed (the proxy replaces it); standalone output only when `NEXT_OUTPUT=standalone` |
 | `frontend/playwright.config.ts` | optional `PLAYWRIGHT_BASE_URL` (no local server is started when set) |
 | `frontend/tests/e2e/v3.spec.ts`, `integrity.spec.ts` | seeded-data lookups go through same-origin `/api` instead of `:8000`; unique event ids so the spec can re-run against one database. Assertions are unchanged |
 | `scripts/compose_secrets.sh`, `scripts/compose_smoke.sh` | **new** |
 | `.github/workflows/ci.yml` | new `compose-smoke` job (no new third-party actions) |
-| Tests | `backend/tests/test_container_auth.py` (11), `frontend/tests/unit/apiProxy.test.ts` (11), `frontend/tests/e2e/proxy-credentials.spec.ts` (1) |
+| Tests | `backend/tests/test_container_auth.py` (13), `frontend/tests/unit/apiProxy.test.ts` (17), `frontend/tests/e2e/proxy-credentials.spec.ts` (1) |
 | Docs | this file, `README.md`, `.env.example`, `m1-implementation-plan.md` status |
 
 ## 7. Validation (actual results, 2026-11-19, macOS arm64, Docker Desktop 29.2.1 with an 8 GB VM)
 
 | Check | Result |
 |---|---|
-| Backend `pytest -m "not ollama"` | **395 passed, 6 deselected, 0 failed** (384 before + 11 in `test_container_auth.py`) |
+| Backend `pytest -m "not ollama"` | **397 passed, 6 deselected, 0 failed** (384 before + 13 in `test_container_auth.py`) |
 | ruff / mypy | clean (mypy: 120 files) |
-| Frontend typecheck / lint / Vitest | exit 0 / exit 0 / **30 passed** (19 before + 11 proxy security tests) |
+| Frontend typecheck / lint / Vitest | exit 0 / exit 0 / **36 passed** (19 before + 17 proxy security tests) |
 | Source-mode production build (`npm run build`) | OK, default output (no standalone), proxy route present |
-| `scripts/compose_smoke.sh`, run as a user would (`up --build`) | **all 10 checks passed**, 89 s; stack healthy 35 s after `up` |
+| `scripts/compose_smoke.sh`, run as a user would (`up --build`) | **all checks passed** (11 after the review commit; 69 s with prebuilt images, stack healthy 18 s after `up`) |
+| Real-server probe of the proxy (`next start` + an echo upstream, 26 crafted requests) | see §2: dot segments are normalized by Next.js (404); encoded `/`, `\`, NUL and absolute-URL segments return 400; a foreign or rebinding-style Host returns 403; cross-site POST/GET return 403; a 9 MB body returns 413; same-origin UI requests are forwarded with the key and without browser credentials |
 | Playwright against the **containerized** UI (`PLAYWRIGHT_BASE_URL`) | `proxy-credentials` + `integrity` + `v3`: **9 passed, 2 skipped** (they need seeded demo data), on two consecutive runs |
 | Playwright against **source mode** (`run_backend.sh`, local auth, `next start`; disposable database copy) | same specs: **10 passed, 1 skipped**; a queued execution completed through the proxy with the in-process worker |
 | Compose without a profile | only `postgres`. The `postgres` config hash is **identical** for `main`'s compose file and this one, so the container isn't recreated |
@@ -151,7 +182,8 @@ ports, secrets and volumes, all removed afterwards):
 2. `migrate` exits 0 before api and worker start (container timestamps).
 3. Readiness through the web proxy: ready, schema current, `can_process_jobs`, a separate worker.
 4. The API returns 401 without a key, with a wrong key, and **from another container on the Compose network**. The web
-   proxy is authenticated.
+   proxy is authenticated. It refuses a foreign `Host`, cross-site reads and writes, and encoded slashes, while
+   same-origin UI requests work.
 5. The key appears in none of the HTML, the 14 JS assets or the API response headers. Neither image's filesystem or
    environment contains `.env`, `.secrets`, the key, `.git` or a password.
 6. `scripts/v3_smoke.sh` passes end to end **through the web proxy** (reads and writes, no client credentials).

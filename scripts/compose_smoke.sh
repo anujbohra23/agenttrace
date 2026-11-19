@@ -74,6 +74,14 @@ except urllib.error.HTTPError as e: print(e.code)")
 [[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $KEY" "$API/api/traces")" == "200" ]] || fail "key rejected"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "$WEB/api/traces")" == "200" ]] || fail "web proxy did not authenticate"
 pass "API: 401 without/with a wrong key (host and another container); web proxy authenticated"
+code_of() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+[[ "$(code_of -H 'Host: evil.example' "$WEB/api/traces")" == "403" ]] || fail "proxy served a foreign Host (DNS rebinding)"
+[[ "$(code_of -X POST -H 'Origin: http://evil.example' -H 'Content-Type: text/plain' --data '{}' \
+      "$WEB/api/v3/optimizations/none/cancel")" == "403" ]] || fail "proxy forwarded a cross-site write"
+[[ "$(code_of -H 'Sec-Fetch-Site: cross-site' "$WEB/api/traces")" == "403" ]] || fail "proxy forwarded a cross-site read"
+[[ "$(code_of --path-as-is "$WEB/api/traces/..%2f..%2fdocs")" == "400" ]] || fail "proxy forwarded an encoded slash"
+[[ "$(code_of -H "Origin: $WEB" -H 'Sec-Fetch-Site: same-origin' "$WEB/api/traces")" == "200" ]] || fail "same-origin UI request refused"
+pass "proxy refuses foreign Host, cross-site read/write and encoded slashes; same-origin UI requests work"
 
 # 4. the key never reaches the browser, and no secret is baked into any image
 pages=$(for p in / /runs /playground /policies; do curl -sf "$WEB$p"; done)

@@ -8,8 +8,20 @@
 //   NEXT_PUBLIC_* variable, never appears in a response, and the browser's own Authorization/Cookie headers are
 //   dropped instead of forwarded. Without the file (source mode) no credentials are added, exactly like the former
 //   next.config rewrite.
-// * Only /api/<segments> on the configured base can be reached: "." and ".." segments are refused.
+// * Only /api/<segments> on the configured base can be reached: "." and ".." segments are refused, and so are
+//   segments that decode to "/", "\\" or control characters.
+// * Browser-origin protections (the proxy holds a credential, so it must only serve this UI):
+//   - Host allow-list (DNS rebinding): only localhost, 127.0.0.1 and [::1], plus AGENTTRACE_WEB_ALLOWED_HOSTS;
+//   - Sec-Fetch-Site: cross-site is refused for every method; writes (anything but GET/HEAD/OPTIONS) are also refused
+//     with a foreign or "null" Origin or Sec-Fetch-Site: same-site (CSRF);
+//   - CORS headers are never passed through, so other origins cannot read responses;
+//   - request bodies are capped (MAX_BODY_BYTES).
 import { readFileSync } from "node:fs";
+
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const BAD_SEGMENT = /[\/\\\u0000-\u001f\u007f]/;
 
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
   "transfer-encoding", "upgrade"];
@@ -18,7 +30,39 @@ const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-aut
 const DROP_REQUEST = new Set([...HOP_BY_HOP, "host", "content-length", "authorization", "cookie", "forwarded",
   "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"]);
 // Response headers that are never returned to the browser.
-const DROP_RESPONSE = new Set([...HOP_BY_HOP, "content-length", "content-encoding", "set-cookie", "authorization"]);
+const DROP_RESPONSE = new Set([...HOP_BY_HOP, "content-length", "content-encoding", "set-cookie", "authorization",
+  "access-control-allow-origin", "access-control-allow-credentials", "access-control-allow-headers",
+  "access-control-allow-methods", "access-control-expose-headers", "access-control-max-age"]);
+
+export function allowedHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const extra = (env.AGENTTRACE_WEB_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
+  return new Set([...DEFAULT_ALLOWED_HOSTS, ...extra]);
+}
+
+function hostnameOf(hostOrUrl: string, isUrl: boolean): string | null {
+  try {
+    return new URL(isUrl ? hostOrUrl : `http://${hostOrUrl}`).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/** Why a request must not be proxied (browser-origin checks), or null when it may be. */
+export function originRefusal(req: Request, env: NodeJS.ProcessEnv = process.env): string | null {
+  const allowed = allowedHosts(env);
+  const host = hostnameOf(req.headers.get("host") ?? new URL(req.url).host, false); // HTTP/1.1 always sends Host
+  if (!host || !allowed.has(host)) return "host_not_allowed";
+  const site = (req.headers.get("sec-fetch-site") ?? "").toLowerCase();
+  if (site === "cross-site") return "cross_site_request"; // any method: the UI never needs it
+  if (SAFE_METHODS.has(req.method.toUpperCase())) return null;
+  if (site === "same-site") return "cross_site_request";
+  const origin = req.headers.get("origin");
+  if (origin !== null) {
+    const o = origin === "null" ? null : hostnameOf(origin, true);
+    if (!o || !allowed.has(o)) return "cross_site_request";
+  }
+  return null;
+}
 
 export function apiBase(env: NodeJS.ProcessEnv = process.env): string {
   return (env.AGENTTRACE_API_URL ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
@@ -39,8 +83,12 @@ function errorResponse(status: number, code: string, message: string): Response 
 
 export async function proxyToApi(req: Request, segments: string[], env: NodeJS.ProcessEnv = process.env,
   doFetch: typeof fetch = fetch): Promise<Response> {
-  if (segments.length === 0 || segments.some((s) => s === "" || s === "." || s === "..")) {
+  if (segments.length === 0 || segments.some((s) => s === "" || s === "." || s === ".." || BAD_SEGMENT.test(s))) {
     return errorResponse(400, "bad_path", "invalid API path");
+  }
+  const refusal = originRefusal(req, env);
+  if (refusal !== null) {
+    return errorResponse(403, refusal, "request refused: the API proxy only serves this UI's own origin");
   }
   const base = apiBase(env);
   const target = new URL(`${base}/api/${segments.map(encodeURIComponent).join("/")}`);
@@ -59,12 +107,19 @@ export async function proxyToApi(req: Request, segments: string[], env: NodeJS.P
   if (key) headers.set("authorization", `Bearer ${key}`);
 
   const method = req.method.toUpperCase();
+  let body: ArrayBuffer | undefined;
+  if (method !== "GET" && method !== "HEAD") {
+    if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+      return errorResponse(413, "body_too_large", `request body exceeds ${MAX_BODY_BYTES} bytes`);
+    }
+    body = await req.arrayBuffer();
+    if (body.byteLength > MAX_BODY_BYTES) {
+      return errorResponse(413, "body_too_large", `request body exceeds ${MAX_BODY_BYTES} bytes`);
+    }
+  }
   let upstream: Response;
   try {
-    upstream = await doFetch(target, {
-      method, headers, redirect: "manual", cache: "no-store",
-      body: method === "GET" || method === "HEAD" ? undefined : await req.arrayBuffer(),
-    });
+    upstream = await doFetch(target, { method, headers, redirect: "manual", cache: "no-store", body });
   } catch {
     return errorResponse(502, "api_unreachable", "Cannot reach the AgentTrace API.");
   }

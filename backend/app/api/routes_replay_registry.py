@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,6 +13,7 @@ from app.db.models import AgentConfigVersion, Replay
 from app.execution.service import ExecutionRequestError
 from app.registry import service as registry
 from app.replay.service import create_replay, reconstruct, replay_json
+from app.v3.auth import attributed_actor
 
 router = APIRouter(tags=["replay", "configuration registry"])
 
@@ -115,17 +116,20 @@ class PromotionRequest(BaseModel):
 
 
 @router.post("/agents/{agent_id}/promotions")
-def promote(agent_id: str, body: PromotionRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    """Explicit human approval. Local-only: `actor` is self-declared, not authenticated."""
+def promote(agent_id: str, body: PromotionRequest, request: Request,
+            db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """Explicit human approval. In local mode `actor` is self-declared; in token mode the action is recorded as the
+    authenticated key (`attributed_actor`)."""
+    actor, reason = attributed_actor(request, body.actor, body.reason)
     try:
         if body.autopilot_job_id:
             from app.autopilot.review import approve_job
 
             act = approve_job(db, body.autopilot_job_id, expected_revision=body.expected_revision,
-                              actor=body.actor, reason=body.reason)
+                              actor=actor, reason=reason)
         elif body.version_id:
             act = registry.promote(db, agent_id, body.version_id, expected_revision=body.expected_revision,
-                                   actor=body.actor, reason=body.reason)
+                                   actor=actor, reason=reason)
         else:
             raise ExecutionRequestError("version_id or autopilot_job_id is required")
     except ExecutionRequestError as exc:
@@ -141,10 +145,12 @@ class RollbackRequest(BaseModel):
 
 
 @router.post("/agents/{agent_id}/rollback")
-def rollback(agent_id: str, body: RollbackRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def rollback(agent_id: str, body: RollbackRequest, request: Request,
+             db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    actor, reason = attributed_actor(request, body.actor, body.reason)
     try:
         act = registry.rollback(db, agent_id, body.to_version_id, expected_revision=body.expected_revision,
-                                actor=body.actor, reason=body.reason)
+                                actor=actor, reason=reason)
     except ExecutionRequestError as exc:
         raise request_error(exc) from exc
     return {"agent_id": agent_id, "active_version_id": act.version_id, "revision": act.revision}
