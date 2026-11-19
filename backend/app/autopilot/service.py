@@ -17,6 +17,7 @@ from app.core.ids import new_id, new_trace_id
 from app.db.models import AutopilotJob, Execution, Job, Trace
 from app.db.session import session_scope
 from app.execution import jobs
+from app.execution.ownership import ensure_owner
 from app.execution.runtime import get_provider
 from app.execution.service import ExecutionRequestError
 from app.instrumentation.sinks import DbTraceSink
@@ -134,6 +135,7 @@ def run_job(factory: sessionmaker[Session], job_id: str) -> str:
         log.exception("autopilot job failed", extra={"job_id": job_id})
     tracer.finish(TraceStatus.COMPLETED if error is None else TraceStatus.FAILED, error=error)
     with session_scope(factory) as s:
+        ensure_owner(s)
         job = s.get(AutopilotJob, job_id)
         assert job is not None
         from app.autopilot.runtime import JobCancelled

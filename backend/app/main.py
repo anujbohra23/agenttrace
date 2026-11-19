@@ -43,7 +43,8 @@ def _warm_models(app: FastAPI) -> None:
         log.exception("failed to load retrieval models")
 
 
-def build_worker(factory: Any) -> Any:
+def build_worker(factory: Any, **options: Any) -> Any:
+    """The job-kind -> handler map. ``options`` go to ``Worker`` (lanes, concurrency, mode, on_hung)."""
     from app.autopilot.service import mark_job_interrupted, run_job
     from app.diagnosis.service import mark_diagnosis_interrupted, run_diagnosis
     from app.evaluation.runner import mark_eval_interrupted, run_eval_run
@@ -63,6 +64,7 @@ def build_worker(factory: Any) -> Any:
                             "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
                             "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted,
                             "v3_optimize": mark_v3_interrupted},
+        **options,
     )
 
 
@@ -111,7 +113,11 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         log.info("AgentTrace API started")
         yield
         if worker is not None:
-            worker.stop()
+            # Drain: no new claims; running jobs get worker_shutdown_grace_s, then cooperative cancellation. Hung jobs
+            # keep their leases; they are recovered after this process exits and the lease expires.
+            report = worker.stop()
+            if not report.clean:
+                log.error("API shutting down with hung background jobs", extra={"jobs": report.hung})
 
     app = FastAPI(title="AgentTrace API", version="0.1.0", lifespan=lifespan,
                   description="Run agents, inspect traces, evaluate, diagnose failures and compare experiments. "

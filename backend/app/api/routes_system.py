@@ -6,7 +6,9 @@ from fastapi import APIRouter, Request, Response
 
 from app.core.config import get_settings
 from app.core.errors import AgentTraceError
-from app.db.session import check_database
+from app.core.migrations import schema_status
+from app.db.session import check_database, session_scope
+from app.execution import jobs, worker_registry
 from app.execution.runtime import get_provider
 from app.retrieval.models import loaded_models
 
@@ -21,14 +23,21 @@ def health() -> dict[str, str]:
 
 @router.get("/ready")
 def ready(request: Request, response: Response) -> dict[str, Any]:
-    """Readiness of each dependency. The API is usable for history even if the LLM is down."""
+    """Readiness of each dependency. The API is usable for history even if the LLM is down.
+
+    503 when the database is unreachable **or its schema is not at this code's migration head**. Worker
+    availability does not change the status code (the API still serves history and accepts work, which waits in the
+    queue); it is reported in ``checks.worker`` and ``can_process_jobs``. Liveness is ``/api/health``."""
     s = get_settings()
     checks: dict[str, Any] = {}
+    engine = request.app.state.engine
     try:
-        check_database(request.app.state.engine)
+        check_database(engine)
         checks["database"] = {"ok": True}
     except Exception as exc:
         checks["database"] = {"ok": False, "error": str(exc)[:200]}
+    db_ok = checks["database"]["ok"]
+    checks["migrations"] = schema_status(engine) if db_ok else {"ok": False, "state": "database_unavailable"}
     try:
         models = get_provider().list_models(timeout_s=2.0)
         checks["llm_provider"] = {"ok": True, "provider": "ollama", "models": models,
@@ -38,9 +47,21 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
         checks["llm_provider"] = {"ok": False, "provider": "ollama", "error": str(exc), "category": exc.category}
     warm = getattr(request.app.state, "warm_status", {"state": "unknown"})
     checks["retrieval_models"] = {"ok": warm.get("state") == "ready", **warm, "loaded": loaded_models()}
-    worker = getattr(request.app.state, "worker", None)
-    checks["worker"] = {"ok": worker is not None, "worker_id": getattr(worker, "worker_id", None)}
-    db_ok = checks["database"]["ok"]
-    if not db_ok:
+    in_process = getattr(request.app.state, "worker", None)
+    checks["worker"] = {"ok": False, "worker_id": getattr(in_process, "worker_id", None),
+                        "in_process": in_process is not None}
+    if db_ok and checks["migrations"].get("ok"):
+        try:
+            with session_scope(request.app.state.session_factory) as sess:
+                seen = worker_registry.workers(sess, stale_after_s=s.job_lease_s)
+                checks["queue"] = jobs.queue_depth(sess)
+            lanes = {lane: sum(w["concurrency"] for w in seen if w["accepting"] and lane in w["lanes"])
+                     for lane in ("interactive", "batch")}
+            checks["worker"].update({"ok": all(lanes.values()), "lanes": lanes, "workers": seen})
+        except Exception as exc:
+            checks["worker"]["error"] = str(exc)[:200]
+    ready_ = db_ok and bool(checks["migrations"].get("ok"))
+    if not ready_:
         response.status_code = 503
-    return {"ready": db_ok, "can_run_agents": db_ok and checks["llm_provider"]["ok"], "checks": checks}
+    return {"ready": ready_, "can_run_agents": ready_ and checks["llm_provider"]["ok"],
+            "can_process_jobs": ready_ and checks["worker"]["ok"], "checks": checks}

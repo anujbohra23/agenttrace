@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     worker_concurrency: int = Field(default=1, ge=1, le=4)
     worker_poll_interval_s: float = 0.5
     job_lease_s: float = 60.0
+    # M1 PR 2. Shutdown: stop claiming, let running jobs finish for this long, then request cooperative cancellation
+    # and wait worker_cancel_grace_s more. Jobs still running after that are "hung": their leases are never released
+    # for reassignment while the process lives (a separate worker process exits; recovery follows lease expiry).
+    worker_shutdown_grace_s: float = Field(default=30.0, ge=0)
+    worker_cancel_grace_s: float = Field(default=10.0, ge=0)
+    # Optional: request cooperative cancellation of a job running longer than this. None = no limit.
+    worker_max_job_runtime_s: float | None = Field(default=None, gt=0)
 
     max_preview_chars: int = Field(default=2000, ge=100, le=20000)
     auth_mode: str = Field(default="local", pattern="^(local|token)$")

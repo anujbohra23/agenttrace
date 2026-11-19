@@ -907,3 +907,25 @@ class IngestRejection(Base):
     event_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
     reason: Mapped[str] = mapped_column(Text)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class WorkerInstance(Base):
+    """M1 PR 2: a worker process (in-process or separate) and its heartbeat, for readiness and operations.
+    Infrastructure state, not tenant data. Heartbeats use the database clock."""
+
+    __tablename__ = "worker_instances"
+    __table_args__ = (Index("ix_worker_instances_heartbeat", "last_heartbeat_at"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # the worker id written to jobs.worker_id
+    hostname: Mapped[str] = mapped_column(String(255))
+    pid: Mapped[int] = mapped_column(Integer)
+    mode: Mapped[str] = mapped_column(String(16))  # in_process | separate
+    lanes: Mapped[list[str]] = mapped_column(JsonType, default=list)
+    concurrency: Mapped[int] = mapped_column(Integer)
+    app_version: Mapped[str] = mapped_column(String(32))
+    schema_revision: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    stopping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)

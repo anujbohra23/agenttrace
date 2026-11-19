@@ -15,6 +15,7 @@ from app.db.models import Diagnosis, Trace
 from app.db.session import session_scope
 from app.diagnosis.investigator import INVESTIGATOR_ID, INVESTIGATOR_VERSION, InvestigatorConfig, investigate
 from app.execution import jobs
+from app.execution.ownership import ensure_owner
 from app.execution.runtime import get_provider
 from app.execution.service import ExecutionRequestError
 from app.instrumentation.sinks import DbTraceSink
@@ -70,6 +71,7 @@ def run_diagnosis(factory: sessionmaker[Session], diagnosis_id: str) -> str:
     tracer.finish(TraceStatus.COMPLETED if error is None else TraceStatus.FAILED, error=error,
                   output=(report or {}).get("summary"))
     with session_scope(factory) as s:
+        ensure_owner(s)
         d = s.get(Diagnosis, diagnosis_id)
         assert d is not None
         d.report = report

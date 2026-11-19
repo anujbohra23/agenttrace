@@ -41,6 +41,7 @@ from app.db.session import session_scope
 from app.evaluation.evaluators import evaluate_case
 from app.execution import jobs
 from app.execution.agents import get_agent
+from app.execution.ownership import ensure_owner
 from app.execution.service import ExecutionRequestError, create_execution, run_execution
 
 log = logging.getLogger(__name__)
@@ -268,6 +269,7 @@ def run_replay(factory: sessionmaker[Session], replay_id: str) -> str:
     run_execution(factory, new_ex_id, resume_state=resume, trace_attributes={
         "replay": {"replay_id": replay_id, "mode": mode, "source_trace_id": source_trace}})
     with session_scope(factory) as s:
+        ensure_owner(s)
         rp = s.get(Replay, replay_id)
         assert rp is not None
         done_ex = s.get(Execution, new_ex_id)

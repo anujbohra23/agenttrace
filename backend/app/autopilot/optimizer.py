@@ -65,6 +65,7 @@ from app.db.session import session_scope
 from app.diagnosis.evidence import InvestigationTools
 from app.diagnosis.rules import apply_rules
 from app.execution.budget import RunBudget
+from app.execution.ownership import ensure_owner
 from app.execution.service import ExecutionRequestError
 from app.instrumentation.langgraph import traced_node
 from app.instrumentation.tracer import Tracer
@@ -126,6 +127,7 @@ class OptimizerContext:
 
 
 def _job(s: Session, state: OptimizerState) -> AutopilotJob:
+    ensure_owner(s)  # every optimizer stage reads/writes the job through here: fence it to the current owner
     job = s.get(AutopilotJob, state["job_id"])
     assert job is not None
     return job
