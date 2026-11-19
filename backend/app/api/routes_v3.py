@@ -106,7 +106,7 @@ def trace_events(trace_id: str, db: Session = Depends(get_db, scope="function"))
 @router.get("/agents/{agent_id}/overview")
 def agent_overview(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Rates always come with their denominators; metrics that the data cannot support are null."""
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
 
     from app.db.models import AgentConfigVersion, RunMetric, ToolCall, Trace
     from app.evaluation.stats import percentile
@@ -127,8 +127,23 @@ def agent_overview(agent_id: str, db: Session = Depends(get_db, scope="function"
                               func.count().filter(RunMetric.passed.is_(False)))
                        .join(Trace, Trace.id == RunMetric.trace_id)
                        .where(Trace.agent_id == agent_id, RunMetric.kind == "evaluation")).one()
+    # M1 PR 4: an agent-reported verdict is scorable only on a trace with complete telemetry (AD-16); on an
+    # incomplete trace it is "reported, not scorable"; legacy/open traces are unknown.
+    complete, incomplete = Trace.telemetry_status == "complete", Trace.telemetry_status == "incomplete"
+    ev_split = db.execute(select(
+        func.count().filter(complete, RunMetric.passed.is_(True)), func.count().filter(complete, RunMetric.passed.is_(False)),
+        func.count().filter(incomplete), func.count().filter(incomplete, RunMetric.passed.is_(True)),
+        func.count().filter(or_(Trace.telemetry_status.is_(None),
+                                Trace.telemetry_status.not_in(["complete", "incomplete"]))))
+        .select_from(RunMetric).join(Trace, Trace.id == RunMetric.trace_id)
+        .where(Trace.agent_id == agent_id, RunMetric.kind == "evaluation")).one()
+    from app.tracing.queries import tool_execution_totals
+
+    executions = tool_execution_totals(db, list(db.scalars(select(Trace.id).where(Trace.agent_id == agent_id))))
     recent = list(db.scalars(base.order_by(Trace.started_at.desc()).limit(10)))
-    from app.tracing.queries import trace_summary
+    from app.tracing.queries import tool_execution_stats, trace_summary
+
+    rtools = tool_execution_stats(db, [t.id for t in recent])
     from app.v3.registry import config_version_labels
 
     labels = config_version_labels(db, recent)
@@ -139,11 +154,28 @@ def agent_overview(agent_id: str, db: Session = Depends(get_db, scope="function"
         "runs": {"total": total, "finished_sample": n_done,
                  "success": {"count": sum(1 for t in done if t.status == "COMPLETED"), "of": n_done},
                  "failed": {"count": sum(1 for t in done if t.status != "COMPLETED"), "of": n_done},
-                 "with_span_errors": {"count": sum(1 for t in done if t.error_span_count), "of": n_done}},
+                 "with_span_errors": {"count": sum(1 for t in done if t.error_span_count), "of": n_done},
+                 # M1 PR 4 (additive). "success" above keeps its meaning (status COMPLETED). Completion is not task
+                 # correctness; complete telemetry means no *known* gaps, not proof the agent disclosed everything.
+                 "completed": {"count": sum(1 for t in done if t.status == "COMPLETED"), "of": n_done},
+                 "completed_with_complete_telemetry": {"count": sum(1 for t in done if t.status == "COMPLETED"
+                                                                    and t.telemetry_status == "complete"), "of": n_done},
+                 "telemetry": {"complete": sum(1 for t in done if t.telemetry_status == "complete"),
+                               "incomplete": sum(1 for t in done if t.telemetry_status == "incomplete"),
+                               "unknown": sum(1 for t in done if t.telemetry_status not in ("complete", "incomplete")),
+                               "of": n_done}},
         "latency_ms": {"p50": percentile(lat, 50), "p95": percentile(lat, 95), "n": len(lat)},
-        "tool_calls": {"total": tool[0], "errors": tool[1], "writes": tool[2]},
-        "evaluations": {"recorded": evals[0], "passed": evals[1], "failed": evals[2]},
-        "recent": [{**trace_summary(t), "config_version": labels.get(t.id)} for t in recent],
+        # "total"/"errors"/"writes" count recorded tool-call rows (unchanged; nested calls are rows too);
+        # "executions" counts top-level tool executions (M1 PR 4).
+        "tool_calls": {"total": tool[0], "errors": tool[1], "writes": tool[2], "executions": executions["total"],
+                       "failed_executions": executions["failed"], "nested_tool_spans": executions["nested_tool_spans"]},
+        # recorded/passed/failed unchanged (every agent-reported verdict). The split below is what can be scored.
+        "evaluations": {"recorded": evals[0], "passed": evals[1], "failed": evals[2],
+                        "scorable": {"passed": ev_split[0], "failed": ev_split[1]},
+                        "not_scorable": {"count": ev_split[2], "reported_passed": ev_split[3],
+                                         "reason": "reported on a trace with incomplete telemetry"},
+                        "telemetry_unknown": ev_split[4]},
+        "recent": [{**trace_summary(t, None, rtools.get(t.id)), "config_version": labels.get(t.id)} for t in recent],
         "config_versions": [{"version": v.version, "version_id": v.id, "source": v.source, "created_at": v.created_at}
                             for v in versions],
         "note": "Rates are over the most recent ≤500 finished runs; 'of' is the denominator.",

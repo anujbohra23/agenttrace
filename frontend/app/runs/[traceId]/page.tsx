@@ -92,7 +92,8 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           ["Model", <span key="m" className="font-mono text-xs">{t.model_name ?? "none"}</span>],
           ["Retrieval", label(t.retrieval_strategy)],
           ["Spans", t.span_count || data.spans.length],
-          ["LLM / tool calls", `${t.llm_call_count} / ${t.tool_call_count}`],
+          ["LLM calls / tool executions", <span key="lt">{t.llm_call_count} / {t.tool_execution_count ?? t.tool_call_count}
+            <span className="text-faint" title="tool spans, including tools nested inside another tool's span"> · {t.tool_call_count} tool span{t.tool_call_count === 1 ? "" : "s"}</span></span>],
           ["Tokens in / out", `${int(t.input_tokens)} / ${int(t.output_tokens)}`],
           ["Started", datetime(t.started_at)],
         ].map(([k, v], i) => (
@@ -116,7 +117,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
       {t.status === "COMPLETED" && t.error_span_count > 0 && earliestError && (
         <div className="mb-5 flex items-start gap-3 rounded-xl border border-warn/30 bg-warn/5 px-4 py-3 text-sm">
           <XCircle className="mt-0.5 h-4 w-4 text-warn" />
-          <div>The run completed, but <b>{t.error_span_count}</b> span(s) recorded problems: <span className="text-warn">{label(earliestError.error_category)}</span> in <button className="font-mono text-accent hover:underline" onClick={() => setSelected(earliestError.span_id)}>{earliestError.name}</button>. {earliestError.error_message}</div>
+          <div>The run completed, but {t.failed_tool_execution_count ? <><b>{t.failed_tool_execution_count}</b> tool execution{t.failed_tool_execution_count === 1 ? "" : "s"} failed ({t.error_span_count} error span{t.error_span_count === 1 ? "" : "s"})</> : <><b>{t.error_span_count}</b> span(s) recorded problems</>}: <span className="text-warn">{label(earliestError.error_category)}</span> in <button className="font-mono text-accent hover:underline" onClick={() => setSelected(earliestError.span_id)}>{earliestError.name}</button>. {earliestError.error_message}</div>
         </div>
       )}
 
@@ -136,7 +137,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           <FindingsPanel traceId={t.trace_id} onSpan={setSelected} />
           <LineagePanel traceId={t.trace_id} onSpan={setSelected} />
           {t.environment && t.environment !== "legacy_unknown" && <ReplayLab traceId={t.trace_id} agentId={t.agent_id} config={(data.config ?? {}) as Record<string, unknown>} />}
-          <CausalEvents traceId={t.trace_id} onSpan={setSelected} />
+          <CausalEvents traceId={t.trace_id} onSpan={setSelected} telemetryStatus={t.telemetry_status} />
           {data.execution?.output && "answer" in data.execution.output && <AnswerPanel output={data.execution.output} />}
           {data.execution?.output?.ranked_passage_ids && (
             <Card><CardHeader title="Ranked passages" subtitle="Retrieval probe output (no LLM)" />

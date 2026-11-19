@@ -68,6 +68,25 @@ def _lock(session: Session, agent_id: str) -> None:
     session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"agenttrace-registry:{agent_id}"})
 
 
+def lock_agent(session: Session, agent_id: str) -> None:
+    """Public form of ``_lock``: serialize a read-check-write sequence (e.g. approving a recommendation) with every
+    other registry write for this agent, until the transaction ends."""
+    _lock(session, agent_id)
+
+
+def validate_config(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Public form of ``_validate``: the same validation (and error) ``register_version`` applies."""
+    return _validate(agent_id, config)
+
+
+def find_version(session: Session, agent_id: str, config: dict[str, Any]) -> AgentConfigVersion | None:
+    """Read-only: the existing version whose (validated) content equals ``config``, as ``register_version`` would
+    find it, or None. Never inserts. Raises ``ExecutionRequestError`` for an invalid config, as registration would."""
+    cfg = _validate(agent_id, config)
+    return session.scalar(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id,
+                                                           AgentConfigVersion.config_hash == stable_hash(cfg)))
+
+
 def register_version(session: Session, agent_id: str, config: dict[str, Any], *, source: str, actor: str,
                      parent_id: str | None = None, job_id: str | None = None, note: str | None = None,
                      evaluation_refs: dict[str, Any] | None = None) -> tuple[AgentConfigVersion, bool]:

@@ -67,7 +67,8 @@ function Optimize() {
               <Td className="text-xs">{j.recommendation?.holdout ? `+${j.recommendation.holdout.improved.length} / −${j.recommendation.holdout.regressed.length} of ${j.recommendation.holdout.n}` : "not run"}</Td>
               <Td><Badge tone={j.status === "AWAITING_REVIEW" ? "warn" : ACTIVE.has(j.status) ? "info" : j.status === "FAILED" ? "bad" : "neutral"}>{j.status}</Badge>
                 {ACTIVE.has(j.status) && j.progress?.max_case_runs ? <div className="mt-1 w-24"><Progress value={j.progress.case_runs ?? 0} total={j.progress.max_case_runs} /></div> : null}
-                {j.review && <div className="text-[11px] text-faint">{j.review.action} by {j.review.actor}</div>}</Td>
+                {j.review && <div className="text-[11px] text-faint">{j.review.action} by {j.review.actor}</div>}
+                {j.status === "AWAITING_REVIEW" && j.promotability?.stale && <div className="text-[11px] text-warn" title={j.promotability.message ?? ""}>stale · not promotable</div>}</Td>
             </tr>))}</tbody></table></div></Card>)}
       {open && <JobDetail key={open} id={open} onChange={jobs.reload} />}
     </div>
@@ -113,7 +114,9 @@ function JobDetail({ id, onChange }: { id: string; onChange: () => void }) {
   const byCand = (cid: string, part: string) => data.case_results.filter((r) => r.candidate_id === cid && r.partition === part);
   const base = data.candidates.find((c) => c.role === "baseline");
   const fin = data.candidates.find((c) => c.status === "recommended" || c.status === "finalist");
-  const canApprove = status === "AWAITING_REVIEW" && rel?.deployment === "ELIGIBLE";
+  // M1 PR 4: the backend's promotability (the same checks approval enforces), not a client-side guess.
+  const prom = data.promotability;
+  const canApprove = status === "AWAITING_REVIEW" && prom?.promotable === true;
   async function approve() {
     setErr(null);
     try {
@@ -146,10 +149,13 @@ function JobDetail({ id, onChange }: { id: string; onChange: () => void }) {
         <Card className="min-w-0">
           <CardHeader title={`Job ${id.slice(0, 8)} · ${data.agent_id}`} subtitle={`owner ${data.owner ?? "—"} · ${rec?.candidates_evaluated ?? progress?.candidates ?? 0} candidates · ${data.budget_used?.case_runs ?? progress?.case_runs ?? 0} sandbox case runs`}
             right={status === "AWAITING_REVIEW" ? <div className="flex gap-2">
-              <Button size="sm" onClick={approve} disabled={!canApprove} title={canApprove ? "promote the recommended version" : "blocked by release gates"}><Check className="h-3.5 w-3.5" />Approve &amp; promote</Button>
+              <Button size="sm" onClick={approve} disabled={!canApprove} title={canApprove ? "promote the recommended version" : prom?.message ?? "not promotable"}><Check className="h-3.5 w-3.5" />Approve &amp; promote</Button>
               <Button size="sm" variant="secondary" onClick={reject}><X className="h-3.5 w-3.5" />Reject</Button></div> : undefined} />
           <div className="space-y-4 px-5 py-4 text-sm">
             <ErrorBox error={err} title="Not promoted" />
+            {status === "AWAITING_REVIEW" && prom && !prom.promotable && <div role="status" className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-xs">
+              <b className="text-warn">Not promotable{prom.stale ? " (stale recommendation)" : ""}:</b> {prom.message} <span className="font-mono text-faint">[{prom.code}]</span>
+              <div className="mt-1 text-faint">The recorded decision is kept as history; it no longer passes the checks approval enforces now.</div></div>}
             {rec?.diff && Object.keys(rec.diff).length > 0 && <div className="font-mono text-[11px]">{Object.entries(rec.diff).map(([k, v]) => <div key={k}>{k}: {String(v.from)} → {String(v.to)}</div>)}</div>}
             {base && fin && rec?.holdout && <div>
               <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Holdout, paired by case (never used for selection)</div>

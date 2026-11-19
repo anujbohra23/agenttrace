@@ -56,13 +56,18 @@ function Review({ job, onDone }: { job: AutopilotJob; onDone: () => void }) {
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   if (job.status !== "AWAITING_REVIEW") return null;
+  // M1 PR 4: the backend's promotability (the same checks approval enforces)
+  const prom = job.promotability;
+  const canApprove = prom?.promotable === true;
   return (
     <div className="space-y-3 rounded-xl border border-accent/40 bg-accent/5 p-4">
       <div className="flex items-center gap-2 font-medium"><ShieldCheck className="h-4 w-4 text-accent" />Human review required</div>
-      <p className="text-sm text-muted">Approving registers the finalist as a new immutable configuration version and makes it active for future runs (active is currently v{active.data?.version}, revision {active.data?.revision}). This is a local action; there is no authentication.</p>
+      <p className="text-sm text-muted">Approving registers the finalist as a new immutable configuration version and makes it active for future runs (active is currently v{active.data?.version}, revision {active.data?.revision}). The audit log records who approved: in local mode the name sent with the request (self-declared, not authenticated); in token mode (Docker Compose) the API key that made the request, e.g. the shared <span className="font-mono">web-proxy</span> key, which is not a per-user login.</p>
+      {prom && !prom.promotable && <div role="status" className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-xs">
+        <b className="text-warn">Not promotable{prom.stale ? " (stale recommendation)" : ""}:</b> {prom.message} <span className="font-mono text-faint">[{prom.code}]</span></div>}
       <textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional, recorded in the audit log)" rows={2}
         className="w-full rounded-lg border border-line-2 bg-panel-2 px-3 py-2 text-sm outline-none focus:border-accent" />
-      <div className="flex gap-2"><Button onClick={() => act("approve")} disabled={busy || !active.data}><CheckCircle2 className="h-4 w-4" />Approve and promote</Button>
+      <div className="flex gap-2"><Button onClick={() => act("approve")} disabled={busy || !active.data || !canApprove} title={canApprove ? undefined : prom?.message ?? "not promotable"}><CheckCircle2 className="h-4 w-4" />Approve and promote</Button>
         <Button variant="danger" onClick={() => act("reject")} disabled={busy}><XCircle className="h-4 w-4" />Reject</Button></div>
       <ErrorBox error={err ? { message: err } : null} title="Action failed" />
     </div>

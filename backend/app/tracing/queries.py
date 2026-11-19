@@ -5,15 +5,78 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.db.models import EvalResult, Experiment, Span, Trace
 
 TERMINAL = ("COMPLETED", "FAILED", "TIMED_OUT")
 
+# M1 PR 4. A *top-level tool execution* is a tool span with no tool-kind ancestor (a tool the agent itself invoked),
+# or a recorded tool call without a tool span. A tool span nested inside another tool span (e.g. a LangChain
+# ``search`` tool wrapping ``tavily_search``) is part of that execution, not a separate one. ``traces.tool_call_count``
+# and ``error_span_count`` keep counting spans (unchanged); these figures count executions.
+# A top-level execution failed if its span is ERROR or its recorded tool call has status "error".
+_TOOL_EXECUTIONS_SQL = text("""
+WITH RECURSIVE tool AS (
+    SELECT s.trace_id, s.id, s.parent_span_id, s.status FROM spans s
+    WHERE s.trace_id = ANY(:ids) AND s.kind = 'tool'
+), walk AS (
+    SELECT t.trace_id, t.id AS tool_id, t.parent_span_id AS cur, 0 AS depth, false AS nested FROM tool t
+    UNION ALL
+    SELECT w.trace_id, w.tool_id, p.parent_span_id, w.depth + 1, (p.kind = 'tool')
+    FROM walk w JOIN spans p ON p.trace_id = w.trace_id AND p.id = w.cur
+    WHERE NOT w.nested AND w.depth < 64
+), flags AS (
+    SELECT trace_id, tool_id, bool_or(nested) AS nested FROM walk GROUP BY trace_id, tool_id
+), span_based AS (
+    SELECT t.trace_id,
+           count(*) FILTER (WHERE NOT f.nested) AS executions,
+           count(*) FILTER (WHERE NOT f.nested AND (t.status = 'ERROR' OR EXISTS (
+               SELECT 1 FROM tool_calls tc WHERE tc.trace_id = t.trace_id AND tc.span_id = t.id
+                                             AND tc.status = 'error'))) AS failed,
+           count(*) FILTER (WHERE f.nested) AS nested
+    FROM tool t JOIN flags f ON f.trace_id = t.trace_id AND f.tool_id = t.id
+    GROUP BY t.trace_id
+), spanless AS (
+    SELECT tc.trace_id, count(*) AS executions, count(*) FILTER (WHERE tc.status = 'error') AS failed
+    FROM tool_calls tc
+    WHERE tc.trace_id = ANY(:ids) AND NOT EXISTS (
+        SELECT 1 FROM spans s WHERE s.trace_id = tc.trace_id AND s.id = tc.span_id AND s.kind = 'tool')
+    GROUP BY tc.trace_id
+)
+SELECT coalesce(a.trace_id, b.trace_id) AS trace_id,
+       coalesce(a.executions, 0) + coalesce(b.executions, 0) AS executions,
+       coalesce(a.failed, 0) + coalesce(b.failed, 0) AS failed,
+       coalesce(a.nested, 0) AS nested
+FROM span_based a FULL OUTER JOIN spanless b ON a.trace_id = b.trace_id
+""")
 
-def trace_summary(t: Trace, eval_outcome: dict[str, Any] | None = None) -> dict[str, Any]:
+_NO_TOOLS = {"tool_execution_count": 0, "failed_tool_execution_count": 0, "nested_tool_call_count": 0}
+
+
+def tool_execution_stats(session: Session, trace_ids: list[str]) -> dict[str, dict[str, int]]:
+    """Per trace: top-level tool executions, failed ones, and nested tool spans (one query for all ids)."""
+    if not trace_ids:
+        return {}
+    out = {tid: dict(_NO_TOOLS) for tid in trace_ids}
+    for r in session.execute(_TOOL_EXECUTIONS_SQL, {"ids": list(trace_ids)}):
+        out[r.trace_id] = {"tool_execution_count": int(r.executions), "failed_tool_execution_count": int(r.failed),
+                           "nested_tool_call_count": int(r.nested)}
+    return out
+
+
+def tool_execution_totals(session: Session, trace_ids: list[str]) -> dict[str, int]:
+    stats = tool_execution_stats(session, trace_ids).values()
+    return {"total": sum(s["tool_execution_count"] for s in stats),
+            "failed": sum(s["failed_tool_execution_count"] for s in stats),
+            "nested_tool_spans": sum(s["nested_tool_call_count"] for s in stats)}
+
+
+def trace_summary(t: Trace, eval_outcome: dict[str, Any] | None = None,
+                  tools: dict[str, int] | None = None) -> dict[str, Any]:
+    """``tools``: this trace's entry from ``tool_execution_stats``; the three execution fields are None if omitted."""
+    tools = tools or {}
     return {
         "trace_id": t.id, "execution_id": t.execution_id, "agent_id": t.agent_id, "agent_version": t.agent_version,
         "name": t.name, "status": t.status, "started_at": t.started_at, "ended_at": t.ended_at,
@@ -28,6 +91,10 @@ def trace_summary(t: Trace, eval_outcome: dict[str, Any] | None = None) -> dict[
         "evaluation": eval_outcome,
         # AD-16: open | complete | incomplete; None for traces recorded before integrity tracking (unknown)
         "telemetry_status": t.telemetry_status, "telemetry_issues": t.telemetry_issues,
+        # M1 PR 4: executions, not spans (see _TOOL_EXECUTIONS_SQL)
+        "tool_execution_count": tools.get("tool_execution_count"),
+        "failed_tool_execution_count": tools.get("failed_tool_execution_count"),
+        "nested_tool_call_count": tools.get("nested_tool_call_count"),
     }
 
 
@@ -84,7 +151,9 @@ def list_traces(session: Session, *, agent_id: str | None = None, status: str | 
     from app.v3.registry import config_version_labels
 
     labels = config_version_labels(session, rows)
-    return {"items": [{**trace_summary(t, outcomes.get(t.id)), "config_version": labels.get(t.id)} for t in rows],
+    tools = tool_execution_stats(session, [t.id for t in rows])
+    return {"items": [{**trace_summary(t, outcomes.get(t.id), tools.get(t.id)), "config_version": labels.get(t.id)}
+                      for t in rows],
             "total": total,
             "limit": limit, "offset": offset}
 
@@ -109,7 +178,8 @@ def get_trace_detail(session: Session, trace_id: str) -> dict[str, Any] | None:
     from app.v3.registry import config_version_labels
 
     return {
-        "trace": {**trace_summary(t, outcome), "config_version": config_version_labels(session, [t]).get(t.id)},
+        "trace": {**trace_summary(t, outcome, tool_execution_stats(session, [t.id]).get(t.id)),
+                  "config_version": config_version_labels(session, [t]).get(t.id)},
         "config": t.config,
         "attributes": t.attributes,
         "spans": [span_dict(s, t.started_at) for s in spans],
@@ -139,6 +209,12 @@ def overview(session: Session, agent_id: str | None = "research_agent") -> dict[
         func.count().filter(sub.c.synthetic_fault.is_not(None)),
     )).one()
     total, ok, failed, with_errors, avg, p50, p95, tools, llms, tin, tout, synthetic = row
+    ok_complete, tel_incomplete, tel_unknown = session.execute(select(
+        func.count().filter(sub.c.status == "COMPLETED", sub.c.telemetry_status == "complete"),
+        func.count().filter(sub.c.telemetry_status == "incomplete"),
+        func.count().filter(or_(sub.c.telemetry_status.is_(None), sub.c.telemetry_status == "open")),
+    )).one()
+    executions = tool_execution_totals(session, list(session.scalars(select(sub.c.id))))
     running_q = select(func.count()).select_from(Trace).where(Trace.status == "RUNNING")
     if agent_id:
         running_q = running_q.where(Trace.agent_id == agent_id)
@@ -157,12 +233,18 @@ def overview(session: Session, agent_id: str | None = "research_agent") -> dict[
                func.count().filter(sub.c.status != "COMPLETED"))
         .group_by("d").order_by("d")).all()
     recent = list(session.scalars(base.order_by(Trace.started_at.desc()).limit(8)))
+    rt = tool_execution_stats(session, [t.id for t in recent])
     exps = list(session.scalars(select(Experiment).order_by(Experiment.created_at.desc()).limit(5)))
     return {
         "agent_id": agent_id,
         "total_executions": total, "completed": ok, "failed": failed, "running": session.scalar(running_q) or 0,
         "success_rate": (ok / total) if total else None, "failure_rate": (failed / total) if total else None,
         "completed_with_issues": with_errors, "synthetic_fault_runs": synthetic,
+        # M1 PR 4 (additive). Completion is not task correctness, and complete telemetry means no *known* gaps, not
+        # proof that an agent disclosed everything. Built-in in-process runs do not track telemetry (unknown).
+        "completed_with_complete_telemetry": ok_complete,
+        "telemetry": {"incomplete": tel_incomplete, "unknown": tel_unknown, "of": total},
+        "tool_executions": executions,
         "latency_ms": {"avg": avg, "p50": p50, "p95": p95},
         "tool_calls": tools or 0, "llm_calls": llms or 0,
         "tokens": {"input": tin, "output": tout},
@@ -171,7 +253,7 @@ def overview(session: Session, agent_id: str | None = "research_agent") -> dict[
         "span_issue_distribution": [{"category": c or "unknown", "count": n} for c, n in span_issues],
         "eval_failure_distribution": [{"category": c, "count": n} for c, n in eval_fail],
         "daily": [{"date": d.date().isoformat(), "executions": n, "failed": f} for d, n, f in daily],
-        "recent": [trace_summary(t) for t in recent],
+        "recent": [trace_summary(t, None, rt.get(t.id)) for t in recent],
         "recent_experiments": [{"experiment_id": e.id, "name": e.name, "status": e.status, "mode": e.mode,
                                 "baseline_label": e.baseline_label, "candidate_label": e.candidate_label,
                                 "verdict": (e.comparison or {}).get("verdict"), "created_at": e.created_at}

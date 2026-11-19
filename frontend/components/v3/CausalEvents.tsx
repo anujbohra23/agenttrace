@@ -12,7 +12,25 @@ function val(v: unknown): string {
   return typeof v === "object" ? JSON.stringify(v).slice(0, 80) : String(v);
 }
 
-export default function CausalEvents({ traceId, onSpan }: { traceId: string; onSpan?: (id: string) => void }) {
+type ReportedMetric = TraceEvents["metrics"][number];
+
+/** An agent-reported metric/evaluation. M1 PR 4: on a trace with incomplete telemetry a reported pass is a claim that
+ *  cannot be scored (AD-16), so it is never shown as a green pass. */
+export function ReportedMetricBadge({ m, telemetryStatus }: { m: ReportedMetric; telemetryStatus?: string | null }) {
+  const unscorable = m.passed === true && telemetryStatus === "incomplete";
+  const tone = m.passed === false ? "bad" : unscorable ? "warn" : m.passed ? "ok" : "neutral";
+  return (
+    <Badge tone={tone}>
+      <span title={unscorable ? "reported by the agent on a trace with incomplete telemetry: not scorable" : undefined}>
+        {m.name}{m.value !== null ? ` = ${m.value}${m.unit ? " " + m.unit : ""}` : ""}
+        {m.passed !== null ? (m.passed ? " ✓" : " ✗") : ""}{unscorable ? " (not scorable)" : ""}
+      </span>
+    </Badge>
+  );
+}
+
+export default function CausalEvents({ traceId, onSpan, telemetryStatus }: { traceId: string; onSpan?: (id: string) => void;
+  telemetryStatus?: string | null }) {
   const { data } = useResource(() => api.get<TraceEvents>(`/v3/traces/${traceId}/events`), [traceId]);
   if (!data) return null;
   const empty = !data.tool_calls.length && !data.handoffs.length && !data.state_transitions.length && !data.metrics.length && !data.links.length && !data.incoming_links.length;
@@ -53,7 +71,7 @@ export default function CausalEvents({ traceId, onSpan }: { traceId: string; onS
               {x.changes.map((c) => <span key={c.field} className="mr-2 font-mono text-muted">{c.field}: {val(c.before)} → {val(c.after)}</span>)}</li>))}</ul></div>}
         {data.metrics.length > 0 && <div>
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Agent-reported metrics &amp; evaluations</div>
-          <div className="flex flex-wrap gap-1.5">{data.metrics.map((m) => <Badge key={m.id} tone={m.passed === false ? "bad" : m.passed ? "ok" : "neutral"}>{m.name}{m.value !== null ? ` = ${m.value}${m.unit ? " " + m.unit : ""}` : ""}{m.passed !== null ? (m.passed ? " ✓" : " ✗") : ""}</Badge>)}</div></div>}
+          <div className="flex flex-wrap gap-1.5">{data.metrics.map((m) => <ReportedMetricBadge key={m.id} m={m} telemetryStatus={telemetryStatus} />)}</div></div>}
         {data.links.some((l) => !l.to_trace_id) && <div>
           <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-faint">Node transitions &amp; retries (from LangGraph callbacks)</div>
           <ol className="space-y-0.5 text-xs">{data.links.filter((l) => !l.to_trace_id).map((l) => {
