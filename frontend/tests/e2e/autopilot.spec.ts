@@ -50,8 +50,9 @@ test("configuration history shows the active version and audit log", async ({ pa
 // These mutate the active configuration; run deliberately: E2E_PROMOTION=approve, then E2E_PROMOTION=rollback.
 test("human approval promotes the recommended configuration", async ({ page, request }) => {
   test.skip(process.env.E2E_PROMOTION !== "approve", "set E2E_PROMOTION=approve");
-  const jobs = (await (await request.get(`${API}/autopilot/jobs?status=AWAITING_REVIEW`)).json()).items;
-  test.skip(jobs.length === 0, "needs a job awaiting review");
+  const jobs = ((await (await request.get(`${API}/autopilot/jobs?status=AWAITING_REVIEW`)).json()).items as
+    { job_id: string; promotability?: { promotable: boolean } | null }[]).filter((j) => j.promotability?.promotable === true);
+  test.skip(jobs.length === 0, "needs a promotable job awaiting review");
   const before = await (await request.get(`${API}/agents/research_agent/active-configuration`)).json();
   page.on("dialog", (d) => d.accept());
   await page.goto(`/autopilot/jobs/${jobs[0].job_id}`);

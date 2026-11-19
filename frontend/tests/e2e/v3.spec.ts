@@ -77,8 +77,9 @@ test("optimization runs in the background with live progress and can be cancelle
 
 test("eligible refund optimization is approvable in the UI and rollback is offered (no clicks that change state)", async ({ page, request }) => {
   const jobs = (await (await request.get("/api/v3/optimizations?agent_id=refund_agent")).json()).items as
-    { job_id: string; status: string; recommendation: { release?: { deployment: string } } | null }[];
-  const eligible = jobs.find((j) => j.status === "AWAITING_REVIEW" && j.recommendation?.release?.deployment === "ELIGIBLE");
+    { job_id: string; status: string; promotability?: { promotable: boolean } | null }[];
+  // M1 PR 4: approvable = what the backend's approval checks allow now (an ELIGIBLE decision can be stale)
+  const eligible = jobs.find((j) => j.status === "AWAITING_REVIEW" && j.promotability?.promotable === true);
   test.skip(!eligible, "run scripts/v3_eligible_demo.py --apply first");
   await page.goto(`/optimize?job=${eligible!.job_id}`);
   await expect(page.getByText("Eligible for promotion")).toBeVisible();
@@ -123,4 +124,17 @@ test("external LangGraph agent: hierarchy, tool errors, retries, policy FAIL and
 
   await page.goto("/agents/external_react_agent");
   await expect(page.getByText("observe").first()).toBeVisible();
+});
+
+test("a stale recommendation is shown as not promotable and cannot be approved (no clicks that change state)", async ({ page, request }) => {
+  const jobs = (await (await request.get("/api/v3/optimizations")).json()).items as
+    { job_id: string; status: string; promotability?: { promotable: boolean; stale: boolean; code: string | null; message: string | null } | null }[];
+  const stale = jobs.find((j) => j.status === "AWAITING_REVIEW" && j.promotability?.stale);
+  test.skip(!stale, "needs an awaiting-review recommendation that can no longer be promoted");
+  await page.goto(`/optimize?job=${stale!.job_id}`);
+  await expect(page.getByText(/Not promotable \(stale recommendation\):/)).toBeVisible();
+  await expect(page.getByText(`[${stale!.promotability!.code}]`)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approve & promote/ })).toBeDisabled();
+  await page.goto("/optimize");
+  await expect(page.getByText("stale · not promotable").first()).toBeVisible();
 });

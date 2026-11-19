@@ -36,11 +36,13 @@ export default function OverviewPage() {
         <>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
             <Stat label="Executions" value={int(data.total_executions)} hint={data.running ? `${data.running} running now` : `${data.synthetic_fault_runs} synthetic-fault runs`} icon={<Activity className="h-3.5 w-3.5" />} />
-            <Stat label="Success rate" value={pct(data.success_rate, 1)} tone="ok" hint={`${data.completed} completed`} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
-            <Stat label="Failure rate" value={pct(data.failure_rate, 1)} tone={data.failed ? "bad" : undefined} hint={`${data.failed} failed · ${data.completed_with_issues} with span issues`} icon={<AlertTriangle className="h-3.5 w-3.5" />} />
-            <Stat label="Avg latency" value={ms(data.latency_ms.avg)} hint={`p50 ${ms(data.latency_ms.p50)}`} icon={<Clock className="h-3.5 w-3.5" />} />
-            <Stat label="p95 latency" value={ms(data.latency_ms.p95)} hint="end-to-end" icon={<Clock className="h-3.5 w-3.5" />} />
-            <Stat label="Tool calls" value={int(data.tool_calls)} hint={`${int(data.llm_calls)} LLM calls`} icon={<Wrench className="h-3.5 w-3.5" />} />
+            {/* M1 PR 4: completion is not task correctness; complete telemetry means no known gaps, not full disclosure. */}
+            <Stat label="Completed" value={pct(data.success_rate, 1)} tone="ok" hint={`${data.completed} of ${data.total_executions} runs finished without an execution error (not a correctness measure)`} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
+            <Stat label="Completed · complete telemetry" value={int(data.completed_with_complete_telemetry ?? 0)}
+              hint={data.telemetry ? `${data.telemetry.incomplete} incomplete · ${data.telemetry.unknown} unknown (built-in runs don't track telemetry)` : "unknown"} icon={<CheckCircle2 className="h-3.5 w-3.5" />} />
+            <Stat label="Failure rate" value={pct(data.failure_rate, 1)} tone={data.failed ? "bad" : undefined} hint={`${data.failed} failed · ${data.completed_with_issues} with error spans`} icon={<AlertTriangle className="h-3.5 w-3.5" />} />
+            <Stat label="Latency avg" value={ms(data.latency_ms.avg)} hint={`p50 ${ms(data.latency_ms.p50)} · p95 ${ms(data.latency_ms.p95)}`} icon={<Clock className="h-3.5 w-3.5" />} />
+            <Stat label="Tool executions" value={int(data.tool_executions?.total ?? data.tool_calls)} hint={data.tool_executions ? `${int(data.tool_executions.failed)} failed · ${int(data.tool_calls)} tool spans · ${int(data.llm_calls)} LLM calls` : `${int(data.llm_calls)} LLM calls`} icon={<Wrench className="h-3.5 w-3.5" />} />
           </div>
 
           <div className="mt-5 grid gap-5 lg:grid-cols-3">

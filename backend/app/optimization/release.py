@@ -218,26 +218,37 @@ class PromotionBlocked(Exception):
         self.code, self.message, self.decision_id = code, message, decision_id
 
 
-def guard_promotion(s: Session, agent_id: str, version_id: str, *, active_version_id: str | None) -> None:
-    """Refuse to activate ``version_id`` for a release-gated agent unless a decision exists that is ELIGIBLE,
-    was measured against the currently active version, under the agent's current release policy."""
+def release_gate_status(s: Session, agent_id: str, version_id: str, *,
+                        active_version_id: str | None) -> PromotionBlocked | None:
+    """Read-only: why the release gates refuse activating ``version_id`` now, or None if they allow it (or the agent
+    is not release-gated). The single implementation behind ``guard_promotion`` (enforcement) and
+    ``job_promotability`` (display), so the two cannot diverge (M1 PR 4)."""
     from app.optimization import registry as adapters
 
     policy = adapters.release_policy(agent_id)
     if policy is None:  # agent is not release-gated (e.g. research agent: V2 promotion policy applies)
-        return
+        return None
     d = s.scalar(select(ReleaseGateDecision).where(ReleaseGateDecision.agent_id == agent_id,
                                                    ReleaseGateDecision.candidate_version_id == version_id)
                  .order_by(ReleaseGateDecision.created_at.desc()))
     if d is None:
-        raise PromotionBlocked("release_gate_missing", "promotion blocked: this version has no release-gate "
-                               "evaluation; run an optimization job that evaluates it")
+        return PromotionBlocked("release_gate_missing", "promotion blocked: this version has no release-gate "
+                                "evaluation; run an optimization job that evaluates it")
     if d.deployment != "ELIGIBLE":
-        raise PromotionBlocked("release_gate_blocked", f"promotion blocked: release gates say {d.label} "
-                               f"(safety {d.safety}, quality {d.quality}): {'; '.join(d.reasons)}", d.id)
+        return PromotionBlocked("release_gate_blocked", f"promotion blocked: release gates say {d.label} "
+                                f"(safety {d.safety}, quality {d.quality}): {'; '.join(d.reasons)}", d.id)
     if d.policy_hash != policy.content_hash():
-        raise PromotionBlocked("release_policy_changed", "promotion blocked: the release policy changed since this "
-                               "evaluation; re-run the optimization", d.id)
+        return PromotionBlocked("release_policy_changed", "promotion blocked: the release policy changed since this "
+                                "evaluation; re-run the optimization", d.id)
     if d.baseline_version_id != active_version_id:
-        raise PromotionBlocked("release_baseline_changed", "promotion blocked: the evaluation was measured against "
-                               "a different active configuration; re-run against the current version", d.id)
+        return PromotionBlocked("release_baseline_changed", "promotion blocked: the evaluation was measured against "
+                                "a different active configuration; re-run against the current version", d.id)
+    return None
+
+
+def guard_promotion(s: Session, agent_id: str, version_id: str, *, active_version_id: str | None) -> None:
+    """Refuse to activate ``version_id`` for a release-gated agent unless a decision exists that is ELIGIBLE,
+    was measured against the currently active version, under the agent's current release policy."""
+    blocked = release_gate_status(s, agent_id, version_id, active_version_id=active_version_id)
+    if blocked is not None:
+        raise blocked

@@ -121,8 +121,10 @@ def release_decisions(agent_id: str, db: Session = Depends(get_db, scope="functi
     return {"adapter": adapters.describe(agent_id), "items": [decision_json(d) for d in rows]}
 
 
-def _job(j: AutopilotJob) -> dict[str, Any]:
-    return {"job_id": j.id, "agent_id": j.agent_id, "status": j.status, "decision": j.decision, "stage": j.stage,
+def _job(j: AutopilotJob, db: Session | None = None) -> dict[str, Any]:
+    from app.api.routes_autopilot import promotability_json
+
+    return {"promotability": promotability_json(db, j) if db is not None else None,"job_id": j.id, "agent_id": j.agent_id, "status": j.status, "decision": j.decision, "stage": j.stage,
             "owner": j.owner, "progress": j.progress or {}, "cancel_requested_at": j.cancel_requested_at.isoformat()
             if j.cancel_requested_at else None, "started_at": j.started_at.isoformat() if j.started_at else None,
             "source_trace_id": j.source_trace_id, "knobs": j.allowed_dimensions, "baseline_config": j.baseline_config,
@@ -136,7 +138,7 @@ def list_optimizations(agent_id: str | None = None, db: Session = Depends(get_db
     q = select(AutopilotJob).where(AutopilotJob.goal == "v3_reliability").order_by(AutopilotJob.created_at.desc()).limit(50)
     if agent_id:
         q = q.where(AutopilotJob.agent_id == agent_id)
-    return {"items": [_job(j) for j in db.scalars(q)]}
+    return {"items": [_job(j, db) for j in db.scalars(q)]}
 
 
 @router.get("/optimizations/{job_id}")
@@ -147,7 +149,7 @@ def get_optimization(job_id: str, db: Session = Depends(get_db, scope="function"
     cands = db.scalars(select(AutopilotCandidate).where(AutopilotCandidate.job_id == job_id).order_by(AutopilotCandidate.created_at))
     results = db.scalars(select(AutopilotCaseResult).where(AutopilotCaseResult.job_id == job_id).order_by(AutopilotCaseResult.created_at))
     events = db.scalars(select(AutopilotEvent).where(AutopilotEvent.job_id == job_id).order_by(AutopilotEvent.id))
-    return {**_job(j),
+    return {**_job(j, db),
             "candidates": [{"id": c.id, "name": c.name, "role": c.role, "status": c.status, "diff": c.diff, "scores": c.scores,
                             "validation_errors": c.validation_errors} for c in cands],
             "case_results": [{"candidate_id": r.candidate_id, "case_key": r.case_key, "partition": r.partition, "rung": r.rung,

@@ -30,7 +30,15 @@ router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 TERMINAL = ("AWAITING_REVIEW", "COMPLETED", "FAILED")
 
 
-def job_json(j: AutopilotJob, t: Trace | None = None, full: bool = False) -> dict[str, Any]:
+def promotability_json(db: Session, j: AutopilotJob) -> dict[str, Any]:
+    """M1 PR 4: the same read-only check approve_job enforces (the UI shows Approve only when promotable)."""
+    from app.autopilot.review import job_promotability
+
+    return job_promotability(db, j).json()
+
+
+def job_json(j: AutopilotJob, t: Trace | None = None, full: bool = False,
+             promotability: dict[str, Any] | None = None) -> dict[str, Any]:
     d = {"job_id": j.id, "agent_id": j.agent_id, "status": j.status, "stage": j.stage, "goal": j.goal,
          "source_trace_id": j.source_trace_id, "source_execution_id": j.source_execution_id,
          "target_case_key": j.target_case_key, "decision": j.decision, "allowed_dimensions": j.allowed_dimensions,
@@ -38,7 +46,7 @@ def job_json(j: AutopilotJob, t: Trace | None = None, full: bool = False) -> dic
          "baseline_version_id": j.baseline_version_id, "optimizer_trace_id": j.optimizer_trace_id,
          "family": (j.diagnosis or {}).get("family"), "review": j.review, "error_message": j.error_message,
          "created_at": j.created_at, "started_at": j.started_at, "finished_at": j.finished_at,
-         "question": t.input_preview if t else None}
+         "question": t.input_preview if t else None, "promotability": promotability}
     if full:
         d.update({"baseline_config": j.baseline_config, "diagnosis": j.diagnosis, "pareto": j.pareto,
                   "partition_id": j.partition_id})
@@ -81,7 +89,8 @@ def list_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=200), o
     if status:
         q = q.where(AutopilotJob.status == status)
     rows = db.execute(q.order_by(AutopilotJob.created_at.desc()).limit(limit).offset(offset)).all()
-    return {"items": [job_json(j, t) for j, t in rows], "limit": limit, "offset": offset}
+    return {"items": [job_json(j, t, promotability=promotability_json(db, j)) for j, t in rows], "limit": limit,
+            "offset": offset}
 
 
 def _get(db: Session, job_id: str) -> AutopilotJob:
@@ -94,7 +103,7 @@ def _get(db: Session, job_id: str) -> AutopilotJob:
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     j = _get(db, job_id)
-    return job_json(j, db.get(Trace, j.source_trace_id), full=True)
+    return job_json(j, db.get(Trace, j.source_trace_id), full=True, promotability=promotability_json(db, j))
 
 
 @router.get("/jobs/{job_id}/events")

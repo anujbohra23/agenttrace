@@ -14,7 +14,7 @@ export default function TraceTable({ traces, compact = false }: { traces: TraceS
         <thead className="border-b border-line">
           <tr>
             <Th>Run</Th><Th>Status</Th>{!compact && <Th>Agent</Th>}{!compact && <Th>Strategy</Th>}<Th className="text-right">Duration</Th>
-            {!compact && <Th>Model</Th>}<Th className="text-right">Tools</Th><Th>Evaluation</Th><Th>Started</Th>
+            {!compact && <Th>Model</Th>}<Th className="text-right"><span title="top-level tool executions (nested tool spans are not counted twice)">Tool runs</span></Th><Th>Evaluation</Th><Th>Started</Th>
           </tr>
         </thead>
         <tbody className="divide-y divide-line">
@@ -37,14 +37,15 @@ export default function TraceTable({ traces, compact = false }: { traces: TraceS
                 <div className="flex flex-col items-start gap-1">
                   <StatusBadge status={t.status} />
                   {t.error_category && <span className="text-[11px] text-bad">{label(t.error_category)}</span>}
-                  {!t.error_category && t.error_span_count > 0 && <span className="inline-flex items-center gap-1 text-[11px] text-warn"><AlertTriangle className="h-3 w-3" />{t.error_span_count} issue{t.error_span_count > 1 ? "s" : ""}</span>}
+                  {!t.error_category && t.error_span_count > 0 && <span className="inline-flex items-center gap-1 text-[11px] text-warn"><AlertTriangle className="h-3 w-3" />{t.error_span_count} error span{t.error_span_count > 1 ? "s" : ""}</span>}
+                  {t.telemetry_status === "incomplete" && <span className="text-[11px] text-warn" title="AD-16: known telemetry gaps; PASS findings become UNKNOWN">telemetry incomplete</span>}
                 </div>
               </Td>
               {!compact && <Td className="text-muted">{t.agent_id.replace(/_/g, " ")}</Td>}
               {!compact && <Td className="text-muted">{label(t.retrieval_strategy)}</Td>}
               <Td className="text-right tabular-nums">{ms(t.duration_ms)}</Td>
               {!compact && <Td className="text-xs text-muted">{t.model_name ?? "—"}</Td>}
-              <Td className="text-right tabular-nums text-muted">{t.tool_call_count}</Td>
+              <Td className="text-right tabular-nums text-muted"><span title={`${t.tool_call_count} tool span(s)`}>{t.tool_execution_count ?? t.tool_call_count}</span></Td>
               <Td>{t.evaluation ? <OutcomeBadge passed={t.evaluation.passed} correctness={t.evaluation.correctness} /> : <span className="text-xs text-faint">—</span>}</Td>
               <Td className="whitespace-nowrap text-xs text-muted" >{ago(t.started_at)}</Td>
             </tr>

@@ -62,6 +62,14 @@ export interface TraceSummary {
   /** AD-16: open | complete | incomplete; null for traces recorded before integrity tracking. */
   telemetry_status?: string | null; telemetry_issues?: { kind?: string; count?: number }[] | null;
   config_version?: { label: string; basis: string; version_id: string | null } | null;
+  /** M1 PR 4: top-level tool executions (a tool span with no tool-kind ancestor); tool_call_count counts spans. */
+  tool_execution_count?: number | null; failed_tool_execution_count?: number | null; nested_tool_call_count?: number | null;
+}
+
+/** M1 PR 4: the backend's read-only answer to "can this recommendation be approved now?" (same checks as approval). */
+export interface Promotability {
+  promotable: boolean; code: string | null; message: string | null; release_decision_id: string | null;
+  candidate_version_id: string | null; stale: boolean;
 }
 
 export interface Span {
@@ -212,6 +220,8 @@ export interface Overview {
   total_executions: number; completed: number; failed: number; running: number; success_rate: number | null;
   failure_rate: number | null; completed_with_issues: number; synthetic_fault_runs: number;
   latency_ms: { avg: number | null; p50: number | null; p95: number | null }; tool_calls: number; llm_calls: number;
+  completed_with_complete_telemetry?: number; telemetry?: { incomplete: number; unknown: number; of: number };
+  tool_executions?: { total: number; failed: number; nested_tool_spans: number };
   tokens: { input: number | null; output: number | null };
   model_usage: { model: string; traces: number; llm_calls: number }[];
   failure_distribution: { category: string; count: number }[];
@@ -269,6 +279,7 @@ export interface AutopilotJob {
       retrieval?: Record<string, number | null>; correctness_detail?: { missing_groups?: string[][] } };
     reconstruction_replay_id?: string; reconstruction?: Record<string, unknown> } | null;
   pareto?: Pareto | null;
+  promotability?: Promotability | null;
 }
 
 export interface Pareto {
@@ -350,10 +361,14 @@ export interface AgentReg {
 export interface Ratio { count: number; of: number }
 export interface AgentOverview {
   registration: AgentReg;
-  runs: { total: number; finished_sample: number; success: Ratio; failed: Ratio; with_span_errors: Ratio };
+  runs: { total: number; finished_sample: number; success: Ratio; failed: Ratio; with_span_errors: Ratio;
+    completed?: Ratio; completed_with_complete_telemetry?: Ratio;
+    telemetry?: { complete: number; incomplete: number; unknown: number; of: number } };
   latency_ms: { p50: number | null; p95: number | null; n: number };
-  tool_calls: { total: number; errors: number; writes: number };
-  evaluations: { recorded: number; passed: number; failed: number };
+  tool_calls: { total: number; errors: number; writes: number; executions?: number; failed_executions?: number;
+    nested_tool_spans?: number };
+  evaluations: { recorded: number; passed: number; failed: number; scorable?: { passed: number; failed: number };
+    not_scorable?: { count: number; reported_passed: number; reason: string }; telemetry_unknown?: number };
   recent: (TraceSummary & { config_version?: ConfigVersionLabel })[];
   config_versions: { version: number; version_id: string; source: string; created_at: string }[];
   note: string;
@@ -443,6 +458,7 @@ export interface OptJob {
     optimization?: { baseline: number; finalist: number; n: number }; candidates_evaluated?: number };
   review: { action: string; actor: string; reason: string | null; at: string } | null; created_at: string; finished_at: string | null;
   budget_used?: Record<string, number>;
+  promotability?: Promotability | null;
 }
 export interface OptEvents { job_id: string; status: string; stage: string | null; decision: string | null; progress: OptJob["progress"];
   events: { id: number; stage: string; kind: string; message: string; at: string }[] }
