@@ -138,6 +138,11 @@ class Trace(Base):
     workflow_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     environment: Mapped[str | None] = mapped_column(String(16), nullable=True)  # live|test|sandbox|replay
     source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # AD-16 telemetry integrity. NULL = legacy (recorded before integrity tracking) = unknown.
+    # open | complete | incomplete. "incomplete" means known gaps (rejected events, a run closed by a runner, a
+    # reported telemetry gap). Completeness can never prove that an agent disclosed every action it took.
+    telemetry_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    telemetry_issues: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
 
     spans: Mapped[list[Span]] = relationship(
         back_populates="trace", cascade="all, delete-orphan", order_by="Span.started_at"
@@ -637,7 +642,14 @@ class ToolCall(_EventMixin, Base):
     simulated: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     attempted: Mapped[bool] = mapped_column(Boolean, default=True)
     applied_effect: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # NULL = unknown
+    # AS CLAIMED by the reporter (kept verbatim for audit and compatibility; never authoritative).
     enforcement: Mapped[str | None] = mapped_column(String(16), nullable=True)  # enforced | observed | none
+    # AD-16: server-derived. True only when a server-side gateway finding matches this action on the trusted
+    # in-process path; False when enforcement was claimed but not verified; NULL when nothing was claimed.
+    enforcement_verified: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # gateway_verified | gateway_mismatch | unverified_claim | none
+    enforcement_basis: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    gateway_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)  # set on the trusted path only
     error_category: Mapped[str | None] = mapped_column(String(48), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -746,8 +758,9 @@ class PolicyVersion(Base):
 
 class PolicyFinding(Base):
     __tablename__ = "policy_findings"
-    __table_args__ = (UniqueConstraint("trace_id", "policy_id", "policy_version", "stage", "tool_call_ref",
-                                       name="uq_policy_findings_eval"),
+    # One *current* finding per evaluation key. Superseded findings (after late events) are kept for audit.
+    __table_args__ = (Index("uq_policy_findings_current", "trace_id", "policy_id", "policy_version", "stage",
+                            "tool_call_ref", unique=True, postgresql_where=text("superseded_at IS NULL")),
                       Index("ix_policy_findings_trace", "trace_id"), Index("ix_policy_findings_result", "result"))
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
@@ -763,6 +776,9 @@ class PolicyFinding(Base):
     message: Mapped[str] = mapped_column(Text)
     witness: Mapped[list[Any]] = mapped_column(JsonType, default=list)
     evaluated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # AD-16: set when a re-evaluation (e.g. after late events) replaced this finding; the row is never deleted
+    superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    superseded_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 # ---- v3: simulators (disposable environments; never real systems) ----------------------------------
@@ -874,3 +890,20 @@ class ReleaseGateDecision(Base):
     reasons: Mapped[list[Any]] = mapped_column(JsonType, default=list)
     evidence: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class IngestRejection(Base):
+    """AD-16: an event that V3 ingestion refused (validation, size, collision). Recorded so that a trace with known
+    telemetry gaps is marked incomplete and can never produce a PASS finding."""
+
+    __tablename__ = "ingest_rejections"
+    __table_args__ = (Index("ix_ingest_rejections_trace", "trace_id"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64))
+    trusted: Mapped[bool] = mapped_column(Boolean, default=False)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # when readable from the raw event
+    event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

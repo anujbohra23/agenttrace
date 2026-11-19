@@ -59,6 +59,8 @@ export interface TraceSummary {
   cost_usd: number | null; synthetic_fault: string | null; experiment_id: string | null; eval_run_id: string | null;
   retrieval_strategy: string | null; evaluation: EvalOutcome | null;
   environment?: string | null; source?: string | null; workflow_id?: string | null;
+  /** AD-16: open | complete | incomplete; null for traces recorded before integrity tracking. */
+  telemetry_status?: string | null; telemetry_issues?: { kind?: string; count?: number }[] | null;
   config_version?: { label: string; basis: string; version_id: string | null } | null;
 }
 
@@ -360,7 +362,11 @@ export interface AgentOverview {
 export interface TraceEvents {
   tool_calls: { id: string; span_id: string | null; agent_id: string | null; tool_name: string; effect: string;
     arguments: Record<string, unknown>; result: unknown; status: string; attempt: number; idempotency_key: string | null;
-    simulated: boolean | null; attempted: boolean; applied_effect: boolean | null; enforcement: string | null;
+    simulated: boolean | null; attempted: boolean; applied_effect: boolean | null;
+    /** As claimed by the reporter. Never authoritative (AD-16). */
+    enforcement: string | null;
+    /** Server-derived: true only when a server-side gateway decision matches this action. */
+    enforcement_verified?: boolean | null; enforcement_basis?: string | null; gateway_ref?: string | null;
     error_category: string | null; started_at: string | null }[];
   handoffs: { id: string; from_agent: string; to_agent: string; from_span_id: string | null; to_span_id: string | null;
     payload_schema: string | null; fields: { name: string; value: unknown; unit: string | null; source_ref: string | null }[];

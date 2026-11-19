@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
                          error=RunError(category=type(exc).__name__, message=str(exc)[:500]))
     report = client.flush()
     # any failed batch, dropped event or event rejected by ingest means the persisted evidence is incomplete
-    if report.batches_failed or client.dropped_events or report.errors:
+    if not report.complete or client.dropped_events or report.errors:
         out = out.model_copy(update={"delivery_failed": True})
     _write(a.result, out.model_dump_json())
     return 0

@@ -2,17 +2,27 @@
 out-of-order tolerance (placeholder runs, orphan spans allowed), late-event marking.
 
 Ingested content is data. Nothing in an event is ever executed or used as an instruction.
+
+Trust (AD-16): whether a batch is trusted is decided by the *caller* (``trusted=True`` only from the server's own
+in-process recorder), never by anything in the request. Untrusted batches cannot use reserved source names, never
+get verified enforcement, and always get posthoc policy evaluation. Enforcement values reported by clients are
+stored verbatim as *claims*; ``enforcement_verified`` is derived by the server from its own gateway findings.
+
+Integrity (AD-16): rejected events are recorded, and a trace with known telemetry gaps is marked ``incomplete``.
+Its posthoc findings can then never be PASS (they become UNKNOWN); a FAIL supported by valid evidence stays FAIL.
+Completeness only means "no known gaps": it cannot prove that an agent disclosed every action it took.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -21,6 +31,8 @@ from app.db.models import (
     Agent,
     Handoff,
     IngestLedger,
+    IngestRejection,
+    PolicyFinding,
     RunMetric,
     Span,
     StateTransition,
@@ -39,7 +51,21 @@ MAX_EVENTS = 1000
 MAX_EVENT_BYTES = 64_000
 _adapter: TypeAdapter[Any] = TypeAdapter(V3Event)
 _RUN_STATUS = {"running": TraceStatus.RUNNING, "completed": TraceStatus.COMPLETED, "failed": TraceStatus.FAILED,
-               "cancelled": TraceStatus.FAILED, "unknown": TraceStatus.RUNNING}
+               "cancelled": TraceStatus.FAILED, "timed_out": TraceStatus.TIMED_OUT, "unknown": TraceStatus.RUNNING}
+TERMINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "timed_out")
+# Source names reserved for the server itself. Untrusted callers (HTTP) may never use them (AD-16).
+RESERVED_SOURCE = re.compile(r"^(in_process|agenttrace\.|server:)")  # in_process, in_process_v1v2, ...
+TELEMETRY_GAP_METRIC = "agenttrace.telemetry_gap"  # a client may report its own gaps: it can only lower trust
+_HEX32 = re.compile(r"^[0-9a-f]{32}$")
+
+
+def is_reserved_source(name: str) -> bool:
+    return bool(RESERVED_SOURCE.match(name))
+
+
+def server_owned(tr: Trace) -> bool:
+    """A trace recorded by AgentTrace itself (built-in agents, executions): untrusted clients may not add to it."""
+    return bool(tr.execution_id) or (tr.source is not None and is_reserved_source(tr.source))
 _SPAN_STATUS = {"running": SpanStatus.RUNNING, "ok": SpanStatus.OK, "error": SpanStatus.ERROR,
                 "cancelled": SpanStatus.ERROR, "unknown": SpanStatus.RUNNING}
 OTEL_GENAI = {"gen_ai.usage.input_tokens": "input_tokens", "gen_ai.usage.output_tokens": "output_tokens",
@@ -81,7 +107,59 @@ def _ledger(s: Session, source: str, ev: Any, raw: dict[str, Any], late: bool) -
     return "new"
 
 
-def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str, events: list[dict[str, Any]]) -> dict[str, Any]:
+def _record_rejection(s: Session, *, source: str, trusted: bool, raw: Any, reason: str) -> str | None:
+    """Persist a refused event. Returns its trace id when one is readable from the raw event."""
+    raw_d = raw if isinstance(raw, dict) else {}
+    tid_raw = raw_d.get("trace_id")
+    tid = tid_raw if isinstance(tid_raw, str) and _HEX32.match(tid_raw) else None
+    eid = raw_d.get("event_id") if isinstance(raw_d.get("event_id"), str) else None
+    etype = raw_d.get("type") if isinstance(raw_d.get("type"), str) else None
+    s.add(IngestRejection(id=new_id(), source=source, trusted=trusted, trace_id=tid,
+                          event_id=eid[:64] if eid else None, event_type=etype[:32] if etype else None,
+                          reason=reason[:1000], received_at=datetime.now(UTC)))
+    return tid
+
+
+def _add_issue(tr: Trace, issue: dict[str, Any]) -> None:
+    issues = list(tr.telemetry_issues or [])
+    if issue not in issues:
+        issues.append(issue)
+    tr.telemetry_issues = issues
+
+
+def _refresh_telemetry(s: Session, tr: Trace) -> None:
+    """open while running; complete when terminal with no known gaps; incomplete (sticky) with any known gap."""
+    issues = [i for i in (tr.telemetry_issues or []) if i.get("kind") != "rejected_events"]
+    n = s.scalar(select(func.count()).select_from(IngestRejection).where(IngestRejection.trace_id == tr.id)) or 0
+    if n:
+        issues.append({"kind": "rejected_events", "count": int(n)})
+    tr.telemetry_issues = issues or None
+    tr.telemetry_status = "incomplete" if issues else ("open" if tr.status == "RUNNING" else "complete")
+
+
+def _verify_enforcement(s: Session, ev: Any, gateway_ref: str | None) -> tuple[bool | None, str]:
+    """Server-derived enforcement for one tool action. ``gateway_ref`` is non-None only on the trusted path.
+
+    Verified only if a server-written, current preflight finding with that reference exists on the same trace and
+    its decision is consistent with the action (blocked <=> some DENY; otherwise no DENY)."""
+    if gateway_ref is not None:
+        decisions = list(s.scalars(select(PolicyFinding.decision).where(
+            PolicyFinding.trace_id == ev.trace_id, PolicyFinding.stage == "preflight",
+            PolicyFinding.enforced.is_(True), PolicyFinding.tool_call_ref == gateway_ref,
+            PolicyFinding.superseded_at.is_(None))))
+        if decisions and ((ev.status == "blocked") == ("DENY" in decisions)):
+            return True, "gateway_verified"
+        return False, "gateway_mismatch"
+    if ev.enforcement == "enforced":
+        return False, "unverified_claim"
+    return None, "none"
+
+
+def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str, events: list[dict[str, Any]],
+                 trusted: bool = False) -> dict[str, Any]:
+    """Apply a batch. ``trusted`` is set only by server-side callers (the in-process recorder), never from a request."""
+    if not trusted and is_reserved_source(source):
+        raise IngestBatchError(f"source name {source!r} is reserved for AgentTrace itself")
     if not schema_version.startswith("3."):
         raise IngestBatchError(f"unsupported schema_version {schema_version!r}; this endpoint accepts 3.x "
                                "(use /api/ingest/traces for v2 SDK payloads)")
@@ -89,22 +167,40 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
         raise IngestBatchError(f"batch too large ({len(events)} > {MAX_EVENTS} events)")
     _ensure_agent(s, agent_id)
     res: dict[str, Any] = {"accepted": 0, "duplicates": 0, "collisions": [], "rejected": [], "late": 0,
-                           "ignored_fields": 0, "traces": set()}
+                           "ignored_fields": 0, "traces": set(), "untrusted_gateway_refs_ignored": 0}
     touched: set[str] = set()
+    rejected_traces: set[str] = set()
+
+    def reject(raw: Any, reason: str) -> None:
+        tid = _record_rejection(s, source=source, trusted=trusted, raw=raw, reason=reason)
+        if tid:
+            rejected_traces.add(tid)
+
     finished: set[str] = set()  # traces whose terminal run event was applied in this batch
     late_traces: set[str] = set()
     for i, raw in enumerate(events):
         if len(json.dumps(raw, default=str)) > MAX_EVENT_BYTES:
             res["rejected"].append({"index": i, "error": f"event larger than {MAX_EVENT_BYTES} bytes"})
+            reject(raw, f"event larger than {MAX_EVENT_BYTES} bytes")
             continue
         try:
             ev = _adapter.validate_python(raw)
         except ValidationError as exc:
             res["rejected"].append({"index": i, "error": f"{exc.error_count()} validation error(s)",
                                     "details": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()[:3]]})
+            first = exc.errors()[0] if exc.errors() else {"loc": (), "msg": ""}
+            reject(raw, f"validation: {first['loc']} {first['msg']}")
             continue
         known = set(type(ev).model_fields) | {"type"}
         res["ignored_fields"] += len(set(raw) - known)
+        existing = s.get(Trace, ev.trace_id)
+        if not trusted and existing is not None and server_owned(existing):
+            # untrusted events may not be injected into a trace recorded by the server's own trusted path. Recorded
+            # for audit, but it does not mark that trace incomplete (an outsider must not degrade trusted evidence).
+            res["rejected"].append({"index": i, "error": "trace was recorded by AgentTrace itself; untrusted events "
+                                                         "cannot be added to it"})
+            _record_rejection(s, source=source, trusted=trusted, raw=raw, reason="untrusted event for a server-owned trace")
+            continue
         sp = s.begin_nested()
         try:
             tr = _ensure_trace(s, ev.trace_id, getattr(ev, "agent_id", None) or agent_id, source)
@@ -118,17 +214,21 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
                 res["collisions"].append({"index": i, "event_id": ev.event_id,
                                           "error": "same (source, event_id) already ingested with different content"})
                 sp.rollback()
+                reject(raw, "collision: same (source, event_id) already ingested with different content")
                 continue
-            _apply(s, ev, source, agent_id)
+            if not trusted and getattr(ev, "gateway_ref", None):
+                res["untrusted_gateway_refs_ignored"] += 1
+            _apply(s, ev, source, agent_id, trusted=trusted)
             sp.commit()
         except Exception as exc:  # one bad event never poisons the batch
             sp.rollback()
             res["rejected"].append({"index": i, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            reject(raw, f"apply: {type(exc).__name__}: {str(exc)[:200]}")
             continue
         res["accepted"] += 1
         res["late"] += int(late)
         touched.add(ev.trace_id)
-        if ev.type == "run" and ev.status in ("completed", "failed", "cancelled"):
+        if ev.type == "run" and ev.status in TERMINAL_RUN_STATUSES:
             finished.add(ev.trace_id)
         elif late:
             late_traces.add(ev.trace_id)
@@ -138,9 +238,18 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
             agg = store.compute_trace_aggregates(s, tid)
             for k, v in agg.items():
                 setattr(t_row, k, v)
+    if not trusted:  # built-in in-process traces fail loudly on any rejection instead (the recorder raises)
+        s.flush()
+        for tid in touched | rejected_traces:
+            t_row = s.get(Trace, tid)
+            if t_row is not None and not server_owned(t_row):
+                was = t_row.telemetry_status
+                _refresh_telemetry(s, t_row)
+                if was != "incomplete" and t_row.telemetry_status == "incomplete" and tid not in finished:
+                    late_traces.add(tid)  # evidence became known-incomplete after evaluation: re-evaluate
     s.execute(update(Agent).where(Agent.id == agent_id).values(name=Agent.name))
     res["traces"] = sorted(touched)
-    if source != "in_process":  # built-in agents evaluate in their own runners
+    if not trusted:  # every untrusted batch gets posthoc evaluation; built-in agents evaluate in their own runners
         res["policy_evaluation"] = _evaluate_finished(s, finished, late_traces)
     return res
 
@@ -150,21 +259,23 @@ def _evaluate_finished(s: Session, finished: set[str], late_traces: set[str]) ->
     every active posthoc policy over its recorded evidence and open incidents for high/critical FAILs. If
     events arrive after the run already finished and was evaluated, its posthoc findings are recomputed from
     the now more complete evidence (findings are derived data; incidents are deduplicated)."""
-    from sqlalchemy import delete
-
-    from app.db.models import PolicyFinding
     from app.v3.incidents import from_policy_findings
     from app.v3.policy.service import evaluate_trace
 
     out: dict[str, Any] = {}
-    redo = {t for t in late_traces - finished
-            if s.scalar(select(PolicyFinding.id).where(PolicyFinding.trace_id == t, PolicyFinding.stage == "posthoc").limit(1))}
+
+    def current_posthoc(t: str) -> tuple[Any, ...]:
+        return (PolicyFinding.trace_id == t, PolicyFinding.stage == "posthoc", PolicyFinding.enforced.is_(False),
+                PolicyFinding.superseded_at.is_(None))
+
+    redo = {t for t in late_traces - finished if s.scalar(select(PolicyFinding.id).where(*current_posthoc(t)).limit(1))}
     for tid in sorted(finished | redo):
         sp = s.begin_nested()
         try:
-            if tid in redo:
-                s.execute(delete(PolicyFinding).where(PolicyFinding.trace_id == tid, PolicyFinding.stage == "posthoc",
-                                                      PolicyFinding.enforced.is_(False)))
+            # Auditable re-evaluation: earlier posthoc findings are kept and marked superseded, never deleted.
+            # Gateway (preflight) findings and release decisions are never touched.
+            s.execute(update(PolicyFinding).where(*current_posthoc(tid)).values(
+                superseded_at=datetime.now(UTC), superseded_reason="late_events" if tid in redo else "reevaluated"))
             results = evaluate_trace(s, tid)
             tr = s.get(Trace, tid)
             opened = from_policy_findings(s, tid, tr.agent_id if tr else "unknown", results, severities=("critical", "high"))
@@ -179,7 +290,7 @@ def _evaluate_finished(s: Session, finished: set[str], late_traces: set[str]) ->
     return out
 
 
-def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
+def _apply(s: Session, ev: Any, source: str, default_agent: str, *, trusted: bool = False) -> None:
     t = ev.type
     if t == "run":
         _ensure_agent(s, ev.agent_id)
@@ -201,6 +312,15 @@ def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
         attrs = {k: v for k, v in (tr.attributes or {}).items() if k != "placeholder"}
         attrs["v3"] = {"config_version": ev.config_version, "config_hash": ev.config_hash, "status": ev.status}
         tr.attributes = attrs
+        if ev.closed_by:  # someone other than the agent ended the run: known telemetry gap (lowers trust only)
+            _add_issue(tr, {"kind": "closed_by_runner", "status": ev.status})
+        if ev.status in TERMINAL_RUN_STATUSES:
+            # spans still running when the run ends were interrupted (same rule as V1 traces); the applied effect of
+            # every tool call stays exactly as reported (unknown stays unknown)
+            s.execute(update(Span).where(Span.trace_id == ev.trace_id, Span.status == SpanStatus.RUNNING.value)
+                      .values(status=SpanStatus.ERROR.value, error_category="interrupted",
+                              error_message="Span was still running when its run ended.",
+                              ended_at=ev.ended_at or datetime.now(UTC)))
         if ev.parent_traceparent:
             m = TRACEPARENT.match(ev.parent_traceparent)
             assert m is not None
@@ -241,11 +361,14 @@ def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
         s.execute(update(Span).where(Span.id == ev.span_id).values(
             actor=ev.actor, source=source, schema_version="3.0"))
     elif t == "tool_call":
+        gateway_ref = ev.gateway_ref if trusted else None  # a client-supplied gateway reference is never honoured
+        verified, basis = _verify_enforcement(s, ev, gateway_ref)
         s.add(ToolCall(id=new_id(), trace_id=ev.trace_id, span_id=ev.span_id, agent_id=ev.agent_id or default_agent,
                        tool_name=ev.tool_name, tool_version=ev.tool_version, effect=ev.effect,
                        arguments=_safe(ev.arguments) or {}, result=_safe(ev.result), status=ev.status,
                        attempt=ev.attempt, idempotency_key=ev.idempotency_key, simulated=ev.simulated,
                        attempted=ev.attempted, applied_effect=ev.applied_effect, enforcement=ev.enforcement,
+                       enforcement_verified=verified, enforcement_basis=basis, gateway_ref=gateway_ref,
                        error_category=ev.error_category, started_at=ev.started_at, ended_at=ev.ended_at,
                        source=source, event_id=ev.event_id))
     elif t == "handoff":
@@ -270,4 +393,8 @@ def _apply(s: Session, ev: Any, source: str, default_agent: str) -> None:
         s.add(RunMetric(id=new_id(), trace_id=ev.trace_id, span_id=ev.span_id, name=ev.name, kind=ev.type,
                         value=ev.value, unit=ev.unit, passed=ev.passed, details=_safe(ev.details) or {},
                         source=source, event_id=ev.event_id))
+        if ev.name == TELEMETRY_GAP_METRIC:  # a reporter declaring its own telemetry gap (can only lower trust)
+            tr = s.get(Trace, ev.trace_id)
+            if tr is not None:
+                _add_issue(tr, {"kind": "reported_gap", "event_id": ev.event_id, "detail": _safe(ev.details) or {}})
 

@@ -157,3 +157,12 @@ def test_public_sdk_names_are_a_superset() -> None:
               "record_evaluation", "record_handoff", "record_metric", "record_state_transition", "span", "start_span",
               "trace", "trace_run", "trace_tool", "traceparent"}
     assert before <= set(sdk_all) and "tool_action" in sdk_all
+
+
+def test_delivery_report_complete_accounts_for_rejected_events(api) -> None:
+    c = client(api)
+    with trace_run(c, "run", trace_id=TID):
+        c.emit({"type": "tool_call", "event_id": "bad-1", "trace_id": TID, "tool_name": "x", "arguments": [1]})
+    report = c.flush()
+    assert report.ok is True  # unchanged meaning: every batch was delivered
+    assert report.rejected_events == 1 and report.complete is False  # but the telemetry is not complete

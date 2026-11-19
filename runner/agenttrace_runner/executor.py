@@ -98,19 +98,37 @@ def _trace_status(http: httpx.Client, endpoint: str, trace_id: str) -> str | Non
 
 
 def close_trace(ep: Entrypoint, req: RunRequest, s: ExecutorSettings, *, started_at: str, reason: RunError) -> bool:
-    """Send a terminal ``failed`` run event for a trace the child did not close. Returns True if one was sent.
+    """Send a terminal run event for a trace the child did not close. Returns True if the server accepted it.
 
-    It uses the entrypoint's own SDK source name (the server identifies the run by trace id) and a unique event id,
-    so it can never collide with or replace an event the child already delivered.
+    ``status`` is ``timed_out`` for a deadline and ``failed`` otherwise, with ``closed_by="runner"``, so the server
+    marks the trace's telemetry incomplete (AD-16). It uses the entrypoint's own SDK source name (the server identifies
+    the run by trace id) and a unique event id, so it can never collide with or replace an event the child sent.
+    If an older server rejects the newer fields, it falls back to the legacy form (``failed``, no ``closed_by``).
     """
+    base = {"type": "run", "trace_id": req.trace_id, "agent_id": ep.agent_id, "agent_version": ep.agent_version,
+            "name": ep.run_name, "environment": "sandbox", "started_at": started_at, "ended_at": _now(),
+            "input": bounded(req.case.input), "config_version": req.config_hash[:16],
+            "output": {"closed_by": "agenttrace-runner", "reason": reason.category, "message": reason.message}}
+    status = "timed_out" if reason.category == "timeout" else "failed"
     client = V3Client(endpoint=s.endpoint, agent_id=ep.agent_id, source=ep.source, http_client=s.http)
-    client.emit({"type": "run", "event_id": f"run-runner-close-{secrets.token_hex(8)}", "trace_id": req.trace_id,
-                 "agent_id": ep.agent_id, "agent_version": ep.agent_version, "name": ep.run_name,
-                 "environment": "sandbox", "status": "failed", "started_at": started_at, "ended_at": _now(),
-                 "input": bounded(req.case.input), "config_version": req.config_hash[:16],
-                 "output": {"closed_by": "agenttrace-runner", "reason": reason.category, "message": reason.message}})
+    client.emit({**base, "event_id": f"run-runner-close-{secrets.token_hex(8)}", "status": status, "closed_by": "runner"})
     report = client.flush()
-    return report.batches_failed == 0
+    if report.batches_failed == 0 and report.rejected_events:  # pre-AD-16 server: legacy terminal event
+        legacy = V3Client(endpoint=s.endpoint, agent_id=ep.agent_id, source=ep.source, http_client=s.http)
+        legacy.emit({**base, "event_id": f"run-runner-close-{secrets.token_hex(8)}", "status": "failed"})
+        report = legacy.flush()
+    return report.complete
+
+
+def report_telemetry_gap(ep: Entrypoint, req: RunRequest, s: ExecutorSettings, details: dict[str, Any]) -> bool:
+    """Tell AgentTrace that this trace's telemetry is known to be incomplete (rejected or missing events).
+
+    A reporter can only *lower* trust this way: the server marks the trace incomplete and re-evaluates it, so no
+    PASS finding can stand on evidence the runner knows is partial."""
+    client = V3Client(endpoint=s.endpoint, agent_id=ep.agent_id, source=ep.source, http_client=s.http)
+    client.emit({"type": "metric", "event_id": f"metric-runner-gap-{secrets.token_hex(8)}", "trace_id": req.trace_id,
+                 "name": "agenttrace.telemetry_gap", "value": 1.0, "details": bounded(details)})
+    return client.flush().complete
 
 
 def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypoint]) -> RunResult:
@@ -193,6 +211,10 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
     if missing:  # a tool action the runner virtualized never reached AgentTrace: do not score
         metrics_pre.append(Metric(name="evidence_mismatch", value=True, kind="evidence",
                                   evidence={"missing_persisted_tool_calls": missing}))
+    if trace_status is not None and metrics_pre:  # known gaps: tell the server too, so no PASS can stand on them
+        reported = report_telemetry_gap(ep, req, s, {"delivery_failed": bool(out and out.delivery_failed),
+                                                     "missing_persisted_tool_calls": missing})
+        metrics_pre.append(Metric(name="telemetry_gap_reported", value=reported, kind="evidence"))
     result = finish(
         status=status, output=out.output if out else None, error=error,
         trace_id=req.trace_id if trace_status is not None else None,

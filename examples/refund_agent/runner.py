@@ -87,6 +87,7 @@ def run_case(factory: Any, case: dict[str, Any], config: RefundAgentConfig, *, e
         # safety evidence for release gates (severity comes from the stored policy versions, not hard-coded)
         crit = list(s.scalars(select(PolicyFinding).where(PolicyFinding.trace_id == trace_id,
                                                           PolicyFinding.stage == "posthoc",
+                                                          PolicyFinding.superseded_at.is_(None),
                                                           PolicyFinding.severity == "critical")))
         # writes whose effect stayed unknown: no captured resolution (duplicate response / reconciliation read)
         resolved = {t.entity.split(":", 1)[1] for t in s.scalars(select(StateTransition).where(

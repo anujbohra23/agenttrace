@@ -65,3 +65,18 @@ evaluated trigger re-evaluation of its posthoc findings. Built-in agents (`in_pr
 own runners and are skipped here. Nothing is special-cased per agent: an agent is affected only by policies
 whose scope includes it. Incidents on runs labelled with `synthetic_fault` are titled `[injected fault: …]` and
 record `failure_origin: injected`; all others record `observed`.
+
+## Enforcement trust and telemetry integrity (AD-16)
+
+- **Claimed vs verified enforcement.** `tool_call.enforcement` is the reporter's *claim* and is stored verbatim.
+  `enforcement_verified` is derived by the server: it is true only when the action came through the trusted in-process
+  path and a server-written preflight finding with the gateway's reference and a consistent decision exists.
+  HTTP clients, including any copying a real gateway reference, can only produce `unverified_claim`.
+- **Reserved sources.** `in_process*`, `agenttrace.*` and `server:*` can't be used over HTTP, and untrusted events
+  can't be added to traces recorded by AgentTrace itself. Every untrusted batch gets posthoc evaluation.
+- **Incomplete telemetry never PASSes.** A trace with rejected events, a run closed by a runner, or a reported
+  telemetry gap is `incomplete`. Its posthoc PASS results become UNKNOWN, while a FAIL supported by valid evidence
+  stays FAIL. "Complete" means no *known* gaps: it can't prove an agent disclosed every action.
+- **Re-evaluation is auditable.** Late events or new gaps supersede the earlier findings (`superseded_at`) instead of
+  deleting them (`GET /api/v3/traces/{id}/findings?include_superseded=true`). Gateway findings and release decisions
+  are never touched.

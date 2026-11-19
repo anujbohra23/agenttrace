@@ -5,6 +5,7 @@ import { ArrowRight } from "lucide-react";
 import { api, type TraceEvents } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 import { Badge, Card, CardHeader } from "@/components/ui";
+import { EnforcementBadge } from "@/components/v3/Integrity";
 
 function val(v: unknown): string {
   if (v === null || v === undefined) return "—";
@@ -29,7 +30,7 @@ export default function CausalEvents({ traceId, onSpan }: { traceId: string; onS
               <Badge tone={t.effect === "read" ? "ok" : t.effect === "unknown" ? "neutral" : "warn"}>{t.effect}</Badge>
               <Badge tone={t.status === "ok" ? "ok" : t.status === "blocked" ? "violet" : t.status === "error" ? "bad" : "neutral"}>{t.status}</Badge>
               {t.simulated && <Badge tone="violet">simulated</Badge>}
-              {t.enforcement === "enforced" && <Badge tone="info">policy enforced</Badge>}
+              <EnforcementBadge enforcement={t.enforcement} verified={t.enforcement_verified} basis={t.enforcement_basis} />
               {t.effect !== "read" && <span className="text-muted">attempted {t.attempted ? "yes" : "no"} · effect applied {t.applied_effect === null ? "unknown" : t.applied_effect ? "yes" : "no"}</span>}
               {t.idempotency_key && <span className="font-mono text-[11px] text-faint">key {t.idempotency_key}</span>}
               {t.attempt > 1 && <Badge>attempt {t.attempt}</Badge>}

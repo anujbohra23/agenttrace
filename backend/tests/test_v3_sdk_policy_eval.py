@@ -98,11 +98,21 @@ def test_injected_fault_label_is_carried_to_trace_and_incident(api) -> None:
     assert api.get(f"/api/v3/incidents/{inc[0]['id']}").json()["evidence"]["failure_origin"] == "injected"
 
 
-def test_unfinished_runs_and_in_process_sources_are_not_auto_evaluated(api) -> None:
+def test_unfinished_runs_and_in_process_sources_are_not_auto_evaluated(api, factory) -> None:
     out = ingest(api, [run_ev("r1", "running"), tool_ev("t1", "error")])
     assert out["policy_evaluation"] == {}  # still running: nothing decided yet
     assert api.get(f"/api/v3/traces/{TID}/findings").json()["items"] == []
-    out = ingest(api, [{**run_ev("x1", "completed"), "trace_id": "e" * 32}], source="in_process")
+    # AD-16: an HTTP client can no longer claim the built-in source to skip evaluation (this used to be accepted)
+    r = api.post("/api/v3/ingest", json={"schema_version": "3.0", "source": "in_process", "agent_id": "some_sdk_agent",
+                                         "events": [{**run_ev("x1", "completed"), "trace_id": "e" * 32}]})
+    assert r.status_code == 422 and "reserved" in r.text
+    # only the server's own in-process path (trusted=True, unreachable over HTTP) is evaluated by its runner instead
+    from app.db.session import session_scope
+    from app.v3.ingest import ingest_batch
+
+    with session_scope(factory) as s:
+        out = ingest_batch(s, source="in_process", schema_version="3.0", agent_id="some_sdk_agent",
+                           events=[{**run_ev("x1", "completed"), "trace_id": "e" * 32}], trusted=True)
     assert "policy_evaluation" not in out  # built-in agents evaluate in their own runners
 
 

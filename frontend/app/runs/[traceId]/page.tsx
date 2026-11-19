@@ -15,6 +15,7 @@ import AnswerPanel from "@/components/AnswerPanel";
 import EvaluatePanel from "@/components/EvaluatePanel";
 import ReplayPanel from "@/components/autopilot/ReplayPanel";
 import CausalEvents from "@/components/v3/CausalEvents";
+import { TelemetryBadge } from "@/components/v3/Integrity";
 import FindingsPanel from "@/components/v3/Findings";
 import LineagePanel from "@/components/v3/Lineage";
 import ReplayLab from "@/components/v3/ReplayLab";
@@ -68,6 +69,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{t.name}</span><span className="text-faint">v{t.agent_version}</span>·<span>trace</span><IdChip id={t.trace_id} n={12} />
             <SyntheticBadge fault={t.synthetic_fault} />
+            <TelemetryBadge status={t.telemetry_status} issues={t.telemetry_issues} />
             {t.environment && t.environment !== "legacy_unknown" && <Badge tone={t.environment === "sandbox" || t.environment === "replay" ? "violet" : "neutral"} title={`source: ${t.source ?? "unknown"}`}>{t.environment}</Badge>}
             {t.experiment_id && <Link href={`/experiments/${t.experiment_id}`}><Badge tone="accent">part of an experiment</Badge></Link>}
             {t.eval_run_id && <Link href={`/evaluations/${t.eval_run_id}`}><Badge tone="accent">part of an evaluation run</Badge></Link>}

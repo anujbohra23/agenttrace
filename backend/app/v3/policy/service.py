@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -65,7 +65,9 @@ def evidence_for_trace(s: Session, trace_id: str) -> Evidence:
                             error_category=c.error_category, attempt=c.attempt) for c in calls],
         handoffs=[HandoffEvidence(id=h.id, payload_schema=h.payload_schema, fields=h.fields, from_agent=h.from_agent,
                                   to_agent=h.to_agent, span_id=h.from_span_id) for h in hs],
-        duration_ms=tr.duration_ms, tokens=tokens, complete=tr.status != "RUNNING",
+        # incomplete = still running, or known telemetry gaps (AD-16): a PASS is then impossible (becomes UNKNOWN)
+        duration_ms=tr.duration_ms, tokens=tokens,
+        complete=tr.status != "RUNNING" and tr.telemetry_status != "incomplete",
     )
 
 
@@ -74,15 +76,21 @@ def _store(s: Session, trace_id: str, p: PolicyDefinition, v: Verdict, *, stage:
     s.execute(insert(PolicyFinding).values(
         id=new_id(), trace_id=trace_id, policy_id=p.policy_id, policy_version=p.version, stage=stage, tool_call_ref=ref,
         result=v.result, severity=p.severity, enforced=enforced, decision=decision, message=v.message,
-        witness=v.witness, evaluated_at=datetime.now(UTC)).on_conflict_do_nothing(constraint="uq_policy_findings_eval"))
+        witness=v.witness, evaluated_at=datetime.now(UTC)).on_conflict_do_nothing(
+            index_elements=["trace_id", "policy_id", "policy_version", "stage", "tool_call_ref"],
+            index_where=text("superseded_at IS NULL")))
 
 
 def evaluate_trace(s: Session, trace_id: str) -> list[dict[str, Any]]:
     """Posthoc evaluation of every active posthoc/both policy. Idempotent per (trace, policy version)."""
     ev = evidence_for_trace(s, trace_id)
+    tr = s.get(Trace, trace_id)
+    gaps = [i.get("kind") for i in ((tr.telemetry_issues or []) if tr is not None else [])]
     out = []
     for p in active_policies(s, stage="posthoc"):
         v = evaluate(p, ev)
+        if v.result == "UNKNOWN" and gaps and tr is not None and tr.telemetry_status == "incomplete":
+            v.message += f" [telemetry incomplete: {', '.join(sorted({str(g) for g in gaps}))}]"
         if v.result != "NOT_APPLICABLE":
             # annotate witnesses: an attempted action that the gateway blocked had no effect
             for w in v.witness:
