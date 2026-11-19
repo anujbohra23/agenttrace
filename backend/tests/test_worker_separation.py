@@ -427,6 +427,23 @@ def test_readiness_is_503_when_the_schema_is_behind_or_unknown(client, monkeypat
     assert client.get("/api/health").json() == {"status": "ok"}  # liveness stays independent
 
 
+def test_schema_status_states_and_readiness_for_each(client, monkeypatch) -> None:
+    head = migrations.head_revisions()
+    assert len(head) == 1 and migrations.known_revision(head[0]) and not migrations.known_revision("0000deadbeef")
+    cases = {
+        "unversioned": ("current_revision", lambda engine: None),
+        "multiple_heads": ("head_revisions", lambda: ("aaaaaaaaaaaa", "bbbbbbbbbbbb")),
+        "error": ("current_revision", lambda engine: (_ for _ in ()).throw(RuntimeError("boom"))),
+    }
+    for state, (name, fake) in cases.items():
+        monkeypatch.setattr(migrations, name, fake)
+        r = client.get("/api/ready")
+        assert r.status_code == 503 and r.json()["checks"]["migrations"]["state"] == state, state
+        assert r.json()["checks"]["migrations"]["ok"] is False and r.json()["can_process_jobs"] is False
+        monkeypatch.undo()
+    assert client.get("/api/ready").status_code == 200
+
+
 def test_the_in_process_worker_registers_and_deregisters(factory, migrated) -> None:
     app = create_app(start_worker=True, warm=False, database_url=migrated)
     with TestClient(app) as c:
@@ -503,12 +520,21 @@ def test_worker_process_refuses_an_outdated_schema_and_an_unreachable_database(m
     with admin.connect() as conn:
         conn.execute(text(f'CREATE DATABASE "{name}"'))
     try:
+        fresh = create_engine(url)
+        try:
+            assert migrations.schema_status(fresh)["state"] == "unversioned"  # no alembic_version table at all
+        finally:
+            fresh.dispose()
+        r = subprocess.run([sys.executable, "-m", "app.worker_main"], cwd=BACKEND, env=_env(url),
+                           capture_output=True, text=True, timeout=120)
+        assert r.returncode == 2, r.stdout + r.stderr  # an unmigrated database is refused too
         subprocess.run([sys.executable, "-m", "alembic", "upgrade", "c7d2a16e4b90"], cwd=BACKEND, check=True,
                        capture_output=True, timeout=120, env={**_env(url), "AGENTTRACE_MIGRATION_URL": url})
         r = subprocess.run([sys.executable, "-m", "app.worker_main"], cwd=BACKEND, env=_env(url),
                            capture_output=True, text=True, timeout=120)
         assert r.returncode == 2, r.stdout + r.stderr
         assert "not at this code's migration head" in (r.stdout + r.stderr)
+        assert '"state": "behind"' in (r.stdout + r.stderr) and "c7d2a16e4b90" in (r.stdout + r.stderr)
     finally:
         with admin.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))

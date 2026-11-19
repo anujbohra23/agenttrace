@@ -62,6 +62,13 @@ change (the sidebar's "Background worker" dot now reflects registry liveness, th
 So a stale execution can still add **evidence-type rows** (trace spans, events, an orphan sandbox trace), never a
 final outcome, decision or release record. Promotion is never automatic and is unaffected.
 
+**Background tool threads (research agent).** Research-agent tools run in a shared thread pool with a per-tool
+timeout (`execution/tools.py`). When a tool times out, its thread can keep running after the handler has returned,
+and even after its lease was released for recovery. Those tools only read the in-memory corpus. At worst, such a
+thread adds retrieval **spans** to the original, interrupted trace (the span store accepts new span inserts). It
+can't write a status, score, decision or release record, and a re-run of the work always gets a new trace. Fencing
+the tracer itself is out of scope for this PR.
+
 ## 4. Graceful shutdown
 
 1. **Stop claiming** immediately. The registry row gets `stopping_at`, and readiness stops counting the worker.
@@ -131,12 +138,48 @@ In each case recovery waits until the process is gone and its lease has expired.
   (`current_lease`), which is the hook for setting a tenant context (e.g. PostgreSQL RLS) per job.
   `worker_instances` is infrastructure, not tenant data.
 
-## 8. Validation (actual results, 2026-11-19, macOS arm64, Python 3.12.12)
+## 8. Remaining risks and limitations (summary)
+
+- **At least once.**
+  - A recovered job's work can run again: repeated model calls and sandbox runs.
+  - Duplicate results are prevented only where unique constraints exist (evaluation case scores, optimizer case
+    results, candidates).
+  - Evidence-type rows from a stale execution (§3) are not fenced.
+- **Guard granularity.** A handler stops only at its next guard or `check_cancelled()`, so a long blocking step
+  (one model call, one sandbox case) finishes before it notices. Shutdown can therefore take up to
+  grace + cancel grace.
+- **Hung jobs.**
+  - A hung job's lease is never released while its process lives, so recovery waits for the process to exit and
+    the lease (60 s) to expire.
+  - In the in-process worker a hung job (only with the maximum runtime set) is reported, not ended, until the API
+    process exits.
+  - The second-signal and hung exits use `os._exit`: no further cleanup, by design.
+- **Registry rows** are operational metadata. A failed registry write is logged and never stops job processing,
+  so readiness can briefly under-report a live worker.
+- **Readiness** returns 503 for any schema that isn't current, including a database migrated *ahead* of the running
+  code (`unknown_revision`), e.g. during a rolling deploy. That is deliberate.
+
+## 9. Local vs CI execution
+
+- **Local:** macOS arm64, PostgreSQL 16 in Docker on port 5433, spawn-based subprocesses; the live checks in §10
+  used `scripts/run_backend.sh` / `run_worker.sh` against disposable copies of the dev database.
+- **CI:** Linux (`ubuntu-24.04`), the PostgreSQL 16 service container on port 5432, Python 3.12, CPU-only torch.
+  - The worker-process tests run in the existing backend test job (`pytest -m "not ollama"`). They start real
+    `python -m app.worker_main` processes against the CI test database, and create and drop their own disposable
+    database for the schema guard. They need `CREATE DATABASE` rights (the CI role owns the server).
+  - Their presence and timings are visible in the uploaded `backend-pytest-junit` artifact.
+- **Not in CI:**
+  - the live `run_backend.sh` / `run_worker.sh` checks;
+  - real-model tests;
+  - Playwright;
+  - SIGKILL of a separate worker mid-job.
+
+## 10. Validation (actual results, 2026-11-19, macOS arm64, Python 3.12.12)
 
 | Check | Result |
 |---|---|
 | `pytest -m "not ollama"` (full backend suite) | **380 passed, 6 deselected, 0 skipped, 0 failed** (11 min). 362 pre-existing + 18 new in `tests/test_worker_separation.py` |
-| `tests/test_worker_separation.py` repeated | 5 consecutive runs, 18/18 each (after the race fix below) |
+| `tests/test_worker_separation.py` repeated | 5 consecutive runs, 18/18 each (after the race fix below). A pre-push review commit adds a 19th test and extends the schema-guard test; 19/19 locally |
 | ruff (`app tests ../examples ../sdk ../runner`), mypy (118 files) | clean |
 | Migration on a **disposable copy** of the local dev database (`CREATE DATABASE … TEMPLATE`, dropped afterwards; the dev database stayed at `a48957aba872`) | `a48957aba872 → c7d2a16e4b90 → d3e8b52f7a10` applied. Jobs (108; hash of id/status/attempts/worker), traces (1,807) and findings (6,804) identical before, after the upgrade and after the downgrade. `alembic check`: no new operations. Downgrade removes only `worker_instances`; re-upgrade OK |
 | Live, default workflow (`scripts/run_backend.sh`, on another disposable copy, port 8001) | migrations applied by the script; `/api/ready` 200 with `in_process` worker on both lanes; a queued retrieval-probe execution COMPLETED; on SIGTERM the lifespan drained, and the registry row shows `stopped_at` |
@@ -166,7 +209,10 @@ In each case recovery waits until the process is gone and its lease has expired.
 - **Processes:**
   - two real worker processes run 6 queued executions exactly once each (attempts = 1, one trace each), and both
     exit 0 on SIGTERM;
-  - the worker refuses an outdated schema (exit 2, on a disposable database) and an unreachable database (exit 3).
+  - the worker refuses an unmigrated database and an outdated schema (exit 2, on a disposable database) and an
+    unreachable database (exit 3);
+  - every schema state (`current`, `behind`, `unknown_revision`, `unversioned`, `multiple_heads`, `error`) and its
+    readiness result.
 
 **Bug found and fixed during validation:** `run_once` removed a cooperatively stopped job from the in-flight set
 *before* releasing and recovering it. A concurrent drain could then report the worker idle with an incomplete
