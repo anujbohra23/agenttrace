@@ -32,13 +32,13 @@ def run_json(r: EvalRun, with_aggregate: bool = True) -> dict[str, Any]:
 
 
 @router.get("/datasets")
-def list_datasets(db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_datasets(db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     rows = list(db.scalars(select(EvalDataset).order_by(EvalDataset.name, EvalDataset.version)))
     return {"items": [dataset_json(d) for d in rows], "total": len(rows)}
 
 
 @router.get("/datasets/{dataset_id}")
-def dataset_detail(dataset_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def dataset_detail(dataset_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     d = db.get(EvalDataset, dataset_id)
     if d is None:
         raise not_found("dataset")
@@ -59,7 +59,7 @@ class EvalRunCreate(BaseModel):
 
 
 @router.post("/eval-runs", status_code=202)
-def start_eval_run(body: EvalRunCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
+def start_eval_run(body: EvalRunCreate, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         run, created = create_eval_run(db, dataset_id=body.dataset_id, mode=body.mode, config=body.config,
                                        name=body.name, case_keys=body.case_keys,
@@ -72,7 +72,7 @@ def start_eval_run(body: EvalRunCreate, db: Session = Depends(get_db)) -> dict[s
 @router.get("/eval-runs")
 def list_eval_runs(dataset_id: str | None = None, include_experiments: bool = True,
                    limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(EvalRun)
     if dataset_id:
         q = q.where(EvalRun.dataset_id == dataset_id)
@@ -83,7 +83,7 @@ def list_eval_runs(dataset_id: str | None = None, include_experiments: bool = Tr
 
 
 @router.get("/eval-runs/{run_id}")
-def eval_run_detail(run_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def eval_run_detail(run_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     r = db.get(EvalRun, run_id)
     if r is None:
         raise not_found("evaluation run")
@@ -92,7 +92,7 @@ def eval_run_detail(run_id: str, db: Session = Depends(get_db)) -> dict[str, Any
 
 @router.get("/eval-runs/{run_id}/results")
 def eval_run_results(run_id: str, passed: bool | None = None, limit: int = Query(100, ge=1, le=200),
-                     offset: int = Query(0, ge=0), db: Session = Depends(get_db)) -> dict[str, Any]:
+                     offset: int = Query(0, ge=0), db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     if db.get(EvalRun, run_id) is None:
         raise not_found("evaluation run")
     q = select(EvalResult).where(EvalResult.run_id == run_id)
@@ -107,7 +107,7 @@ def eval_run_results(run_id: str, passed: bool | None = None, limit: int = Query
 
 
 @router.post("/eval-runs/{run_id}/resume", status_code=202)
-def resume(run_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def resume(run_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         return run_json(resume_eval_run(db, run_id))
     except ExecutionRequestError as exc:

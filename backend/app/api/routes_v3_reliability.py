@@ -60,7 +60,7 @@ def _actor(request: Request) -> tuple[str, str]:
 
 
 @router.post("/agents/{agent_id}/optimize", status_code=202)
-def optimize_agent(agent_id: str, body: OptimizeIn, request: Request, db: Session = Depends(get_db),
+def optimize_agent(agent_id: str, body: OptimizeIn, request: Request, db: Session = Depends(get_db, scope="function"),
                    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
                    ) -> dict[str, Any]:
     """Queue an optimization job on the durable batch lane. Returns immediately; follow progress with
@@ -82,7 +82,7 @@ def optimize_agent(agent_id: str, body: OptimizeIn, request: Request, db: Sessio
 
 
 @router.post("/optimizations/{job_id}/cancel")
-def cancel_optimization(job_id: str, request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+def cancel_optimization(job_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     actor, mode = _actor(request)
     scope = str((getattr(request.state, "auth", None) or {}).get("scopes") or "").split()
     try:
@@ -98,7 +98,7 @@ def cancel_optimization(job_id: str, request: Request, db: Session = Depends(get
 
 
 @router.get("/optimizations/{job_id}/events")
-def optimization_events(job_id: str, after: int = 0, db: Session = Depends(get_db)) -> dict[str, Any]:
+def optimization_events(job_id: str, after: int = 0, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Incremental, persisted progress (poll with ``after`` = last seen id)."""
     j = db.get(AutopilotJob, job_id)
     if j is None:
@@ -111,7 +111,7 @@ def optimization_events(job_id: str, after: int = 0, db: Session = Depends(get_d
 
 
 @router.get("/agents/{agent_id}/release-decisions")
-def release_decisions(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def release_decisions(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.db.models import ReleaseGateDecision
     from app.optimization import registry as adapters
     from app.optimization.release import decision_json
@@ -132,7 +132,7 @@ def _job(j: AutopilotJob) -> dict[str, Any]:
 
 
 @router.get("/optimizations")
-def list_optimizations(agent_id: str | None = None, db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_optimizations(agent_id: str | None = None, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(AutopilotJob).where(AutopilotJob.goal == "v3_reliability").order_by(AutopilotJob.created_at.desc()).limit(50)
     if agent_id:
         q = q.where(AutopilotJob.agent_id == agent_id)
@@ -140,7 +140,7 @@ def list_optimizations(agent_id: str | None = None, db: Session = Depends(get_db
 
 
 @router.get("/optimizations/{job_id}")
-def get_optimization(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_optimization(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     j = db.get(AutopilotJob, job_id)
     if j is None or j.goal != "v3_reliability":
         raise not_found("optimization job")

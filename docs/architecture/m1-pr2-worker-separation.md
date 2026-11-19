@@ -161,7 +161,7 @@ In each case recovery waits until the process is gone and its lease has expired.
 
 ## 9. Local vs CI execution
 
-- **Local:** macOS arm64, PostgreSQL 16 in Docker on port 5433, spawn-based subprocesses; the live checks in §10
+- **Local:** macOS arm64, PostgreSQL 16 in Docker on port 5433, spawn-based subprocesses; the live checks in §11
   used `scripts/run_backend.sh` / `run_worker.sh` against disposable copies of the dev database.
 - **CI:** Linux (`ubuntu-24.04`), the PostgreSQL 16 service container on port 5432, Python 3.12, CPU-only torch.
   - The worker-process tests run in the existing backend test job (`pytest -m "not ollama"`). They start real
@@ -174,7 +174,37 @@ In each case recovery waits until the process is gone and its lease has expired.
   - Playwright;
   - SIGKILL of a separate worker mid-job.
 
-## 10. Validation (actual results, 2026-11-19, macOS arm64, Python 3.12.12)
+## 10. CI finding: responses were sent before their transaction committed (fixed in this PR)
+
+**Symptom.** The first two CI runs of this PR each failed one *different* runner test on Linux, with identical
+timings to passing runs:
+- run `44442235414`: `test_sample_suite_with_repeats_flags_the_unsafe_candidate`. A repeat was not scorable, so
+  the "stable regression" reason was missing;
+- run `44448455912`: `test_sleeping_child_is_killed_at_the_deadline_and_trace_closed`. The runner's terminal event
+  was accepted, yet the immediate read returned 404.
+
+**Cause (pre-existing, not introduced by the worker changes).**
+- `get_db` commits in a `yield` dependency's teardown. With the pinned FastAPI 0.162.4, that teardown runs **after
+  the response is sent**, which was measured on a real uvicorn server with a 0.5 s teardown.
+- So `POST /api/v3/ingest` returned 202 before its data committed. A client that read straight back (the runner's
+  `_trace_status` / `_read_back`; the Playground after `POST /executions`) could miss its own write.
+- Worse, a commit that failed after the endpoint returned still produced **202** (measured: 202 vs 500).
+
+**Fix.** Every route now uses `Depends(get_db, scope="function")` (66 uses). The commit runs when the endpoint
+returns, before the response. A commit failure becomes a 500 and is never reported as success. Response bodies and
+status codes are otherwise unchanged.
+
+**Tests** (`tests/test_api_commit_order.py`; all 3 fail with the old form and pass with the fix):
+- every database route uses function scope;
+- with a deliberately slowed commit, ingested data is readable the moment the response arrives;
+- a failing commit returns 500, and nothing is stored.
+
+**Seen once locally, not caused by this PR:** `test_autopilot_flow.py::test_full_autopilot_journey` returned
+COMPLETED instead of AWAITING_REVIEW in one full local run. The V2 promotion policy's latency gate (p50 latency
++50% maximum) compares millisecond-long scripted executions, so system load can flip it. It passed 3/3 alone with
+and without the fix, in the real file order, and in every other run. The gate and the test are unchanged.
+
+## 11. Validation (actual results, 2026-11-19, macOS arm64, Python 3.12.12)
 
 | Check | Result |
 |---|---|

@@ -34,7 +34,7 @@ class DiagnosisCreate(BaseModel):
 
 
 @router.post("/diagnoses", status_code=202)
-def request_diagnosis(body: DiagnosisCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
+def request_diagnosis(body: DiagnosisCreate, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         d, created = create_diagnosis(db, body.trace_id, use_llm=body.use_llm, model=body.model,
                                       idempotency_key=body.idempotency_key)
@@ -45,7 +45,7 @@ def request_diagnosis(body: DiagnosisCreate, db: Session = Depends(get_db)) -> d
 
 @router.get("/diagnoses")
 def list_diagnoses(trace_id: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(Diagnosis, Trace).join(Trace, Trace.id == Diagnosis.target_trace_id)
     if trace_id:
         q = q.where(Diagnosis.target_trace_id == trace_id)
@@ -63,7 +63,7 @@ def list_diagnoses(trace_id: str | None = None, limit: int = Query(50, ge=1, le=
 
 
 @router.get("/diagnoses/{diagnosis_id}")
-def diagnosis_detail(diagnosis_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def diagnosis_detail(diagnosis_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     d = db.get(Diagnosis, diagnosis_id)
     if d is None:
         raise not_found("diagnosis")

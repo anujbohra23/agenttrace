@@ -28,7 +28,7 @@ class ReplayCreate(BaseModel):
 
 
 @router.post("/replays", status_code=202)
-def start_replay(body: ReplayCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
+def start_replay(body: ReplayCreate, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Reconstruction completes immediately (no execution). Full / stage replays are queued."""
     try:
         rp, created = create_replay(db, body.trace_id, mode=body.mode, overrides=body.config_overrides,
@@ -41,7 +41,7 @@ def start_replay(body: ReplayCreate, db: Session = Depends(get_db)) -> dict[str,
 
 @router.get("/replays")
 def list_replays(source_trace_id: str | None = None, limit: int = Query(50, ge=1, le=200),
-                 offset: int = Query(0, ge=0), db: Session = Depends(get_db)) -> dict[str, Any]:
+                 offset: int = Query(0, ge=0), db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(Replay)
     if source_trace_id:
         q = q.where(Replay.source_trace_id == source_trace_id)
@@ -50,7 +50,7 @@ def list_replays(source_trace_id: str | None = None, limit: int = Query(50, ge=1
 
 
 @router.get("/replays/{replay_id}")
-def get_replay(replay_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_replay(replay_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     rp = db.get(Replay, replay_id)
     if rp is None:
         raise not_found("replay")
@@ -58,7 +58,7 @@ def get_replay(replay_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/replays/{replay_id}/comparison")
-def replay_comparison(replay_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def replay_comparison(replay_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     rp = db.get(Replay, replay_id)
     if rp is None:
         raise not_found("replay")
@@ -68,7 +68,7 @@ def replay_comparison(replay_id: str, db: Session = Depends(get_db)) -> dict[str
 
 
 @router.get("/traces/{trace_id}/reconstruction")
-def trace_reconstruction(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_reconstruction(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Read-only reconstruction without creating a replay record."""
     try:
         return reconstruct(db, trace_id)
@@ -80,12 +80,12 @@ def trace_reconstruction(trace_id: str, db: Session = Depends(get_db)) -> dict[s
 
 
 @router.get("/agents/{agent_id}/configurations")
-def configurations(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def configurations(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     return registry.history(db, agent_id)
 
 
 @router.get("/agents/{agent_id}/configurations/{version}")
-def configuration(agent_id: str, version: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+def configuration(agent_id: str, version: int, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     v = db.scalar(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id,
                                                    AgentConfigVersion.version == version))
     if v is None:
@@ -97,7 +97,7 @@ def configuration(agent_id: str, version: int, db: Session = Depends(get_db)) ->
 
 
 @router.get("/agents/{agent_id}/active-configuration")
-def active_configuration(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def active_configuration(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     active = registry.get_active(db, agent_id)
     if active is None:
         raise not_found("active configuration")
@@ -115,7 +115,7 @@ class PromotionRequest(BaseModel):
 
 
 @router.post("/agents/{agent_id}/promotions")
-def promote(agent_id: str, body: PromotionRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def promote(agent_id: str, body: PromotionRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Explicit human approval. Local-only: `actor` is self-declared, not authenticated."""
     try:
         if body.autopilot_job_id:
@@ -141,7 +141,7 @@ class RollbackRequest(BaseModel):
 
 
 @router.post("/agents/{agent_id}/rollback")
-def rollback(agent_id: str, body: RollbackRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def rollback(agent_id: str, body: RollbackRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         act = registry.rollback(db, agent_id, body.to_version_id, expected_revision=body.expected_revision,
                                 actor=body.actor, reason=body.reason)
