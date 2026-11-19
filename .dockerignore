@@ -1,0 +1,27 @@
+# Build context hygiene (M1 PR 3): no secrets, local environments, caches, generated output or history in images.
+**/.git
+**/.env
+**/.env.*
+!.env.example
+.secrets/
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+.cache/
+frontend/.next
+frontend/test-results
+frontend/playwright-report
+frontend/blob-report
+frontend/tests
+evals/results
+presentation/
+docs/
+backend/tests
+runner/
+**/.DS_Store
+*.md
+!examples/**/*.md

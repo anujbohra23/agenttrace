@@ -4,6 +4,8 @@
 #   backend:  ruff check app tests ../examples ../sdk ../runner · mypy (backend, runner) · alembic upgrade/check ·
 #             pytest -m "not ollama" (includes the runner's subprocess, timeout and safety tests)
 #   frontend: npm ci · npm run typecheck · npm run lint · npm test · npm run build
+#   compose:  docker build (backend, web) · image checks · scripts/compose_smoke.sh (M1 PR 3; isolated project,
+#             disposable volumes; no Ollama)
 #
 # Not run here, by design (still manual, documented):
 #   * real-model tests (pytest -m ollama): they need a running Ollama server with qwen2.5:7b-instruct;
@@ -188,3 +190,37 @@ jobs:
       - run: npm test
       - name: Production build
         run: npm run build
+
+  compose-smoke:
+    name: Docker images and Compose smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compose without a profile still defines PostgreSQL only
+        run: |
+          services="$(AGENTTRACE_SECRETS_DIR=/nonexistent docker compose config --services | tr '\n' ' ')"
+          echo "services: $services"
+          test "$services" = "postgres "
+
+      - name: "Build images (backend: CPU-only torch + baked models; web: Next.js standalone)"
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          export GIT_COMMIT="${GITHUB_SHA::7}"
+          start=$(date +%s)
+          docker build -f backend/Dockerfile --build-arg GIT_COMMIT="$GIT_COMMIT" -t agenttrace-backend:dev .
+          mid=$(date +%s)
+          docker build --build-arg GIT_COMMIT="$GIT_COMMIT" -t agenttrace-web:dev frontend
+          end=$(date +%s)
+          echo "backend build: $((mid - start))s; web build: $((end - mid))s"
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E '^agenttrace-(backend|web):dev'
+
+      - name: Backend image has no CUDA packages and runs as non-root
+        run: |
+          docker run --rm agenttrace-backend:dev sh -c \
+            'test "$(id -u)" != 0 && ! pip list --format=freeze | grep -iE "^nvidia-|^triton==" && python -c "import torch; assert not torch.cuda.is_available()"'
+
+      - name: Compose smoke test (isolated project, disposable volumes)
+        run: NO_BUILD=1 ./scripts/compose_smoke.sh

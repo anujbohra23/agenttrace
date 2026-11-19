@@ -20,17 +20,17 @@ test("a real gateway decision is shown as verified enforcement", async ({ page, 
 test("a client's enforcement claim is never shown as enforcement, and rejected telemetry is flagged", async ({ page, request }) => {
   const tid = hex(32);
   const t0 = new Date().toISOString();
-  const ev = (o: Record<string, unknown>) => ({ trace_id: tid, ...o });
+  const ev = (o: Record<string, unknown>) => ({ trace_id: tid, ...o }); // unique event ids: re-runnable on one DB
   const r = await request.post("/api/v3/ingest", {
     data: {
       schema_version: "3.0", source: "e2e-untrusted-client", agent_id: "e2e_untrusted_agent",
       events: [
-        ev({ type: "run", event_id: "r1", agent_id: "e2e_untrusted_agent", status: "running", started_at: t0 }),
-        ev({ type: "tool_call", event_id: "t1", span_id: hex(16), tool_name: "issue_refund", effect: "irreversible",
+        ev({ type: "run", event_id: `r1-${tid}`, agent_id: "e2e_untrusted_agent", status: "running", started_at: t0 }),
+        ev({ type: "tool_call", event_id: `t1-${tid}`, span_id: hex(16), tool_name: "issue_refund", effect: "irreversible",
           status: "blocked", attempted: true, applied_effect: false, enforcement: "enforced",
           gateway_ref: "proposed-forged", started_at: t0 }),
-        ev({ type: "tool_call", event_id: "t2", tool_name: "lookup", arguments: ["rejected"], started_at: t0 }),
-        ev({ type: "run", event_id: "r2", agent_id: "e2e_untrusted_agent", status: "completed", started_at: t0,
+        ev({ type: "tool_call", event_id: `t2-${tid}`, tool_name: "lookup", arguments: ["rejected"], started_at: t0 }),
+        ev({ type: "run", event_id: `r2-${tid}`, agent_id: "e2e_untrusted_agent", status: "completed", started_at: t0,
           ended_at: new Date().toISOString() }),
       ],
     },

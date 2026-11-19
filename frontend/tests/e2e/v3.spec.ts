@@ -49,7 +49,7 @@ test("multi-agent workflow: corruption localized on the lineage panel", async ({
 });
 
 test("optimize page separates quality, safety and deployment and blocks unsafe promotion", async ({ page, request }) => {
-  const jobs = (await (await request.get("http://127.0.0.1:8000/api/v3/optimizations")).json()).items as
+  const jobs = (await (await request.get("/api/v3/optimizations")).json()).items as
     { job_id: string; status: string; recommendation: { release?: { deployment: string; label: string } } | null }[];
   const blocked = jobs.find((j) => j.recommendation?.release?.deployment === "BLOCKED" && j.status === "COMPLETED");
   test.skip(!blocked, "run scripts/v3_seed_demo.py first");
@@ -76,7 +76,7 @@ test("optimization runs in the background with live progress and can be cancelle
 });
 
 test("eligible refund optimization is approvable in the UI and rollback is offered (no clicks that change state)", async ({ page, request }) => {
-  const jobs = (await (await request.get("http://127.0.0.1:8000/api/v3/optimizations?agent_id=refund_agent")).json()).items as
+  const jobs = (await (await request.get("/api/v3/optimizations?agent_id=refund_agent")).json()).items as
     { job_id: string; status: string; recommendation: { release?: { deployment: string } } | null }[];
   const eligible = jobs.find((j) => j.status === "AWAITING_REVIEW" && j.recommendation?.release?.deployment === "ELIGIBLE");
   test.skip(!eligible, "run scripts/v3_eligible_demo.py --apply first");
@@ -93,7 +93,7 @@ test("eligible refund optimization is approvable in the UI and rollback is offer
 });
 
 test("external LangGraph agent: hierarchy, tool errors, retries, policy FAIL and injected incident are visible", async ({ page, request }) => {
-  const API = "http://127.0.0.1:8000/api";
+  const API = "/api"; // same-origin, through the UI proxy (works in source mode and Docker Compose)
   const traces = (await (await request.get(`${API}/traces?agent_id=external_react_agent&limit=50`)).json()).items as
     { trace_id: string; synthetic_fault: string | null }[];
   const failed = traces.find((t) => t.synthetic_fault === "tavily_http_500");

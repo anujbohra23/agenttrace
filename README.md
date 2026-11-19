@@ -808,6 +808,23 @@ AGENTTRACE_WORKER_ENABLED=false ./scripts/run_backend.sh   # API only (still app
 `GET /api/ready` reports live workers per lane, migration status and queue depth (`can_process_jobs`). It returns
 503 when the database is down or its schema is behind. See `docs/architecture/m1-pr2-worker-separation.md`.
 
+### Or run everything in Docker (development only)
+
+```bash
+./scripts/compose_secrets.sh                  # once: generates .secrets/ (gitignored)
+docker compose --profile app up -d --build    # PostgreSQL, migrations, API, worker, web UI
+open http://127.0.0.1:3000
+```
+
+- Ollama runs on the host by default (recommended on macOS); `--profile ollama` adds a CPU-only container.
+- The API runs in token mode. The web container's server-side proxy holds the API key, so browsers never see it.
+- The app profile uses the same PostgreSQL volume as source mode, so `migrate` upgrades that database. Back it up
+  first.
+- Don't run the containers and source mode at the same time (both use ports 8000 and 3000).
+- See `docs/architecture/m1-pr3-containers.md`.
+
+`docker compose up -d` without a profile starts only PostgreSQL, as before.
+
 ### Start the frontend
 
 In another terminal:
