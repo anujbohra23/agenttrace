@@ -1,4 +1,4 @@
-// Typed client for the AgentTrace API (proxied at /api by next.config.ts).
+// Typed client for the AgentTrace API (same-origin /api, served by the proxy in app/api/[...path]/route.ts).
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: unknown) {

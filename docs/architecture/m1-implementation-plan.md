@@ -2,8 +2,10 @@
 
 Status: **PR-1 authorized and implemented** on branch `ci/m1-pr1` (pull request to `main`, not merged; CI results are recorded on the pull request). PR-1 was merged (PR #4). **PR-2 (worker separation) is implemented** on branch
 `feat/m1-pr2-worker-separation`, as approved on 2026-11-19 with a revised design: see
-`docs/architecture/m1-pr2-worker-separation.md`, which supersedes the PR-2 section below. PR-3 and PR-4 remain
-proposed and not authorized. · Date: 2026-11-17 · Baseline: `main` @ `960bad9`
+`docs/architecture/m1-pr2-worker-separation.md`, which supersedes the PR-2 section below. **PR-3 (containers) is implemented** on branch
+`feat/m1-pr3-containers`; see `docs/architecture/m1-pr3-containers.md`, which supersedes the PR-3 section below
+(notably, no trusted-CIDR bypass: the web proxy authenticates with a scoped API key). PR-4 remains proposed and not
+authorized. · Date: 2026-11-17 · Baseline: `main` @ `960bad9`
 
 ## Scope and principles
 

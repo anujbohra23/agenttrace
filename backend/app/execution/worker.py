@@ -85,6 +85,7 @@ class Worker:
     # ---- lifecycle -------------------------------------------------------------------------------------------
     def start(self) -> None:
         self._register()
+        self._touch_heartbeat_file()
         self.recover_expired()
         for lane in self.lanes:
             for i in range(self.concurrency):
@@ -256,7 +257,20 @@ class Worker:
             log.error("jobs ignore cancellation; asking the process to exit", extra={"jobs": hung})
             self.on_hung(hung)
         self._registry_call(worker_registry.heartbeat, self.worker_id, self._details())
+        self._touch_heartbeat_file()
         return renewed
+
+    def _touch_heartbeat_file(self) -> None:
+        """M1 PR 3: container health signal. Touched only by a heartbeat that ran, so a wedged or stopped worker's
+        file goes stale. Failures are logged, never fatal."""
+        path = self.settings.worker_heartbeat_file
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        except OSError:
+            log.exception("could not touch the worker heartbeat file", extra={"path": str(path)})
 
     def recover_expired(self) -> int:
         recovered = 0

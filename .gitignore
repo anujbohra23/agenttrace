@@ -27,3 +27,6 @@ frontend/out/
 
 # Per-run evaluation exports (generated; authoritative results live in PostgreSQL and docs/EVALUATION.md)
 evals/results/*.json
+
+# Docker Compose secrets (scripts/compose_secrets.sh)
+.secrets/

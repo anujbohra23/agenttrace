@@ -1,7 +1,49 @@
+# AgentTrace local stack. DEVELOPMENT ONLY: not a production deployment. Never expose it beyond this machine: external
+# use needs real user authentication, TLS, tenant isolation and source-bound API keys (none are provided here).
+#
+#   docker compose up -d                       PostgreSQL only (unchanged; used by source mode: scripts/run_*.sh)
+#   ./scripts/compose_secrets.sh               once: generate .secrets/ (gitignored)
+#   docker compose --profile app up -d --build PostgreSQL + migrate + API + worker + web UI (host Ollama)
+#   ... --profile app --profile ollama         also a CPU-only Ollama container (see docs/architecture/m1-pr3-containers.md)
+#
+# Every published port binds to 127.0.0.1. The API runs in token auth mode: only requests carrying a scoped API key
+# are served. The web container's server-side proxy holds the "web-proxy" key (a Docker secret); browsers never see it.
+# The app profile shares the PostgreSQL volume with source mode, so `migrate` upgrades that database to this code's
+# schema: back it up first (see the docs).
+
+x-backend: &backend
+  image: ${AGENTTRACE_BACKEND_IMAGE:-agenttrace-backend:dev}
+  build:
+    context: .
+    dockerfile: backend/Dockerfile
+    args:
+      GIT_COMMIT: ${GIT_COMMIT:-unknown}
+  environment: &backend-env
+    AGENTTRACE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-agenttrace}:${POSTGRES_PASSWORD:-agenttrace_local}@postgres:5432/${POSTGRES_DB:-agenttrace}
+    AGENTTRACE_AUTH_MODE: token
+    AGENTTRACE_WORKER_ENABLED: "false"
+    AGENTTRACE_OLLAMA_BASE_URL: ${AGENTTRACE_COMPOSE_OLLAMA_URL:-http://host.docker.internal:11434}
+    AGENTTRACE_EXTRA_PROVIDER_HOSTS: ${AGENTTRACE_COMPOSE_EXTRA_PROVIDER_HOSTS:-[]}
+    AGENTTRACE_DEFAULT_MODEL: ${AGENTTRACE_DEFAULT_MODEL:-qwen2.5:7b-instruct}
+    AGENTTRACE_LOG_LEVEL: ${AGENTTRACE_LOG_LEVEL:-INFO}
+    AGENTTRACE_CORS_ORIGINS: '["http://127.0.0.1:${AGENTTRACE_WEB_PORT:-3000}","http://localhost:${AGENTTRACE_WEB_PORT:-3000}"]'
+  extra_hosts:
+    - "host.docker.internal:host-gateway"   # host Ollama on Linux (Docker Desktop resolves it already)
+  volumes:
+    - agenttrace_results:/app/evals/results
+  init: true
+  read_only: true
+  tmpfs:   # explicit owner/mode: Compose mounts short-syntax tmpfs as root:root 0755
+    - /tmp:mode=1777
+    - /run/agenttrace:uid=10001,gid=10001,mode=0700
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: agenttrace-postgres
+    container_name: ${AGENTTRACE_PG_CONTAINER:-agenttrace-postgres}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-agenttrace}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agenttrace_local}
@@ -17,5 +59,118 @@ services:
       timeout: 3s
       retries: 20
 
+  # One-shot: schema migrations, then the web proxy's API key (hash only). API and worker start only after it exits 0.
+  migrate:
+    <<: *backend
+    profiles: ["app"]
+    command:
+      - sh
+      - -c
+      - >-
+        alembic upgrade head &&
+        python -m app.keys ensure --name web-proxy --scopes read,ingest,operate,approve
+        --secret-file /run/secrets/web_api_key
+    secrets: [web_api_key]
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    <<: *backend
+    profiles: ["app"]
+    ports:
+      - "127.0.0.1:${AGENTTRACE_API_PORT:-8000}:8000"
+    networks: [default, web]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:   # liveness only; readiness (database, migrations, workers, queue) is GET /api/ready
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    stop_grace_period: 15s
+    mem_limit: ${AGENTTRACE_API_MEM:-2g}
+    restart: unless-stopped
+
+  worker:
+    <<: *backend
+    profiles: ["app"]
+    command: ["python", "-m", "app.worker_main", "--lanes", "interactive,batch"]
+    environment:
+      <<: *backend-env
+      AGENTTRACE_WORKER_HEARTBEAT_FILE: /run/agenttrace/worker-heartbeat
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:   # heartbeat file age < job_lease_s / 2 (the heartbeat runs every job_lease_s / 3)
+      test: ["CMD", "python", "-m", "app.worker_health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    # drain: worker_shutdown_grace_s (30) + worker_cancel_grace_s (10), plus margin
+    stop_grace_period: 60s
+    mem_limit: ${AGENTTRACE_WORKER_MEM:-3g}
+    restart: unless-stopped
+
+  web:
+    image: ${AGENTTRACE_WEB_IMAGE:-agenttrace-web:dev}
+    profiles: ["app"]
+    build:
+      context: frontend
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    environment:
+      AGENTTRACE_API_URL: http://api:8000
+      AGENTTRACE_WEB_API_KEY_FILE: /run/secrets/web_api_key   # read server-side per request; never sent to browsers
+    secrets: [web_api_key]
+    ports:
+      - "127.0.0.1:${AGENTTRACE_WEB_PORT:-3000}:3000"
+    networks: [web]   # reaches the API only; not the database
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: ${AGENTTRACE_WEB_MEM:-512m}
+    restart: unless-stopped
+
+  # Optional, CPU-only. Recommended default on macOS is Ollama on the host (Docker cannot use the Metal GPU).
+  # To use it, also set AGENTTRACE_COMPOSE_OLLAMA_URL=http://ollama:11434 and
+  # AGENTTRACE_COMPOSE_EXTRA_PROVIDER_HOSTS='["ollama"]', then pull the model: docker compose exec ollama ollama pull ...
+  ollama:
+    image: ollama/ollama:0.18.2
+    profiles: ["ollama"]
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes:
+      - agenttrace_ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    mem_limit: ${AGENTTRACE_OLLAMA_MEM:-6g}
+    restart: unless-stopped
+
+networks:
+  web: {}
+
+secrets:
+  web_api_key:
+    file: ${AGENTTRACE_SECRETS_DIR:-./.secrets}/web_api_key
+
 volumes:
   agenttrace_pgdata:
+  agenttrace_results:
+  agenttrace_ollama:

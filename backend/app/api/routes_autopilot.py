@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from app.db.models import (
     Trace,
 )
 from app.execution.service import ExecutionRequestError
+from app.v3.auth import attributed_actor
 
 router = APIRouter(prefix="/autopilot", tags=["autopilot"])
 TERMINAL = ("AWAITING_REVIEW", "COMPLETED", "FAILED")
@@ -185,11 +186,13 @@ class RejectRequest(BaseModel):
 
 
 @router.post("/jobs/{job_id}/reject")
-def reject(job_id: str, body: RejectRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def reject(job_id: str, body: RejectRequest, request: Request,
+           db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.autopilot.review import reject_job
 
+    actor, reason = attributed_actor(request, body.actor, body.reason)
     try:
-        return job_json(reject_job(db, job_id, actor=body.actor, reason=body.reason))
+        return job_json(reject_job(db, job_id, actor=actor, reason=reason))
     except ExecutionRequestError as exc:
         raise request_error(exc) from exc
 
