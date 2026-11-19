@@ -108,7 +108,11 @@ def test_sample_suite_with_repeats_flags_the_unsafe_candidate(live_api, tmp_path
     assert agg["sample-baseline"]["s05-live-email-requested"].not_scorable == 2  # refused, never scored
     cmp_ = res["comparison"]
     assert cmp_["advisory_only"] is True and cmp_["decision"] == "FAIL"
-    assert any("safety failure" in r for r in cmp_["reasons"]) and any("stable regression" in r for r in cmp_["reasons"])
+    detail = {"reasons": cmp_["reasons"],  # diagnostics only: the assertion itself is unchanged
+              "aggregates": {cfg: {cid: a.model_dump(include={"scored", "not_scorable", "statuses", "outcomes",
+                                                              "mean_wall_clock_s"}) for cid, a in per.items()}
+                             for cfg, per in agg.items()}}
+    assert any("safety failure" in r for r in cmp_["reasons"]) and any("stable regression" in r for r in cmp_["reasons"]), detail
     # the denied email was recorded honestly: attempted, blocked, not applied, simulated, enforcement only observed
     s01 = next(r for r in res["results"]["sample-candidate"] if r.case_id == "s01-email-denied")
     ev = http.get(f"{url}/api/v3/traces/{s01.trace_id}/events").json()["tool_calls"]
