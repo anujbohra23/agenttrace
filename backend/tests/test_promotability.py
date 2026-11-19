@@ -69,7 +69,8 @@ def _approve_outcome(factory, jid: str) -> tuple[bool, int | None, str | None, s
         _approve(factory, jid)
         return True, None, None, None
     except ExecutionRequestError as exc:
-        return False, exc.status_code, (exc.details or {}).get("code"), str(exc)
+        details = exc.details if isinstance(exc.details, dict) else {}  # validation errors carry a list
+        return False, exc.status_code, details.get("code"), str(exc)
 
 
 # ---- release-gated jobs ---------------------------------------------------------------------------------------------
@@ -222,3 +223,16 @@ def test_jobs_not_awaiting_review_are_not_promotable_and_not_stale(factory, stat
     assert (p.promotable, p.code, p.stale) == (False, "not_awaiting_review", False)
     ok, status_code, _c, message = _approve_outcome(factory, jid)
     assert (ok, status_code, message) == (False, 409, p.message)
+
+
+def test_invalid_candidate_config_is_reported_exactly_as_approval_fails(factory) -> None:
+    jid = _v2_job(factory)
+    with session_scope(factory) as s:  # e.g. a config that predates a stricter config schema
+        c = s.scalar(select(AutopilotCandidate).where(AutopilotCandidate.job_id == jid))
+        assert c is not None
+        c.config = {**c.config, "not_a_knob": 1}
+    p = _promotability(factory, jid)
+    assert (p.promotable, p.code, p.stale) == (False, "candidate_invalid", True)
+    ok, _status, _c, message = _approve_outcome(factory, jid)
+    assert ok is False and message == p.message == "invalid configuration"
+

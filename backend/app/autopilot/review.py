@@ -57,8 +57,9 @@ def _recommended(session: Session, job: AutopilotJob) -> AutopilotCandidate | No
 def job_promotability(session: Session, job: AutopilotJob) -> Promotability:
     """Read-only. Mirrors ``approve_job``: reviewable state → active configuration → baseline is the active config →
     recommended candidate → release gates (``release_gate_status``) → not already active. Codes:
-    not_awaiting_review, no_active_configuration, baseline_not_active, candidate_missing, release_gate_missing,
-    release_gate_blocked, release_policy_changed, release_baseline_changed, already_active."""
+    not_awaiting_review, no_active_configuration, baseline_not_active, candidate_missing, candidate_invalid,
+    release_gate_missing, release_gate_blocked, release_policy_changed, release_baseline_changed, already_active.
+    Not covered (request-specific): the caller's ``expected_revision``, checked by ``registry.promote``."""
     if job.status != "AWAITING_REVIEW" or job.decision != "RECOMMEND":
         return Promotability(False, "not_awaiting_review", _not_reviewable_message(job))
 
@@ -74,7 +75,10 @@ def job_promotability(session: Session, job: AutopilotJob) -> Promotability:
     fin = _recommended(session, job)
     if fin is None:
         return stale("candidate_missing", MSG_NO_CANDIDATE)
-    version = registry.find_version(session, job.agent_id, fin.config)
+    try:  # the validation register_version applies: an invalid candidate fails approval with this same message
+        version = registry.find_version(session, job.agent_id, fin.config)
+    except ExecutionRequestError as exc:
+        return stale("candidate_invalid", str(exc))
     vid = version.id if version is not None else None
     blocked = release_gate_status(session, job.agent_id, vid or _UNREGISTERED, active_version_id=current.id)
     if blocked is not None:

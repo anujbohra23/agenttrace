@@ -137,7 +137,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           <FindingsPanel traceId={t.trace_id} onSpan={setSelected} />
           <LineagePanel traceId={t.trace_id} onSpan={setSelected} />
           {t.environment && t.environment !== "legacy_unknown" && <ReplayLab traceId={t.trace_id} agentId={t.agent_id} config={(data.config ?? {}) as Record<string, unknown>} />}
-          <CausalEvents traceId={t.trace_id} onSpan={setSelected} />
+          <CausalEvents traceId={t.trace_id} onSpan={setSelected} telemetryStatus={t.telemetry_status} />
           {data.execution?.output && "answer" in data.execution.output && <AnswerPanel output={data.execution.output} />}
           {data.execution?.output?.ranked_passage_ids && (
             <Card><CardHeader title="Ranked passages" subtitle="Retrieval probe output (no LLM)" />

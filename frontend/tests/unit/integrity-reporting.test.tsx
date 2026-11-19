@@ -2,6 +2,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import TraceTable from "@/components/TraceTable";
+import { ReportedMetricBadge } from "@/components/v3/CausalEvents";
 import type { TraceSummary } from "@/lib/api";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -38,5 +39,22 @@ describe("TraceTable tool executions and telemetry", () => {
       rerender(<TraceTable traces={[trace({ telemetry_status: s, error_span_count: 0 })]} />);
       expect(screen.queryByText("telemetry incomplete")).toBeNull();
     }
+  });
+});
+
+describe("agent-reported evaluations", () => {
+  const m = { id: "m1", span_id: null, name: "task_passed", kind: "evaluation", value: 1, unit: null, passed: true,
+    details: {}, recorded_at: "" } as unknown as Parameters<typeof ReportedMetricBadge>[0]["m"];
+  it("never shows a reported pass on an incomplete trace as a pass", () => {
+    render(<ReportedMetricBadge m={m} telemetryStatus="incomplete" />);
+    const el = screen.getByText(/task_passed/);
+    expect(el.textContent).toContain("(not scorable)");
+    expect(el.getAttribute("title")).toMatch(/incomplete telemetry/);
+  });
+  it("shows a reported pass on a complete trace normally, and a reported failure as a failure", () => {
+    const { rerender } = render(<ReportedMetricBadge m={m} telemetryStatus="complete" />);
+    expect(screen.getByText(/task_passed/).textContent).not.toContain("not scorable");
+    rerender(<ReportedMetricBadge m={{ ...m, passed: false }} telemetryStatus="incomplete" />);
+    expect(screen.getByText(/task_passed/).textContent).toContain("✗");
   });
 });

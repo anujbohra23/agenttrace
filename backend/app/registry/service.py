@@ -74,13 +74,15 @@ def lock_agent(session: Session, agent_id: str) -> None:
     _lock(session, agent_id)
 
 
+def validate_config(agent_id: str, config: dict[str, Any]) -> dict[str, Any]:
+    """Public form of ``_validate``: the same validation (and error) ``register_version`` applies."""
+    return _validate(agent_id, config)
+
+
 def find_version(session: Session, agent_id: str, config: dict[str, Any]) -> AgentConfigVersion | None:
     """Read-only: the existing version whose (validated) content equals ``config``, as ``register_version`` would
-    find it, or None. Never inserts."""
-    try:
-        cfg = _validate(agent_id, config)
-    except ExecutionRequestError:
-        return None
+    find it, or None. Never inserts. Raises ``ExecutionRequestError`` for an invalid config, as registration would."""
+    cfg = _validate(agent_id, config)
     return session.scalar(select(AgentConfigVersion).where(AgentConfigVersion.agent_id == agent_id,
                                                            AgentConfigVersion.config_hash == stable_hash(cfg)))
 

@@ -77,6 +77,7 @@ error instead of raising.
   6. not already active.
 
   Codes: `not_awaiting_review`, `no_active_configuration`, `baseline_not_active`, `candidate_missing`,
+  `candidate_invalid` (the candidate config fails the validation registration applies; same message as approval),
   `release_gate_missing`, `release_gate_blocked`, `release_policy_changed`, `release_baseline_changed`,
   `already_active`. **`stale = true`** means awaiting review but no longer promotable. It's derived on read; job
   status and decision stay as recorded.
@@ -129,6 +130,8 @@ meanings):**
 - **V2 approval panel:** it said "there is no authentication". It now states what the audit log records: the
   self-declared name in local mode; the authenticated API key (e.g. the shared `web-proxy` key, not a per-user login)
   in token mode, per M1 PR 3.
+- **Trace page, agent-reported metrics:** on a trace with incomplete telemetry, an agent-reported *pass* is shown as
+  "✓ (not scorable)" in amber, never as a green pass (`ReportedMetricBadge`).
 - **Playwright:** the two specs that pick "an approvable job" now use the backend's `promotability.promotable`
   instead of the old client rule.
 
@@ -192,6 +195,15 @@ afterwards. Read through the real API:
 - **Completed jobs:** `1ff6dc5d…` and `0637efaf…` are `not_awaiting_review`, not stale.
 - **No historical data changed:** hashes of jobs (status, decision, recommendation, review), release decisions, audit
   events (count), tool calls, traces (count) and the active refund config were identical before and after.
+
+**Pre-push review (second commit):**
+- **Differential API check:** `main`'s code and this branch's code served the same disposable database copy, over 76
+  GET endpoints (trace lists and details, both overviews, every agent overview, and V2/V3 job lists and details).
+  - **0 removed fields and 0 changed values** for every field `main` returns. Only new fields appear.
+  - A `main` vs `main` run shows 0 differences, so the comparison is meaningful.
+- **Divergence fixed:** a candidate whose config fails validation was shown as unregistered, while approval fails
+  validation. Now `candidate_invalid`, with the same message (tested).
+- **The agent-reported pass badge** on incomplete traces (above): 2 Vitest tests.
 
 **Not run:**
 - the Compose smoke test (runs in CI on push);
