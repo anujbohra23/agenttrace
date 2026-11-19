@@ -21,14 +21,14 @@ def list_traces(agent_id: str | None = None, status: str | None = None, q: str |
                 since: datetime | None = None, until: datetime | None = None, has_errors: bool | None = None,
                 eval_run_id: str | None = None, experiment_id: str | None = None, synthetic: bool | None = None,
                 limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                db: Session = Depends(get_db)) -> dict[str, Any]:
+                db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     return queries.list_traces(db, agent_id=agent_id, status=status, search=q, since=since, until=until,
                                has_errors=has_errors, eval_run_id=eval_run_id, experiment_id=experiment_id,
                                synthetic=synthetic, limit=limit, offset=offset)
 
 
 @router.get("/traces/{trace_id}")
-def trace_detail(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_detail(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     d = queries.get_trace_detail(db, trace_id)
     if d is None:
         raise not_found("trace")
@@ -36,7 +36,7 @@ def trace_detail(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]
 
 
 @router.get("/traces/{trace_id}/spans/{span_id}")
-def span_detail(trace_id: str, span_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def span_detail(trace_id: str, span_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     s = db.get(Span, span_id)
     t = db.get(Trace, trace_id)
     if s is None or t is None or s.trace_id != trace_id:
@@ -45,7 +45,7 @@ def span_detail(trace_id: str, span_id: str, db: Session = Depends(get_db)) -> d
 
 
 @router.get("/metrics/overview")
-def overview(agent_id: str | None = "research_agent", db: Session = Depends(get_db)) -> dict[str, Any]:
+def overview(agent_id: str | None = "research_agent", db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     return queries.overview(db, agent_id=agent_id or None)
 
 
@@ -83,7 +83,7 @@ class IngestBatch(BaseModel):
 
 
 @router.post("/ingest/traces", status_code=202)
-def ingest(batch: IngestBatch, db: Session = Depends(get_db)) -> dict[str, Any]:
+def ingest(batch: IngestBatch, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Idempotent span ingestion for external producers. Re-sending a span is a no-op once it has
     completed; aggregates are recomputed server-side. Previews are redacted and truncated."""
     existing = db.get(Trace, batch.trace_id)

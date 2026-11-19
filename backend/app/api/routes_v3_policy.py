@@ -38,7 +38,7 @@ def _invalid(exc: ValidationError) -> HTTPException:
 
 
 @router.get("/policies")
-def list_policies(include_retired: bool = False, db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_policies(include_retired: bool = False, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(PolicyVersion).order_by(PolicyVersion.policy_id, PolicyVersion.version.desc())
     if not include_retired:
         q = q.where(PolicyVersion.retired_at.is_(None))
@@ -59,7 +59,7 @@ class PolicyIn(BaseModel):
 
 
 @router.post("/policies")
-def create_policy(body: PolicyIn, request: Request, db: Session = Depends(get_db)) -> dict[str, Any]:
+def create_policy(body: PolicyIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     actor = (getattr(request.state, "auth", None) or {}).get("actor", "local-user")
     try:
         pv, created = register_policy(db, body.definition, str(actor))
@@ -74,7 +74,7 @@ class PolicyTestIn(BaseModel):
 
 
 @router.post("/policies/test")
-def test_policy(body: PolicyTestIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+def test_policy(body: PolicyTestIn, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Dry-run a draft policy against recorded traces. Nothing is stored; nothing is executed."""
     try:
         p = PolicyDefinition.model_validate({**body.definition, "version": body.definition.get("version", 1)})
@@ -94,7 +94,7 @@ def test_policy(body: PolicyTestIn, db: Session = Depends(get_db)) -> dict[str, 
 
 
 @router.get("/traces/{trace_id}/findings")
-def trace_findings(trace_id: str, include_superseded: bool = False, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_findings(trace_id: str, include_superseded: bool = False, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Current findings. ``include_superseded=true`` also returns findings replaced by re-evaluation (audit)."""
     tr = db.get(Trace, trace_id)
     if tr is None:
@@ -117,7 +117,7 @@ def trace_findings(trace_id: str, include_superseded: bool = False, db: Session 
 
 
 @router.post("/traces/{trace_id}/evaluate-policies")
-def evaluate_policies(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def evaluate_policies(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     if db.get(Trace, trace_id) is None:
         raise not_found("trace")
     return {"results": evaluate_trace(db, trace_id)}
@@ -125,7 +125,7 @@ def evaluate_policies(trace_id: str, db: Session = Depends(get_db)) -> dict[str,
 
 @router.get("/findings")
 def list_findings(result: str | None = "FAIL", policy_id: str | None = None, stage: str | None = None,
-                  limit: int = 100, db: Session = Depends(get_db)) -> dict[str, Any]:
+                  limit: int = 100, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = (select(PolicyFinding).where(PolicyFinding.superseded_at.is_(None))
          .order_by(PolicyFinding.evaluated_at.desc()).limit(min(max(limit, 1), 500)))
     if result:
@@ -199,7 +199,7 @@ def _incident(i: Any) -> dict[str, Any]:
 
 @router.get("/incidents")
 def list_incidents(status: str | None = None, kind: str | None = None, limit: int = 100,
-                   db: Session = Depends(get_db)) -> dict[str, Any]:
+                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.db.models import Incident
 
     q = select(Incident).order_by(Incident.created_at.desc()).limit(min(max(limit, 1), 500))
@@ -212,7 +212,7 @@ def list_incidents(status: str | None = None, kind: str | None = None, limit: in
 
 
 @router.get("/incidents/{incident_id}")
-def get_incident(incident_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_incident(incident_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.db.models import Incident
 
     i = db.get(Incident, incident_id)
@@ -226,7 +226,7 @@ class IncidentStatusIn(BaseModel):
 
 
 @router.post("/incidents/{incident_id}/status")
-def set_incident_status(incident_id: str, body: IncidentStatusIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+def set_incident_status(incident_id: str, body: IncidentStatusIn, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from datetime import UTC, datetime
 
     from app.db.models import Incident
@@ -239,7 +239,7 @@ def set_incident_status(incident_id: str, body: IncidentStatusIn, db: Session = 
 
 
 @router.get("/traces/{trace_id}/localization")
-def trace_localization(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_localization(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.v3 import causal
 
     try:

@@ -9,6 +9,10 @@ from app.db.session import get_session_factory
 
 
 def get_db(request: Request) -> Iterator[Session]:
+    """One transaction per request. Use it as ``Depends(get_db, scope="function")``: the commit then runs when the
+    endpoint returns and **before the response is sent**, so a client never sees a success for a write that has not
+    committed (or that failed to commit). With the default request scope FastAPI runs this teardown after the
+    response, which let a 202 from ingest race the client's next read (M1 PR 2 CI finding)."""
     factory = getattr(request.app.state, "session_factory", None) or get_session_factory()
     session = factory()
     try:

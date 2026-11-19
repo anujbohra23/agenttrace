@@ -66,7 +66,7 @@ def request_error(exc: ExecutionRequestError) -> HTTPException:
 
 
 @router.post("/executions", status_code=202)
-def start_execution(body: ExecutionCreate, db: Session = Depends(get_db),
+def start_execution(body: ExecutionCreate, db: Session = Depends(get_db, scope="function"),
                     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key")) -> dict[str, Any]:
     """Queue an execution. Returns immediately; poll GET /executions/{id}. Retries with the same
     Idempotency-Key return the original execution instead of starting a duplicate."""
@@ -85,7 +85,7 @@ def start_execution(body: ExecutionCreate, db: Session = Depends(get_db),
 @router.get("/executions")
 def list_executions(agent_id: str | None = None, status: str | None = None,
                     limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
-                    db: Session = Depends(get_db)) -> dict[str, Any]:
+                    db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     q = select(Execution).where(Execution.eval_run_id.is_(None))
     if agent_id:
         q = q.where(Execution.agent_id == agent_id)
@@ -96,7 +96,7 @@ def list_executions(agent_id: str | None = None, status: str | None = None,
 
 
 @router.get("/executions/{execution_id}")
-def get_execution(execution_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_execution(execution_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     ex = db.get(Execution, execution_id)
     if ex is None:
         raise not_found("execution")
@@ -104,7 +104,7 @@ def get_execution(execution_id: str, db: Session = Depends(get_db)) -> dict[str,
 
 
 @router.post("/executions/{execution_id}/evaluate")
-def evaluate_execution(execution_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def evaluate_execution(execution_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Deterministically evaluate a finished playground execution against the matching dataset
     case (same question). Without a matching case only tool/grounding/performance signals apply."""
     from app.db.models import EvalCase, Span

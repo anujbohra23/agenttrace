@@ -17,6 +17,7 @@ from app.db.models import Execution, Trace
 from app.db.session import session_scope
 from app.execution import jobs
 from app.execution.agents import AgentDefinition, get_agent
+from app.execution.ownership import ensure_owner
 from app.instrumentation.langgraph import ExecutionDeadlineError
 from app.instrumentation.redaction import redact_text, to_preview
 from app.instrumentation.sinks import DbTraceSink
@@ -107,6 +108,7 @@ def run_execution(factory: sessionmaker[Session], execution_id: str, *, experime
     trace_id = new_trace_id()
     now = datetime.now(UTC)
     with session_scope(factory) as s:
+        ensure_owner(s)
         claimed = s.execute(
             update(Execution).where(Execution.id == execution_id, Execution.status == "PENDING")
             .values(status="RUNNING", started_at=now, trace_id=trace_id).returning(Execution.id)
@@ -159,6 +161,7 @@ def run_execution(factory: sessionmaker[Session], execution_id: str, *, experime
     tracer.finish(status, error=error, category=category,
                   output=(output or {}).get("answer", output) if output else None)
     with session_scope(factory) as s:
+        ensure_owner(s)  # a stale worker must not overwrite the outcome recorded by recovery or the current owner
         s.execute(update(Execution).where(Execution.id == execution_id).values(
             status=status.value, finished_at=datetime.now(UTC), output=output,
             error_category=category.value if category else None,

@@ -14,6 +14,7 @@ from app.db.models import EvalDataset, EvalResult, EvalRun, Experiment
 from app.db.session import session_scope
 from app.evaluation.runner import can_resume, create_eval_run, reset_for_resume, run_eval_run, validate_eval_config
 from app.execution import jobs
+from app.execution.ownership import ensure_owner
 from app.execution.service import ExecutionRequestError
 from app.experiments.compare import compare_runs
 
@@ -71,6 +72,7 @@ def run_experiment(factory: sessionmaker[Session], experiment_id: str) -> str:
     except ProviderCircuitOpen as exc:
         finalize_experiment(factory, experiment_id)
         with session_scope(factory) as s:
+            ensure_owner(s)
             exp = s.get(Experiment, experiment_id)
             assert exp is not None
             exp.error_message = f"{exc}; resume after fixing the provider (already-scored cases are kept)"
@@ -80,6 +82,7 @@ def run_experiment(factory: sessionmaker[Session], experiment_id: str) -> str:
 
 def finalize_experiment(factory: sessionmaker[Session], experiment_id: str) -> str:
     with session_scope(factory) as s:
+        ensure_owner(s)
         exp = s.get(Experiment, experiment_id)
         assert exp is not None
         b_run = s.get(EvalRun, exp.baseline_run_id) if exp.baseline_run_id else None

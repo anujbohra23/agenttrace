@@ -61,7 +61,7 @@ def options() -> dict[str, Any]:
 
 
 @router.post("/jobs", status_code=202)
-def start_job(body: JobCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
+def start_job(body: JobCreate, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         job, created = create_job(db, body.trace_id, goal=body.goal, allowed_dimensions=body.allowed_dimensions,
                                   budget=body.budget, policy=body.policy, use_llm=body.use_llm,
@@ -73,7 +73,7 @@ def start_job(body: JobCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @router.get("/jobs")
 def list_jobs(status: str | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-              db: Session = Depends(get_db)) -> dict[str, Any]:
+              db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     # V3 generic-optimizer jobs share these tables but are listed by /api/v3/optimizations
     q = (select(AutopilotJob, Trace).join(Trace, Trace.id == AutopilotJob.source_trace_id)
          .where(AutopilotJob.goal != "v3_reliability"))
@@ -91,13 +91,13 @@ def _get(db: Session, job_id: str) -> AutopilotJob:
 
 
 @router.get("/jobs/{job_id}")
-def get_job(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_job(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     j = _get(db, job_id)
     return job_json(j, db.get(Trace, j.source_trace_id), full=True)
 
 
 @router.get("/jobs/{job_id}/events")
-def events(job_id: str, after: int = Query(0, ge=0), db: Session = Depends(get_db)) -> dict[str, Any]:
+def events(job_id: str, after: int = Query(0, ge=0), db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     _get(db, job_id)
     rows = list(db.scalars(select(AutopilotEvent).where(AutopilotEvent.job_id == job_id, AutopilotEvent.id > after)
                            .order_by(AutopilotEvent.id).limit(500)))
@@ -106,7 +106,7 @@ def events(job_id: str, after: int = Query(0, ge=0), db: Session = Depends(get_d
 
 
 @router.get("/jobs/{job_id}/hypotheses")
-def hypotheses(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def hypotheses(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     _get(db, job_id)
     rows = list(db.scalars(select(AutopilotHypothesis).where(AutopilotHypothesis.job_id == job_id)
                            .order_by(AutopilotHypothesis.confidence.desc())))
@@ -119,7 +119,7 @@ def hypotheses(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/jobs/{job_id}/candidates")
-def candidates(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def candidates(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     j = _get(db, job_id)
     done = j.status in TERMINAL
     rows = list(db.scalars(select(AutopilotCandidate).where(AutopilotCandidate.job_id == job_id)
@@ -160,7 +160,7 @@ def derived_caveats(rec: dict[str, Any], pareto: dict[str, Any] | None) -> list[
 
 
 @router.get("/jobs/{job_id}/recommendation")
-def recommendation(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def recommendation(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     j = _get(db, job_id)
     if j.status not in TERMINAL:
         return {"status": j.status, "recommendation": None, "note": "the job has not finished"}
@@ -172,7 +172,7 @@ def recommendation(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]
 
 
 @router.post("/jobs/{job_id}/resume", status_code=202)
-def resume(job_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def resume(job_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         return job_json(resume_job(db, job_id))
     except ExecutionRequestError as exc:
@@ -185,7 +185,7 @@ class RejectRequest(BaseModel):
 
 
 @router.post("/jobs/{job_id}/reject")
-def reject(job_id: str, body: RejectRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def reject(job_id: str, body: RejectRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     from app.autopilot.review import reject_job
 
     try:
@@ -195,5 +195,5 @@ def reject(job_id: str, body: RejectRequest, db: Session = Depends(get_db)) -> d
 
 
 @router.get("/partitions")
-def partitions(db: Session = Depends(get_db)) -> dict[str, Any]:
+def partitions(db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     return {"items": [partition_json(p) for p in db.scalars(select(DatasetPartition))]}

@@ -24,6 +24,7 @@ from app.evaluation.aggregate import aggregate_results
 from app.evaluation.evaluators import evaluate_case
 from app.execution import jobs
 from app.execution.agents import get_agent
+from app.execution.ownership import ensure_owner
 from app.execution.service import ExecutionRequestError, create_execution, run_execution
 
 log = logging.getLogger(__name__)
@@ -128,6 +129,7 @@ def run_eval_run(factory: sessionmaker[Session], run_id: str) -> str:
         if reuse is None:
             run_execution(factory, ex_id, experiment_id=experiment_id)
         with session_scope(factory) as s:
+            ensure_owner(s)
             ex_row = s.get(Execution, ex_id)
             case = s.get(EvalCase, case_id)
             assert ex_row is not None and case is not None
@@ -146,6 +148,7 @@ def run_eval_run(factory: sessionmaker[Session], run_id: str) -> str:
         consecutive_infra = consecutive_infra + 1 if infra else 0
         if consecutive_infra >= CIRCUIT_BREAKER_THRESHOLD and not synthetic:
             with session_scope(factory) as s:
+                ensure_owner(s)
                 run_row = s.get(EvalRun, run_id)
                 assert run_row is not None
                 run_row.status, run_row.finished_at = "FAILED", datetime.now(UTC)
@@ -159,6 +162,7 @@ def run_eval_run(factory: sessionmaker[Session], run_id: str) -> str:
 
 def finalize_eval_run(factory: sessionmaker[Session], run_id: str) -> str:
     with session_scope(factory) as s:
+        ensure_owner(s)
         run = s.get(EvalRun, run_id)
         assert run is not None
         results = list(s.scalars(select(EvalResult).where(EvalResult.run_id == run_id)))

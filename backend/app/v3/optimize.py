@@ -32,6 +32,7 @@ from app.autopilot.selection import CaseOutcome, halving_keep, paired_summary
 from app.core.ids import new_id, stable_hash
 from app.db.models import AutopilotCandidate, AutopilotCaseResult, AutopilotEvent, AutopilotJob, Job, Trace
 from app.db.session import session_scope
+from app.execution.ownership import ensure_owner
 from app.v3 import configs
 
 log = logging.getLogger(__name__)
@@ -203,6 +204,7 @@ class _Search:
 
     def _checkpoint(self) -> None:
         with session_scope(self.f) as s:
+            ensure_owner(s)  # cooperative stop point before every case run
             j = s.get(AutopilotJob, self.job_id)
             if j is not None and j.cancel_requested_at is not None:
                 raise _Cancelled()
@@ -250,6 +252,7 @@ class _Search:
             self._checkpoint()
             o = self.spec.run(self.f, k, cfg, job_id=self.job_id)
             with session_scope(self.f) as s:
+                ensure_owner(s, honour_cancel=False)  # a measured result is kept while we still own the job
                 s.execute(insert(AutopilotCaseResult).values(
                     id=new_id(), job_id=self.job_id, candidate_id=c["id"], case_key=k, partition=partition, rung=rung,
                     replay_mode="sandbox_full", trace_id=o.trace_id, execution_status="COMPLETED" if o.completed else "FAILED",
@@ -292,6 +295,7 @@ def run_job(factory: Any, job_id: str) -> str:
         decision = _run(factory, job_id, spec, srch, base, base_vid, owner)
     except _Cancelled:
         with session_scope(factory) as s:
+            ensure_owner(s)
             j = s.get(AutopilotJob, job_id)
             assert j is not None
             j.status, j.stage, j.finished_at = "CANCELLED", "cancelled", datetime.now(UTC)
@@ -306,6 +310,7 @@ def run_job(factory: Any, job_id: str) -> str:
 
 def _finish_failed(factory: Any, job_id: str, message: str) -> str:
     with session_scope(factory) as s:
+        ensure_owner(s)
         j = s.get(AutopilotJob, job_id)
         if j is not None:
             j.status, j.error_message, j.finished_at = "FAILED", message[:2000], datetime.now(UTC)
@@ -429,6 +434,7 @@ def _run(factory: Any, job_id: str, spec: OptimizerSpec, srch: _Search, base: di
                 "REJECT" if result["quality"] in ("NO_IMPROVEMENT", "REGRESSED") else
                 "BLOCKED_UNSAFE" if result["safety"] == "VIOLATION" else "NEEDS_MORE_EVIDENCE")
     with session_scope(factory) as s:
+        ensure_owner(s)  # version, release decision and recommendation commit only while this worker owns the job
         for c in srch.cands.values():
             row = s.get(AutopilotCandidate, c["id"])
             if row is not None:

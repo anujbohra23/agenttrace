@@ -33,6 +33,7 @@ from app.db.models import (
 from app.db.session import session_scope
 from app.evaluation.evaluators import evaluate_case
 from app.evaluation.runner import INFRA_FAILURES
+from app.execution.ownership import ensure_owner
 from app.execution.service import create_execution, run_execution
 
 log = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ class JobRuntime:
 
     def check(self) -> None:
         with session_scope(self.factory) as s:
+            ensure_owner(s)  # cooperative stop point: lost lease, shutdown or maximum runtime
             job = s.get(AutopilotJob, self.job_id)
             if job is not None and job.cancel_requested_at is not None:
                 raise JobCancelled(f"cancelled by {job.cancel_requested_by or 'unknown'}")

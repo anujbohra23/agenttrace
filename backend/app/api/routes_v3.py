@@ -19,14 +19,14 @@ router = APIRouter(prefix="/v3", tags=["v3"])
 
 
 @router.get("/agents")
-def list_agents(db: Session = Depends(get_db)) -> dict[str, Any]:
+def list_agents(db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     rows = list(db.scalars(select(AgentRegistration).order_by(AgentRegistration.integration, AgentRegistration.agent_id)))
     stats = reg.agent_stats(db, [r.agent_id for r in rows])
     return {"items": [reg.registration_json(r, stats.get(r.agent_id)) for r in rows]}
 
 
 @router.get("/agents/{agent_id}")
-def get_agent(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_agent(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     r = db.get(AgentRegistration, agent_id)
     if r is None:
         raise not_found("agent registration")
@@ -34,7 +34,7 @@ def get_agent(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.post("/agents/register")
-def register(body: AgentRegistrationIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+def register(body: AgentRegistrationIn, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """SDK self-registration. Declared capabilities are recorded; the effective level is decided by the server."""
     try:
         return reg.registration_json(reg.register_sdk_agent(db, body))
@@ -57,7 +57,7 @@ class IngestBody(BaseModel):
 
 
 @router.post("/ingest", status_code=202)
-def ingest(body: IngestBody, db: Session = Depends(get_db)) -> dict[str, Any]:
+def ingest(body: IngestBody, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         out = ingest_batch(db, source=body.source, schema_version=body.schema_version, agent_id=body.agent_id,
                            events=body.events, trusted=False)  # HTTP is never trusted (AD-16)
@@ -68,7 +68,7 @@ def ingest(body: IngestBody, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 @router.get("/traces/{trace_id}/events")
-def trace_events(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def trace_events(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """V3 causal events recorded for a trace (tool calls, handoffs, state transitions, links, metrics)."""
     from app.db.models import Handoff, RunMetric, StateTransition, ToolCall, Trace, TraceLink
 
@@ -104,7 +104,7 @@ def trace_events(trace_id: str, db: Session = Depends(get_db)) -> dict[str, Any]
 
 
 @router.get("/agents/{agent_id}/overview")
-def agent_overview(agent_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def agent_overview(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Rates always come with their denominators; metrics that the data cannot support are null."""
     from sqlalchemy import func
 

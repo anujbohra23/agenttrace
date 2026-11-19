@@ -46,7 +46,7 @@ class ExperimentCreate(BaseModel):
 
 
 @router.post("/experiments", status_code=202)
-def start_experiment(body: ExperimentCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
+def start_experiment(body: ExperimentCreate, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         exp, created = create_experiment(db, **body.model_dump())
     except ExecutionRequestError as exc:
@@ -56,13 +56,13 @@ def start_experiment(body: ExperimentCreate, db: Session = Depends(get_db)) -> d
 
 @router.get("/experiments")
 def list_experiments(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
-                     db: Session = Depends(get_db)) -> dict[str, Any]:
+                     db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     rows = list(db.scalars(select(Experiment).order_by(Experiment.created_at.desc()).limit(limit).offset(offset)))
     return {"items": [exp_json(e) for e in rows], "limit": limit, "offset": offset}
 
 
 @router.get("/experiments/{experiment_id}")
-def experiment_detail(experiment_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def experiment_detail(experiment_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     e = db.get(Experiment, experiment_id)
     if e is None:
         raise not_found("experiment")
@@ -74,7 +74,7 @@ def experiment_detail(experiment_id: str, db: Session = Depends(get_db)) -> dict
 
 
 @router.post("/experiments/{experiment_id}/resume", status_code=202)
-def resume(experiment_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+def resume(experiment_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
         return exp_json(resume_experiment(db, experiment_id))
     except ExecutionRequestError as exc:
@@ -88,7 +88,7 @@ class RepairRequest(BaseModel):
 
 
 @router.post("/experiments/{experiment_id}/repair", status_code=202)
-def repair(experiment_id: str, body: RepairRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+def repair(experiment_id: str, body: RepairRequest, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Re-run specific cases of one arm, recording the previous measurement and the reason."""
     try:
         entries = repair_experiment_cases(db, experiment_id, body.arm, body.case_keys, body.reason)

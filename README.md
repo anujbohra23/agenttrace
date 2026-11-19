@@ -798,6 +798,16 @@ Backend:
 
 `http://127.0.0.1:8000`
 
+The API runs the background worker in-process by default. To run the worker as a separate process instead:
+
+```bash
+AGENTTRACE_WORKER_ENABLED=false ./scripts/run_backend.sh   # API only (still applies migrations)
+./scripts/run_worker.sh                                     # worker; refuses to start on an outdated schema
+```
+
+`GET /api/ready` reports live workers per lane, migration status and queue depth (`can_process_jobs`). It returns
+503 when the database is down or its schema is behind. See `docs/architecture/m1-pr2-worker-separation.md`.
+
 ### Start the frontend
 
 In another terminal:
