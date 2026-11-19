@@ -261,3 +261,48 @@ def test_old_sdk_payloads_still_work(api) -> None:
     assert out["accepted"] == 4 and out["rejected"] == [] and trace(api)["status"] == "FAILED"
     rows = api.get(f"/api/v3/traces/{TID}/events").json()["tool_calls"]
     assert all(t["enforcement_verified"] is None and t["enforcement_basis"] == "none" for t in rows)
+
+
+# ---- out-of-order terminal events ---------------------------------------------------------------------------------
+
+
+def test_events_after_the_terminal_event_in_one_batch_are_evaluated_once_with_full_evidence(api, factory) -> None:
+    out = ingest(api, [run_ev("r2", "completed"), run_ev("r1", "running"), tool_ev("t1", "error")])
+    assert out["late"] == 1  # the tool call arrived after the terminal state, inside the same batch
+    t = trace(api)
+    assert t["status"] == "COMPLETED" and t["telemetry_status"] == "complete"  # a stale "running" never reopens a run
+    assert findings(api)["generic.lookup_errors"]["result"] == "FAIL"
+    with session_scope(factory) as s:  # evaluated once: nothing was superseded
+        assert not s.scalar(select(func.count()).select_from(PolicyFinding).where(
+            PolicyFinding.trace_id == TID, PolicyFinding.superseded_at.is_not(None)))
+
+
+def test_stale_running_event_in_a_later_batch_does_not_reopen_or_degrade(api) -> None:
+    ingest(api, [run_ev("r1", "running"), tool_ev("t1", "ok"), run_ev("r2", "completed")])
+    ingest(api, [run_ev("r1b", "running")])  # an out-of-order retry of an early run event
+    t = trace(api)
+    assert t["status"] == "COMPLETED" and t["telemetry_status"] == "complete"
+    assert findings(api)["generic.lookup_errors"]["result"] == "PASS"
+
+
+def test_runner_close_after_agent_completion_supersedes_and_blocks_pass(api) -> None:
+    ingest(api, [run_ev("r1", "running"), tool_ev("t1", "ok"), run_ev("r2", "completed")])
+    assert findings(api)["generic.lookup_errors"]["result"] == "PASS"
+    out = ingest(api, [run_ev("close", "timed_out", closed_by="runner")])  # the runner's deadline won the race
+    assert TID in out["policy_evaluation"]
+    t = trace(api)
+    assert t["status"] == "TIMED_OUT" and t["telemetry_status"] == "incomplete"
+    audit = findings(api, include_superseded="true")
+    assert audit["generic.lookup_errors"]["result"] == "UNKNOWN"
+    assert audit["generic.lookup_errors#superseded"]["result"] == "PASS"
+    assert audit["generic.lookup_errors#superseded"]["superseded_reason"] == "reevaluated"
+
+
+def test_rejection_after_evaluation_triggers_auditable_reevaluation(api) -> None:
+    ingest(api, [run_ev("r1", "running"), tool_ev("t1", "ok"), run_ev("r2", "completed")])
+    assert findings(api)["generic.lookup_errors"]["result"] == "PASS"
+    out = ingest(api, [{**tool_ev("t2", "error", span="d" * 16), "attempt": 0}])  # the failing call is rejected
+    assert len(out["rejected"]) == 1 and out["policy_evaluation"][TID]["reevaluated_after_late_events"] is True
+    current = findings(api)
+    assert current["generic.lookup_errors"]["result"] == "UNKNOWN"  # the earlier PASS no longer stands
+    assert findings(api, include_superseded="true")["generic.lookup_errors#superseded"]["result"] == "PASS"
