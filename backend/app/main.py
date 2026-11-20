@@ -176,12 +176,11 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
             if exc.status_code == 403 and who and (path == "/api/admin" or path.startswith("/api/admin/")):
                 # S1.3a: an authenticated caller (non-admin user, any API key, a cross-origin request with a valid
                 # session) refused at an admin endpoint leaves a durable audit record. Unauthenticated noise doesn't.
-                from app.auth.audit import record_refusal
+                from app.auth.audit import record_denial
 
                 d: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
-                record_refusal(request.app.state.session_factory, actor=who, action="admin.access_denied",
-                               code=str(d.get("code", "forbidden")), message=str(d.get("message", "")),
-                               details={"method": request.method, "path": path[:200]})
+                record_denial(request.app.state.session_factory, actor=who, code=str(d.get("code", "forbidden")),
+                              message=str(d.get("message", "")), method=request.method, path=path)
             raise
 
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,

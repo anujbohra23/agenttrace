@@ -14,19 +14,21 @@ A refused operation is rolled back, then audited in its own transaction. Respons
 
 from __future__ import annotations
 
+import base64
+import re
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.auth import admin_service as svc
-from app.auth.audit import ACTIONS, record_refusal
+from app.auth.audit import ACTIONS, DENIALS_IN_FULL, record_refusal
 from app.core.config import get_settings
-from app.db.models import AdminAuditEvent
+from app.db.models import AdminAuditEvent, AdminDenialCount
 
 
 def require_admin(request: Request) -> None:
@@ -170,11 +172,29 @@ def sources(db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
 
 # ---- audit -----------------------------------------------------------------------------------------------------
 
+def _encode_cursor(at: datetime, event_id: str) -> str:
+    return base64.urlsafe_b64encode(f"{at.isoformat()}|{event_id}".encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+        at_s, event_id = raw.split("|", 1)
+        at = datetime.fromisoformat(at_s)
+        if at.tzinfo is None or not re.fullmatch(r"[0-9a-f]{32}", event_id):
+            raise ValueError
+        return at, event_id
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(422, detail={"code": "validation_error", "message": "invalid cursor"}) from exc
+
+
 @router.get("/audit")
 def audit_log(action: str | None = None, actor: str | None = Query(default=None, max_length=64),
               target_id: str | None = Query(default=None, max_length=64), outcome: str | None = None,
-              before: datetime | None = None, limit: int = Query(default=50, ge=1, le=200),
+              cursor: str | None = Query(default=None, max_length=200), limit: int = Query(default=50, ge=1, le=200),
               db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """Newest first. Paging is by a stable ``(at, id)`` cursor, so events sharing a timestamp are never skipped or
+    repeated across page boundaries. ``next_cursor`` is opaque."""
     if action is not None and action not in ACTIONS:
         raise HTTPException(422, detail={"code": "validation_error", "message": f"unknown action {action!r}"})
     q = select(AdminAuditEvent)
@@ -186,9 +206,23 @@ def audit_log(action: str | None = None, actor: str | None = Query(default=None,
         q = q.where(AdminAuditEvent.target_id == target_id)
     if outcome in ("ok", "refused"):
         q = q.where(AdminAuditEvent.outcome == outcome)
-    if before:
-        q = q.where(AdminAuditEvent.at < before)
+    if cursor:
+        c_at, c_id = _decode_cursor(cursor)
+        q = q.where(tuple_(AdminAuditEvent.at, AdminAuditEvent.id) < tuple_(c_at, c_id))
     rows = list(db.scalars(q.order_by(AdminAuditEvent.at.desc(), AdminAuditEvent.id.desc()).limit(limit + 1)))
+    page = rows[:limit]
     items = [{"id": e.id, "at": e.at, "actor": e.actor, "action": e.action, "outcome": e.outcome,
-              "target_type": e.target_type, "target_id": e.target_id, "details": e.details} for e in rows[:limit]]
-    return {"items": items, "next_before": items[-1]["at"] if len(rows) > limit else None}
+              "target_type": e.target_type, "target_id": e.target_id, "details": e.details} for e in page]
+    return {"items": items, "next_cursor": _encode_cursor(page[-1].at, page[-1].id) if len(rows) > limit else None}
+
+
+@router.get("/audit/denials")
+def denial_counts(limit: int = Query(default=100, ge=1, le=500),
+                  db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """Exact counts of refused admin access per (actor, code, 10-minute window), newest window first. Beyond the first
+    few per window, denials are only counted here (flood bound), never dropped."""
+    rows = db.scalars(select(AdminDenialCount).order_by(AdminDenialCount.window_start.desc(), AdminDenialCount.actor,
+                                                        AdminDenialCount.code).limit(limit))
+    return {"items": [{"actor": r.actor, "code": r.code, "window_start": r.window_start, "count": r.count,
+                       "first_at": r.first_at, "last_at": r.last_at, "last_path": r.last_path} for r in rows],
+            "recorded_in_full_per_window": DENIALS_IN_FULL}

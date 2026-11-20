@@ -99,6 +99,16 @@ def _require_live_admin(s: Session, actor: Actor, ws: str, action: str) -> None:
         raise AdminRefused("actor_not_admin", "you are no longer an active administrator", action=action, status=403)
 
 
+def _authorize(s: Session, actor: Actor, action: str) -> str:
+    """Every privileged mutation: take the membership lock, then re-read the actor as an active admin. A demotion or
+    disable of this admin either committed before (and is seen here: refused) or waits until this change commits;
+    a just-demoted admin can therefore never complete a privileged change afterwards."""
+    ws = _workspace(s, action)
+    lock_memberships(s, ws)
+    _require_live_admin(s, actor, ws, action)
+    return ws
+
+
 def require_fresh(actor: Actor, action: str, *, target_type: str | None = None, target_id: str | None = None) -> None:
     if actor.cli:
         return
@@ -138,9 +148,7 @@ def change_role(s: Session, actor: Actor, *, user_id: str, role: str, expected_r
         raise AdminRefused("invalid_role", f"role must be one of {', '.join(ROLES)}", action=act, status=422,
                            target_type="user", target_id=user_id)
     require_fresh(actor, act, target_type="user", target_id=user_id)
-    ws = _workspace(s, act)
-    lock_memberships(s, ws)
-    _require_live_admin(s, actor, ws, act)
+    ws = _authorize(s, actor, act)
     if actor.user_id == user_id:
         raise AdminRefused("self_change", "you cannot change your own role", action=act, status=403,
                            target_type="user", target_id=user_id)
@@ -167,9 +175,7 @@ def _set_disabled(s: Session, actor: Actor, *, user_id: str, disable: bool) -> d
     act = "user.disabled" if disable else "user.enabled"
     if not disable:
         require_fresh(actor, act, target_type="user", target_id=user_id)  # re-enabling restores access
-    ws = _workspace(s, act)
-    lock_memberships(s, ws)
-    _require_live_admin(s, actor, ws, act)
+    ws = _authorize(s, actor, act)
     if actor.user_id == user_id:
         raise AdminRefused("self_change", f"you cannot {'disable' if disable else 'enable'} yourself", action=act,
                            status=403, target_type="user", target_id=user_id)
@@ -240,9 +246,7 @@ def create_invitation(s: Session, actor: Actor, *, email: str, role: str, days: 
                                                         "(confirm_admin: true)", action=act, status=422,
                                details={"role": role})
         require_fresh(actor, act)
-    ws = _workspace(s, act)
-    lock_memberships(s, ws)
-    _require_live_admin(s, actor, ws, act)
+    ws = _authorize(s, actor, act)
     member = s.scalar(select(User.id).join(Membership, Membership.user_id == User.id)
                       .where(Membership.workspace_id == ws, func.lower(User.email) == email))
     if member is not None:
@@ -267,8 +271,7 @@ def create_invitation(s: Session, actor: Actor, *, email: str, role: str, days: 
 
 def revoke_invitation(s: Session, actor: Actor, *, invitation_id: str) -> dict[str, Any]:
     act = "invitation.revoked"
-    ws = _workspace(s, act)
-    _require_live_admin(s, actor, ws, act)
+    ws = _authorize(s, actor, act)
     inv = s.get(Invitation, invitation_id, with_for_update=True)
     if inv is None:
         raise AdminRefused("not_found", "no such invitation", action=act, status=404, target_type="invitation",
@@ -312,11 +315,14 @@ def create_api_key(s: Session, actor: Actor, *, name: str, key_type: str, source
                    no_expiry_reason: str | None = None) -> KeyResult:
     act = "key.created"
     require_fresh(actor, act)
-    if not actor.cli:
-        _require_live_admin(s, actor, _workspace(s, act), act)
+    if not actor.cli:  # (a token-mode CLI has no workspace; its access is shell access)
+        _authorize(s, actor, act)
     if get_settings().auth_mode == "oidc" and "approve" in (scopes or []):
         raise AdminRefused("keys_cannot_approve", "in oidc mode approvals require a signed-in approver; an API key "
                                                   "can never approve", action=act, status=422)
+    if any(str(n).lower().startswith("atk_") for n in [name, *sources, *(agents or [])]):
+        raise AdminRefused("invalid_key", "names may not start with 'atk_' (reserved for key secrets)", action=act,
+                           status=422)
     if expires_days is not None and not 1 <= expires_days <= 3650:
         raise AdminRefused("invalid_key", "expires_days must be between 1 and 3650", action=act, status=422)
     try:
@@ -340,8 +346,8 @@ def _get_key(s: Session, key_id: str, act: str) -> ApiKey:
 def rotate_api_key(s: Session, actor: Actor, *, key_id: str, grace_hours: float = 24) -> KeyResult:
     act = "key.rotated"
     require_fresh(actor, act, target_type="api_key", target_id=key_id)
-    if not actor.cli:
-        _require_live_admin(s, actor, _workspace(s, act), act)
+    if not actor.cli:  # (a token-mode CLI has no workspace; its access is shell access)
+        _authorize(s, actor, act)
     if not 0 <= grace_hours <= 168:
         raise AdminRefused("invalid_grace", "grace_hours must be between 0 and 168", action=act, status=422,
                            target_type="api_key", target_id=key_id)
@@ -362,8 +368,8 @@ def rotate_api_key(s: Session, actor: Actor, *, key_id: str, grace_hours: float 
 
 def revoke_api_key(s: Session, actor: Actor, *, key_id: str) -> dict[str, Any]:
     act = "key.revoked"
-    if not actor.cli:
-        _require_live_admin(s, actor, _workspace(s, act), act)
+    if not actor.cli:  # (a token-mode CLI has no workspace; its access is shell access)
+        _authorize(s, actor, act)
     k = _get_key(s, key_id, act)
     if k.revoked_at is not None:
         raise AdminRefused("already_revoked", "the key is already revoked", action=act, target_type="api_key",

@@ -1,7 +1,7 @@
 # S1.3a: administration backend (members, invitations, API keys, audit)
 
-Status: **implemented** on branch `feat/s1-3a-admin-backend` (based on `main` @ `2b9319d`). It's committed locally,
-not pushed and not merged, pending review. Date: 2026-11-20.
+Status: **implemented** on branch `feat/s1-3a-admin-backend` (based on `main` @ `2b9319d`). Pushed for review; not
+merged. Date: 2026-11-20.
 
 > **Scope.** These are backend APIs, services, the CLI and audit for one dedicated deployment (one workspace). There's
 > **no UI** (S1.3b and S1.3c) and no shared tenancy (S2). The admin API exists **only in `oidc` mode**. In `local`
@@ -23,7 +23,8 @@ Unauthenticated requests aren't audited.
 ## 2. Fresh authentication (OIDC `auth_time`)
 
 Creating or rotating API keys, changing roles, **re-enabling** users and inviting **admins** all require that the
-provider authenticated the user within `AGENTTRACE_ADMIN_REAUTH_WINDOW_S` (default 900 s).
+provider authenticated the user within `AGENTTRACE_ADMIN_REAUTH_WINDOW_S`. The default is 900 s, and settings
+validation caps it at **900 s**: it can be shortened, never lengthened beyond 15 minutes.
 
 - **The provider's time is stored on the session.** The ID token's `auth_time` goes into `auth_sessions.auth_time`.
   Rotation carries it over and never refreshes it. A token without `auth_time` gives `NULL`, which is **never
@@ -48,10 +49,12 @@ provider authenticated the user within `AGENTTRACE_ADMIN_REAUTH_WINDOW_S` (defau
   admins reach the service.
 - **Last active admin:** demoting or disabling the only active admin is refused (409 `last_admin`), and that applies to
   the CLI too.
-  - All membership changes take `pg_advisory_xact_lock(hashtext('agenttrace.memberships:<ws>'))`, then re-read the
-    actor's role.
+  - **Every privileged mutation** takes `pg_advisory_xact_lock(hashtext('agenttrace.memberships:<ws>'))`, then re-reads
+    the actor's role. That covers role changes, disable and enable, invitations, and key create, rotate and revoke.
   - Two admins demoting or disabling **each other** at the same moment can't both succeed.
-  - An admin demoted while waiting for the lock is refused (`actor_not_admin`).
+  - An admin demoted while waiting for the lock is refused (`actor_not_admin`). A demotion either committed first, and
+    the action is refused, or waits until the action commits. A just-demoted admin can never complete a privileged
+    change afterwards.
 - **Concurrent edits:** `expected_role` gives 409 `stale_role` if the role changed meanwhile.
 - **Invitations:**
   - one pending invitation per email (a new one supersedes the old one, which is audited);
@@ -86,12 +89,33 @@ provider authenticated the user within `AGENTTRACE_ADMIN_REAUTH_WINDOW_S` (defau
   scopes, sources, agents, expiry, `non_expiring` and the non-expiry reason, so **non-expiring keys stand out in the
   audit**.
 - **History is not invented:** the log starts at this migration.
+- **Stable paging:** `(at, id)` keyset pagination through an opaque `cursor`. Events with identical timestamps are never
+  skipped or repeated at a page boundary (tested with ties and page sizes 1 to 7).
+
+### Flooding bound for refused access
+
+Any authenticated caller refused at an admin endpoint produces evidence. That covers a non-admin user, any API key,
+and a cross-site request riding a signed-in browser (`csrf_rejected`). Without a bound, they could grow the audit log
+without limit.
+
+- **Exact count:** every refusal increments a counter in `admin_denial_counts`, keyed by (actor, code, 10-minute
+  window), with `INSERT … ON CONFLICT DO UPDATE` (atomic under concurrency).
+- **Full events:** the first **10** per key and window are written to `admin_audit_events` in full, each with its
+  `window_count`. The 11th writes one marker event (`throttled: true`) saying that further ones are only counted.
+- **Nothing is dropped:** counts are exact, a trigger refuses `DELETE` and any decrease, and
+  `GET /api/admin/audit/denials` shows them. A flood adds at most 11 audit rows plus 1 counter row per actor, code and
+  window. Different codes and actors are bounded separately, so one kind of denial can't hide another.
+- **Scope:** only `admin.access_denied` is bounded. Refusals inside the admin service (stale reauthentication, last
+  admin, self-change and so on) need an authenticated admin who passed the CSRF check, and they're always written in
+  full.
 
 ## 5. API (`/api/admin`, oidc mode, admin only; every response is `Cache-Control: no-store`)
 
 | Method | Path | Fresh auth |
 |---|---|---|
-| GET | `/members`, `/invitations`, `/keys`, `/sources`, `/audit?action&actor&target_id&outcome&before&limit` | – |
+| GET | `/members`, `/invitations`, `/keys`, `/sources` | – |
+| GET | `/audit?action&actor&target_id&outcome&cursor&limit`: newest first, with the next page's cursor in `next_cursor` | – |
+| GET | `/audit/denials`: exact counts of refused admin access per (actor, code, window) | – |
 | PATCH | `/members/{user_id}` `{role, expected_role?}` | ✓ |
 | POST | `/members/{user_id}/disable` | – |
 | POST | `/members/{user_id}/enable` | ✓ |
@@ -115,33 +139,46 @@ development key) audits a creation or rotation. CLI refusals are audited as well
 
 ## 7. Migration `63ba4f313a1e` (additive)
 
-- **New:** the `admin_audit_events` table, with 3 indexes and the append-only trigger and function.
+- **New:** the `admin_audit_events` table, with 3 indexes and the append-only trigger and function, plus the
+  `admin_denial_counts` table, with 1 index and its grow-only trigger and function.
 - **New nullable columns:** `auth_sessions.auth_time`, `login_attempts.max_age`, `users.disabled_by`,
   `memberships.updated_at` / `updated_by`, `invitations.revoked_by`.
 - **Existing rows** get NULL. Sessions from before the migration therefore aren't fresh until the next sign-in.
 
-## 8. Validation (local, 2026-11-20; CI not run on this branch yet)
+## 8. Validation (local, 2026-11-20; GitHub CI results are in the pull request)
 
-- **Backend:** `pytest -m "not ollama"` gave **554 passed**, 6 deselected. That includes 38 new tests in
+- **Backend:** `pytest -m "not ollama"` gave **566 passed**, 6 deselected. That includes 50 tests in
   `test_admin_api.py`. ruff and mypy are clean (128 files).
 - **Mutation checks:**
   - Disabling the in-lock admin re-check makes 3 concurrency tests fail.
   - Removing the advisory lock makes both "admins act on each other" race tests fail on every run.
+  - Restoring the pre-review behaviour, where key and invitation actions didn't take the lock, makes 6 tests fail.
+- **Pre-push review fixes:**
+  - The freshness window is capped at 900 s; it was configurable up to 3600 s.
+  - Key create, rotate and revoke, and invitation revoke, now take the membership lock: a just-demoted admin could
+    previously complete one.
+  - The audit cursor is a stable `(at, id)` pair.
+  - Refused-access flooding is bounded and counted exactly.
+  - Secret-shaped values are refused anywhere in audit details, including lists, and names starting with `atk_` are
+    refused for keys, sources and agents.
 - **Migration:** round trip on a disposable copy of the dev database, `e90b93c3638f → 63ba4f313a1e → e90b93c3638f → head`.
   - A content hash of the historical tables, plus seeded S1.1 identity rows, was identical at every step.
   - The new columns are NULL on existing rows.
-  - The trigger refused UPDATE, and the downgrade removed the table and the function.
+  - The audit trigger refused UPDATE.
+  - The counter trigger refused a decrease and a DELETE, and allowed an increase.
+  - The downgrade removed both tables and both functions.
   - `alembic check` was clean. The dev database itself was not migrated.
 - **Frontend (no changes):** Vitest 47 passed; typecheck and lint are clean.
 
 ## 9. Known risks and limits
 
-- **`admin.access_denied` volume:** any authenticated caller can add refused rows, with no rate limit. A cross-site
-  page can do the same through a signed-in victim's browser; those rows are recorded as `csrf_rejected`.
+- **Refused-access flooding is bounded but not rate limited.** Each (actor, code, window) adds at most 11 audit rows
+  and 1 counter row, but the requests themselves still reach the API. Request rate limiting belongs in front of the
+  API (the reverse proxy). That is an **S1.4 deployment blocker**: no customer deployment without a request rate limit
+  on `/api`. A cross-site page riding a signed-in browser is attributed to that browser's user, with code
+  `csrf_rejected`. Unauthenticated requests are never recorded.
 - **Fresh authentication depends on the provider:** it must honour `max_age` / `prompt=login` and send a truthful
   `auth_time`. A provider that never sends `auth_time` makes every sensitive action impossible, which fails closed.
   This should be documented per provider in S1.4.
-- **Audit pagination:** `before` is strictly earlier than the cursor, so events sharing exactly the same timestamp as
-  a page boundary could be skipped. The UI (S1.3c) should page by `(at, id)`.
 - **Invitations are not emailed:** the admin shares the sign-in URL.
 - **The append-only trigger** doesn't stop a database superuser (`TRUNCATE`, or dropping the trigger).

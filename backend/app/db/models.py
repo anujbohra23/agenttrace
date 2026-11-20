@@ -1084,3 +1084,22 @@ class AdminAuditEvent(Base):
     target_type: Mapped[str | None] = mapped_column(String(24), nullable=True)  # user | invitation | api_key | ...
     target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+
+
+class AdminDenialCount(Base):
+    """S1.3a flood bound for ``admin.access_denied``: an exact count of authenticated refusals at admin endpoints, per
+    (actor, code, 10-minute window). The first few per window are also written to ``admin_audit_events`` in full; the
+    rest are only counted here, so no denial goes unrecorded. Counts only grow: a trigger refuses DELETE and any
+    decrease."""
+
+    __tablename__ = "admin_denial_counts"
+    __table_args__ = (PrimaryKeyConstraint("actor", "code", "window_start", name="pk_admin_denial_counts"),
+                      Index("ix_admin_denial_counts_window", "window_start"))
+
+    actor: Mapped[str] = mapped_column(String(64))
+    code: Mapped[str] = mapped_column(String(48))
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    count: Mapped[int] = mapped_column(Integer)
+    first_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_path: Mapped[str | None] = mapped_column(String(200), nullable=True)

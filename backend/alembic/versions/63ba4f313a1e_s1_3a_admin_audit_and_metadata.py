@@ -1,6 +1,8 @@
 """S1.3a: administrative audit log and administration metadata (additive).
 
 * ``admin_audit_events``: append-only (a trigger refuses UPDATE and DELETE; TRUNCATE by an operator is still possible).
+* ``admin_denial_counts``: exact per-(actor, code, window) counts of refused admin access, bounding audit flooding;
+  counts only grow (a trigger refuses DELETE and decreases).
 * ``auth_sessions.auth_time`` (the provider's authentication time, for fresh-authentication checks) and
   ``login_attempts.max_age`` (set when a sign-in is a re-authentication).
 * ``users.disabled_by``, ``memberships.updated_at`` / ``updated_by``, ``invitations.revoked_by``.
@@ -30,6 +32,19 @@ BEGIN
   RAISE EXCEPTION 'admin_audit_events is append-only (% refused)', TG_OP USING ERRCODE = 'insufficient_privilege';
 END $$
 """
+_COUNTS_GROW_FN = """
+CREATE OR REPLACE FUNCTION admin_denial_counts_grow() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'admin_denial_counts rows cannot be deleted' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.count < OLD.count OR NEW.actor <> OLD.actor OR NEW.code <> OLD.code OR NEW.window_start <> OLD.window_start
+     OR NEW.first_at <> OLD.first_at THEN
+    RAISE EXCEPTION 'admin_denial_counts only grow' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END $$
+"""
 
 
 def upgrade() -> None:
@@ -55,13 +70,31 @@ def upgrade() -> None:
     op.add_column('memberships', sa.Column('updated_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('memberships', sa.Column('updated_by', sa.String(length=64), nullable=True))
     op.add_column('users', sa.Column('disabled_by', sa.String(length=64), nullable=True))
+    op.create_table('admin_denial_counts',
+    sa.Column('actor', sa.String(length=64), nullable=False),
+    sa.Column('code', sa.String(length=48), nullable=False),
+    sa.Column('window_start', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('count', sa.Integer(), nullable=False),
+    sa.Column('first_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('last_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('last_path', sa.String(length=200), nullable=True),
+    sa.PrimaryKeyConstraint('actor', 'code', 'window_start', name='pk_admin_denial_counts')
+    )
+    op.create_index('ix_admin_denial_counts_window', 'admin_denial_counts', ['window_start'], unique=False)
     op.execute(_APPEND_ONLY_FN)
+    op.execute(_COUNTS_GROW_FN)
+    op.execute("CREATE TRIGGER trg_admin_denial_counts_grow BEFORE UPDATE OR DELETE ON admin_denial_counts "
+               "FOR EACH ROW EXECUTE FUNCTION admin_denial_counts_grow()")
     op.execute("CREATE TRIGGER trg_admin_audit_events_append_only BEFORE UPDATE OR DELETE ON admin_audit_events "
                "FOR EACH ROW EXECUTE FUNCTION admin_audit_events_append_only()")
 
 
 def downgrade() -> None:
     """Downgrade schema."""
+    op.execute("DROP TRIGGER IF EXISTS trg_admin_denial_counts_grow ON admin_denial_counts")
+    op.execute("DROP FUNCTION IF EXISTS admin_denial_counts_grow()")
+    op.drop_index('ix_admin_denial_counts_window', table_name='admin_denial_counts')
+    op.drop_table('admin_denial_counts')
     op.execute("DROP TRIGGER IF EXISTS trg_admin_audit_events_append_only ON admin_audit_events")
     op.execute("DROP FUNCTION IF EXISTS admin_audit_events_append_only()")
     op.drop_column('users', 'disabled_by')

@@ -26,7 +26,7 @@ from app import keys as key_admin
 from app.auth import admin_service as svc
 from app.auth import audit
 from app.core.config import get_settings
-from app.db.models import AdminAuditEvent, ApiKey, AuthSession, Invitation, Membership, User
+from app.db.models import AdminAuditEvent, AdminDenialCount, ApiKey, AuthSession, Invitation, Membership, User
 from app.db.session import session_scope
 from app.main import create_app
 from app.v3.auth import create_key as create_legacy_key
@@ -99,9 +99,12 @@ def test_non_admin_users_are_refused_everywhere_and_audited(people, factory, rol
         r = call(c, method, path)
         assert r.status_code == 403, (method, path, r.text)
     denied = events(factory, action="admin.access_denied")
-    assert len(denied) == len(ADMIN_ROUTES)
-    assert {e.actor for e in denied} == {f"user:{uid(factory, f'{role}@example.com')}"}
-    assert all(e.outcome == "refused" for e in denied)
+    who = f"user:{uid(factory, f'{role}@example.com')}"
+    # 13 denials: the first 10 in full, then one throttle marker; the exact count is kept (flood bound, nothing lost)
+    assert len(denied) == audit.DENIALS_IN_FULL + 1 and denied[-1].details["throttled"] is True
+    assert {e.actor for e in denied} == {who} and all(e.outcome == "refused" for e in denied)
+    with session_scope(factory) as s:
+        assert s.scalar(select(func.sum(AdminDenialCount.count)).where(AdminDenialCount.actor == who)) == len(ADMIN_ROUTES)
 
 
 def test_machine_keys_can_never_administer(people, factory, migrated) -> None:
@@ -555,10 +558,12 @@ def test_audit_endpoint_filters_and_pages(people, factory) -> None:
     for i in range(5):
         call(root, "POST", "/api/admin/invitations", json={"email": f"p{i}@example.com", "role": "viewer"})
     page = root.get("/api/admin/audit", params={"action": "invitation.created", "limit": 3}).json()
-    assert len(page["items"]) == 3 and page["next_before"]
-    rest = root.get("/api/admin/audit", params={"action": "invitation.created", "before": page["next_before"]}).json()
-    assert len(rest["items"]) >= 2 and rest["next_before"] is None
+    assert len(page["items"]) == 3 and page["next_cursor"]
+    rest = root.get("/api/admin/audit", params={"action": "invitation.created", "cursor": page["next_cursor"]}).json()
+    assert len(rest["items"]) == 3 and rest["next_cursor"] is None  # 5 here + the CLI invitation of root
     assert root.get("/api/admin/audit", params={"action": "nope"}).status_code == 422
+    for bad in ("not-base64!!", "aGVsbG8", "MjAyNi0xMS0yMFQxMDowMDowMHw="):
+        assert root.get("/api/admin/audit", params={"cursor": bad}).status_code == 422
 
 
 def test_sources_lists_known_sources_without_server_ones(people, factory, migrated) -> None:
@@ -572,3 +577,131 @@ def test_random_ids_return_not_found(people) -> None:
     root = people("root@example.com", "admin")
     r = call(root, "POST", f"/api/admin/keys/{secrets.token_hex(16)}/revoke")
     assert r.status_code == 404 and r.json()["error"]["code"] == "not_found"
+
+
+# ---- 10. pre-push review fixes --------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("limit", [1, 2, 3, 4, 7])
+def test_audit_cursor_is_stable_across_identical_timestamps(people, factory, limit) -> None:
+    from app.core.ids import new_id
+
+    root = people("root@example.com", "admin")
+    same = datetime(2026, 11, 20, 12, 0, 0, tzinfo=UTC)
+    with session_scope(factory) as s:  # 7 events sharing one timestamp, around 2 others: boundaries fall inside the tie
+        for at in [same + timedelta(seconds=1)] + [same] * 7 + [same - timedelta(seconds=1)]:
+            s.add(AdminAuditEvent(id=new_id(), at=at, actor="cli:t", action="user.enabled", outcome="ok", details={}))
+    expected = [e.id for e in sorted(events(factory, action="user.enabled"), key=lambda e: (e.at, e.id), reverse=True)]
+    seen: list[str] = []
+    cursor = None
+    for _ in range(20):
+        params: dict[str, Any] = {"action": "user.enabled", "limit": limit, **({"cursor": cursor} if cursor else {})}
+        page = root.get("/api/admin/audit", params=params).json()
+        seen += [i["id"] for i in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == expected  # every event exactly once, in (at, id) order, whatever the page size
+
+
+def test_denial_flooding_is_bounded_but_every_denial_is_counted(people, factory) -> None:
+    viewer = people("v@example.com", "viewer")
+    who = f"user:{uid(factory, 'v@example.com')}"
+    res = _race([lambda: viewer.get("/api/admin/keys") for _ in range(12)])  # concurrent denials
+    res += [viewer.get("/api/admin/members") for _ in range(18)]
+    assert {r.status_code for r in res} == {403}
+    for _ in range(3):  # a different code (cross-site, riding the same signed-in browser) is counted separately
+        call(viewer, "POST", "/api/admin/keys", headers={"Origin": "https://evil.example"})
+    by_code: dict[str, list[AdminAuditEvent]] = {}
+    for e in events(factory, action="admin.access_denied", actor=who):
+        by_code.setdefault(e.details["code"], []).append(e)
+    assert len(by_code["forbidden"]) == audit.DENIALS_IN_FULL + 1  # bounded: 10 full + 1 throttle marker
+    assert sorted(e.details["window_count"] for e in by_code["forbidden"]) == list(range(1, audit.DENIALS_IN_FULL + 2))
+    assert next(e for e in by_code["forbidden"] if e.details.get("throttled")).details["window_count"] == 11
+    assert len(by_code["csrf_rejected"]) == 3  # below the bound: all in full
+    root = people("root@example.com", "admin")
+    counts = {(c["actor"], c["code"]): c["count"] for c in root.get("/api/admin/audit/denials").json()["items"]}
+    assert counts[(who, "forbidden")] == 30 and counts[(who, "csrf_rejected")] == 3  # exact, nothing dropped
+    with factory() as s, pytest.raises(DBAPIError, match="cannot be deleted"):
+        s.execute(text("DELETE FROM admin_denial_counts"))
+        s.commit()
+    with factory() as s, pytest.raises(DBAPIError, match="only grow"):
+        s.execute(text("UPDATE admin_denial_counts SET count = 0"))
+        s.commit()
+
+
+@pytest.mark.parametrize("action", ["create_key", "revoke_key", "revoke_invitation"])
+def test_a_demoted_admin_cannot_complete_a_privileged_action(people, factory, action) -> None:
+    a = people("a@example.com", "admin")
+    people("c@example.com", "admin")
+    ua = uid(factory, "a@example.com")
+    with session_scope(factory) as s:
+        target_key = key_admin.create_key(s, name="t", key_type="sdk", sources=["s"]).key.id
+    inv = call(a, "POST", "/api/admin/invitations", json={"email": "z@example.com", "role": "viewer"}).json()["id"]
+    req = {"create_key": ("POST", "/api/admin/keys", {"name": "late", "type": "sdk", "sources": ["s"]}),
+           "revoke_key": ("POST", f"/api/admin/keys/{target_key}/revoke", {}),
+           "revoke_invitation": ("POST", f"/api/admin/invitations/{inv}/revoke", {})}[action]
+    hold = factory()
+    svc.lock_memberships(hold, "acme")  # another admin is committing the demotion of A
+    out: dict[str, Any] = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", call(a, req[0], req[1], json=req[2])))
+    t.start()
+    for _ in range(200):
+        with factory() as s:
+            if s.scalar(text("select count(*) from pg_stat_activity where datname = current_database() "
+                             "and wait_event_type = 'Lock' and wait_event = 'advisory'")):
+                break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the privileged action never waited for the membership lock")
+    hold.execute(update(Membership).where(Membership.user_id == ua).values(role="viewer"))
+    hold.commit()
+    hold.close()
+    t.join(timeout=30)
+    assert out["r"].status_code == 403 and out["r"].json()["error"]["code"] == "actor_not_admin"
+    with session_scope(factory) as s:
+        assert s.scalar(select(func.count()).select_from(ApiKey).where(ApiKey.name == "late")) == 0
+        assert s.get(ApiKey, target_key).revoked_at is None  # type: ignore[union-attr]
+        assert s.get(Invitation, inv).revoked_at is None  # type: ignore[union-attr]
+
+
+def test_reauthentication_issues_a_new_session_and_cannot_be_replayed(people, factory, idp) -> None:
+    c = people("root@example.com", "admin")
+    make_stale(factory, "root@example.com")
+    old = c.cookies.get("__Host-agenttrace_session")
+    r = c.get("/api/auth/login", params={"reauth": "1"}, follow_redirects=False)
+    code, state = idp.authorize(r.headers["location"], sub="sub-root@example.com", email="root@example.com")
+    login_cookie = c.cookies.get("__Host-agenttrace_login")
+    cb = c.get("/api/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
+    new = c.cookies.get("__Host-agenttrace_session")
+    assert cb.status_code == 302 and new and new != old  # no session fixation: a new token for the fresh session
+    with TestClient(c.app, base_url=PUBLIC) as other:
+        other.cookies.set("__Host-agenttrace_session", old)  # type: ignore[arg-type]
+        assert other.get("/api/traces").status_code == 401  # the stale session ended with the re-authentication
+        other.cookies.clear()
+        other.cookies.set("__Host-agenttrace_login", login_cookie)  # type: ignore[arg-type]
+        replay = other.get("/api/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
+        assert replay.status_code == 400 and replay.json()["error"]["code"] == "login_not_found"  # single use
+    assert c.get("/api/auth/me").json()["session"]["fresh"] is True
+
+
+def test_the_freshness_window_can_never_exceed_15_minutes() -> None:
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    assert Settings(admin_reauth_window_s=900).admin_reauth_window_s == 900
+    with pytest.raises(ValidationError):
+        Settings(admin_reauth_window_s=901)
+
+
+def test_secret_shaped_values_are_refused_everywhere_in_audit_details(people, factory) -> None:
+    root = people("root@example.com", "admin")
+    fake_secret = "atk_" + "A" * 43
+    with session_scope(factory) as s:
+        for bad in ({"sources": [fake_secret]}, {"x": {"y": [f"prefix {fake_secret}"]}}):
+            with pytest.raises(audit.AuditDetailsError):
+                audit.record(s, actor="t", action="key.created", details=bad)
+        audit.record(s, actor="t", action="key.created", details={"sources": ["atk_short"]})  # not a secret: fine
+    for body in ({"name": "atk_x", "type": "sdk", "sources": ["s"]}, {"name": "k", "type": "sdk", "sources": ["atk_s"]}):
+        r = call(root, "POST", "/api/admin/keys", json=body)
+        assert r.status_code == 422 and "reserved for key secrets" in r.json()["error"]["message"]
