@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, Bot, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, Wand2 } from "lucide-react";
+import { Activity, Beaker, Bot, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
@@ -23,6 +23,13 @@ const NAV = [
   { href: "/autopilot", label: "Autopilot", icon: Wand2, hint: "Investigate, improve, verify, approve" },
   { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Versions, promotions, rollback" },
 ];
+// S1.3c: shown to administrators only (the API refuses everyone else anyway)
+const ADMIN_NAV = { href: "/admin", label: "Administration", icon: UserCog, hint: "Members, invitations, API keys, audit" };
+
+function useNav() {
+  const { can } = useAuth();
+  return can("admin") ? [...NAV, ADMIN_NAV] : NAV;
+}
 
 function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
   return (
@@ -36,10 +43,11 @@ function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
 export function MobileNav() {
   const path = usePathname();
   const { me } = useAuth();
+  const nav = useNav();
   if (path === "/signin" || (me?.mode === "oidc" && !me.authenticated)) return null;
   return (
     <nav aria-label="Main" className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-line bg-panel/95 px-3 py-2 backdrop-blur md:hidden">
-      {NAV.map(({ href, label, icon: Icon }) => {
+      {nav.map(({ href, label, icon: Icon }) => {
         const active = href === "/" ? path === "/" : path.startsWith(href);
         return <Link key={href} href={href} className={cn("flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs", active ? "bg-panel-2 text-fg" : "text-muted")}><Icon className="h-3.5 w-3.5" />{label}</Link>;
       })}
@@ -56,6 +64,7 @@ export default function Sidebar() {
 }
 
 function SidebarNav({ path }: { path: string }) {
+  const nav = useNav();
   const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
   const c = ready.data?.checks;
   return (
@@ -68,7 +77,7 @@ function SidebarNav({ path }: { path: string }) {
         </div>
       </Link>
       <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {NAV.map(({ href, label, icon: Icon, hint }) => {
+        {nav.map(({ href, label, icon: Icon, hint }) => {
           const active = href === "/" ? path === "/" : path.startsWith(href);
           return (
             <Link key={href} href={href} title={hint}
