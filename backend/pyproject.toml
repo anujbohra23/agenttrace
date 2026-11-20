@@ -15,6 +15,10 @@ dependencies = [
   "langgraph>=0.2.60",
   "numpy>=1.26",
   "sentence-transformers>=3.3",
+  # S1.1 OIDC sign-in: Authlib (OAuth 2.0/OIDC client), joserfc (JWT validation, an Authlib dependency) and httpx2
+  # (the HTTP client Authlib's integration uses).
+  "authlib>=1.9",
+  "httpx2>=2.16",
 ]
 
 [project.optional-dependencies]
