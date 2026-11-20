@@ -138,7 +138,9 @@ class Trace(Base):
     # v3 provenance (NULL = legacy / unknown)
     workflow_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     environment: Mapped[str | None] = mapped_column(String(16), nullable=True)  # live|test|sandbox|replay
-    source: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source: Mapped[str | None] = mapped_column(String(64), nullable=True)  # S1.2: the owning source
+    # S1.2: the API key whose event created this trace (audit only; ownership is `source`)
+    owner_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # AD-16 telemetry integrity. NULL = legacy (recorded before integrity tracking) = unknown.
     # open | complete | incomplete. "incomplete" means known gaps (rejected events, a run closed by a runner, a
     # reported telemetry gap). Completeness can never prove that an agent disclosed every action it took.
@@ -587,6 +589,8 @@ class AgentRegistration(Base):
     agent_version: Mapped[str] = mapped_column(String(32))
     framework: Mapped[str | None] = mapped_column(String(64), nullable=True)
     integration: Mapped[str] = mapped_column(String(16))  # builtin | sdk
+    # S1.2: the source that registered this SDK agent; only keys bound to it may re-register it (NULL = legacy/builtin)
+    owner_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sdk_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     declared_capabilities: Mapped[list[Any]] = mapped_column(JsonType, default=list)
     effective_level: Mapped[str] = mapped_column(String(16), default="OBSERVE")  # OBSERVE | REPLAY | OPTIMIZE
@@ -609,7 +613,18 @@ class ApiKey(Base):
     workspace_id: Mapped[str] = mapped_column(String(64), default="default")
     name: Mapped[str] = mapped_column(String(120))
     key_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    scopes: Mapped[list[Any]] = mapped_column(JsonType)  # ingest | read | operate | approve
+    scopes: Mapped[list[Any]] = mapped_column(JsonType)  # ingest | read | read_own | operate | approve
+    # ---- S1.2 source binding ----
+    # sdk | runner | service | legacy (created before S1.2, or the Compose development key: no source binding)
+    key_type: Mapped[str] = mapped_column(String(16), default="legacy", server_default="legacy")
+    allowed_sources: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # None = unbound (legacy)
+    allowed_agents: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # None = any agent
+    key_prefix: Mapped[str | None] = mapped_column(String(16), nullable=True)  # identifies a key; not a secret
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expiry_override: Mapped[str | None] = mapped_column(Text, nullable=True)  # why a key does not expire (audited)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rotated_from: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -898,7 +913,8 @@ class IngestRejection(Base):
     telemetry gaps is marked incomplete and can never produce a PASS finding."""
 
     __tablename__ = "ingest_rejections"
-    __table_args__ = (Index("ix_ingest_rejections_trace", "trace_id"),)
+    __table_args__ = (Index("ix_ingest_rejections_trace", "trace_id"),
+                      Index("ix_ingest_rejections_trace_source", "trace_id", "source"))
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     source: Mapped[str] = mapped_column(String(64))

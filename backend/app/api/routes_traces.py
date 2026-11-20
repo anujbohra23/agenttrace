@@ -3,11 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, not_found
+from app.api.deps import ensure_trace_readable, get_db, not_found
 from app.db.models import Span, Trace
 from app.instrumentation.redaction import bound_attributes, to_preview
 from app.instrumentation.types import SpanKind, SpanRecord, SpanStatus, TraceRecord, TraceStatus
@@ -28,7 +28,8 @@ def list_traces(agent_id: str | None = None, status: str | None = None, q: str |
 
 
 @router.get("/traces/{trace_id}")
-def trace_detail(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def trace_detail(trace_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    ensure_trace_readable(request, db, trace_id)  # S1.2 read_own: 404 for anything not owned
     d = queries.get_trace_detail(db, trace_id)
     if d is None:
         raise not_found("trace")
@@ -80,12 +81,36 @@ class IngestBatch(BaseModel):
     status: TraceStatus = TraceStatus.RUNNING
     ended_at: datetime | None = None
     spans: list[IngestSpan] = Field(max_length=500)
+    # S1.2 (optional, additive): the source this V2 batch writes. Omitted: the key's only authorized source.
+    source: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:\-]{1,64}$")
+
+
+def _forbidden(code: str, message: str, status: int = 403) -> HTTPException:
+    return HTTPException(status, detail={"code": code, "message": message})
 
 
 @router.post("/ingest/traces", status_code=202)
-def ingest(batch: IngestBatch, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def ingest(batch: IngestBatch, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Idempotent span ingestion for external producers. Re-sending a span is a no-op once it has
-    completed; aggregates are recomputed server-side. Previews are redacted and truncated."""
+    completed; aggregates are recomputed server-side. Previews are redacted and truncated.
+
+    S1.2: with a source-bound key the batch writes one authorized source, and may only touch a trace that source
+    owns (or create a new one)."""
+    from app.v3.ingest import IngestForbidden, KeyBinding, SourceUnresolved, is_reserved_source, resolve_source
+
+    if batch.source is not None and is_reserved_source(batch.source):
+        raise _forbidden("validation_error", f"source name {batch.source!r} is reserved for AgentTrace itself", 422)
+    binding = KeyBinding.from_auth(getattr(request.state, "auth", None))
+    source = batch.source
+    if binding is not None:
+        try:
+            source = resolve_source(binding, batch.source)
+        except IngestForbidden as exc:
+            raise _forbidden("forbidden", str(exc)) from exc
+        except SourceUnresolved as exc:
+            raise _forbidden("source_required", str(exc), 422) from exc
+        if not binding.allows_agent(batch.agent_id):
+            raise _forbidden("forbidden", f"this API key may not write agent {batch.agent_id!r}")
     existing = db.get(Trace, batch.trace_id)
     if existing is not None and existing.agent_id != batch.agent_id:
         raise HTTPException(409, detail={"code": "conflict", "message": "trace_id belongs to another agent"})
@@ -93,10 +118,22 @@ def ingest(batch: IngestBatch, db: Session = Depends(get_db, scope="function")) 
 
     if existing is not None and server_owned(existing):  # AD-16: no untrusted writes into server-recorded traces
         raise HTTPException(409, detail={"code": "conflict", "message": "trace_id was recorded by AgentTrace itself"})
+    if binding is not None and existing is not None and existing.source != source:
+        why = "has no recorded owner" if existing.source is None else "is owned by another source"
+        raise _forbidden("not_trace_owner", f"trace_id {why}", 409)
     rec = TraceRecord(trace_id=batch.trace_id, agent_id=batch.agent_id, agent_version=batch.agent_version,
                       name=batch.name, started_at=batch.started_at, status=batch.status, ended_at=batch.ended_at,
                       attributes={"source": "ingest_api"})
     store.upsert_trace_start(db, rec)
+    if existing is None and source is not None:
+        # claim the new trace for this source; under a concurrent create of the same id only one claim can win
+        from sqlalchemy import select, update
+
+        db.execute(update(Trace).where(Trace.id == batch.trace_id, Trace.source.is_(None))
+                   .values(source=source, owner_key_id=binding.key_id if binding else None))
+        db.flush()
+        if binding is not None and db.scalar(select(Trace.source).where(Trace.id == batch.trace_id)) != source:
+            raise _forbidden("not_trace_owner", "trace_id is owned by another source", 409)
     accepted = ignored = 0
     for sp in batch.spans:
         duration = ((sp.ended_at - sp.started_at).total_seconds() * 1000) if sp.ended_at else None

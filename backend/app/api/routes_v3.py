@@ -2,18 +2,26 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, not_found
+from app.api.deps import ensure_trace_readable, get_db, not_found
 from app.api.routes_agents import request_error
 from app.db.models import AgentRegistration
 from app.execution.service import ExecutionRequestError
 from app.v3 import registry as reg
 from app.v3.contracts import ID, AgentRegistrationIn
-from app.v3.ingest import IngestBatchError, ingest_batch, is_reserved_source
+from app.v3.ingest import (
+    IngestBatchError,
+    IngestForbidden,
+    KeyBinding,
+    SourceUnresolved,
+    ingest_batch,
+    is_reserved_source,
+    resolve_source,
+)
 
 router = APIRouter(prefix="/v3", tags=["v3"])
 
@@ -34,10 +42,23 @@ def get_agent(agent_id: str, db: Session = Depends(get_db, scope="function")) ->
 
 
 @router.post("/agents/register")
-def register(body: AgentRegistrationIn, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    """SDK self-registration. Declared capabilities are recorded; the effective level is decided by the server."""
+def register(body: AgentRegistrationIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """SDK self-registration. Declared capabilities are recorded; the effective level is decided by the server.
+    S1.2: with a source-bound key, the agent belongs to the key's source and its allowed agents apply."""
+    binding = KeyBinding.from_auth(getattr(request.state, "auth", None))
+    owner = None
+    if binding is not None:
+        try:
+            owner = resolve_source(binding, body.source)
+        except IngestForbidden as exc:
+            raise HTTPException(403, detail={"code": "forbidden", "message": str(exc)}) from exc
+        except SourceUnresolved as exc:
+            raise HTTPException(422, detail={"code": "source_required", "message": str(exc)}) from exc
+        if not binding.allows_agent(body.agent_id):
+            raise HTTPException(403, detail={"code": "forbidden",
+                                             "message": f"this API key may not register agent {body.agent_id!r}"})
     try:
-        return reg.registration_json(reg.register_sdk_agent(db, body))
+        return reg.registration_json(reg.register_sdk_agent(db, body, owner_source=owner))
     except ExecutionRequestError as exc:
         raise request_error(exc) from exc
 
@@ -57,20 +78,26 @@ class IngestBody(BaseModel):
 
 
 @router.post("/ingest", status_code=202)
-def ingest(body: IngestBody, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def ingest(body: IngestBody, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    # S1.2: what the authenticated key may write comes from the server-side key record, never from the request
+    binding = KeyBinding.from_auth(getattr(request.state, "auth", None))
     try:
         out = ingest_batch(db, source=body.source, schema_version=body.schema_version, agent_id=body.agent_id,
-                           events=body.events, trusted=False)  # HTTP is never trusted (AD-16)
+                           events=body.events, trusted=False, binding=binding)  # HTTP is never trusted (AD-16)
     except IngestBatchError as exc:
         raise HTTPException(422, detail={"code": "unsupported_batch", "message": str(exc)}) from exc
+    except IngestForbidden as exc:
+        raise HTTPException(403, detail={"code": "forbidden", "message": str(exc)}) from exc
     reg.touch(db, body.agent_id)
     return out
 
 
 @router.get("/traces/{trace_id}/events")
-def trace_events(trace_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def trace_events(trace_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """V3 causal events recorded for a trace (tool calls, handoffs, state transitions, links, metrics)."""
     from app.db.models import Handoff, RunMetric, StateTransition, ToolCall, Trace, TraceLink
+
+    ensure_trace_readable(request, db, trace_id)  # S1.2 read_own: 404 for anything not owned
 
     if db.get(Trace, trace_id) is None:
         raise not_found("trace")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -76,6 +77,47 @@ class IngestBatchError(Exception):
     pass
 
 
+class IngestForbidden(Exception):
+    """S1.2: the authenticated key may not write this batch's source or agent (HTTP 403; nothing is applied)."""
+
+
+@dataclass(frozen=True)
+class KeyBinding:
+    """S1.2: what the authenticated API key may write. Built by the API from the server-side key record, never from
+    request data. ``agents`` None means any agent within the allowed sources."""
+
+    key_id: str
+    sources: frozenset[str]
+    agents: frozenset[str] | None = None
+
+    @classmethod
+    def from_auth(cls, auth: dict[str, Any] | None) -> KeyBinding | None:
+        if not auth or auth.get("allowed_sources") is None:
+            return None  # local mode, or a legacy unbound key where binding is not required (unchanged behaviour)
+        agents = auth.get("allowed_agents")
+        return cls(key_id=str(auth["key_id"]), sources=frozenset(auth["allowed_sources"]),
+                   agents=frozenset(agents) if agents is not None else None)
+
+    def allows_agent(self, agent_id: str | None) -> bool:
+        return agent_id is None or self.agents is None or agent_id in self.agents
+
+
+class SourceUnresolved(Exception):
+    """S1.2: a request without a source, from a key bound to several sources (HTTP 422)."""
+
+
+def resolve_source(binding: KeyBinding, declared: str | None) -> str:
+    """The source a request writes: the declared one (which must be authorized), or, when none is declared, the key's
+    only source. Never a client value the key is not bound to."""
+    if declared is None:
+        if len(binding.sources) != 1:
+            raise SourceUnresolved("this API key is bound to several sources: send `source` explicitly")
+        return next(iter(binding.sources))
+    if declared not in binding.sources:
+        raise IngestForbidden(f"this API key may not write source {declared!r}")
+    return declared
+
+
 def _safe(value: Any) -> Any:
     return bound_attributes({"v": redact_obj(value)}, max_chars=4000).get("v")
 
@@ -85,12 +127,13 @@ def _ensure_agent(s: Session, agent_id: str) -> None:
               .on_conflict_do_nothing(index_elements=["id"]))
 
 
-def _ensure_trace(s: Session, trace_id: str, agent_id: str, source: str) -> Trace:
+def _ensure_trace(s: Session, trace_id: str, agent_id: str, source: str, owner_key_id: str | None = None) -> Trace:
     tr = s.get(Trace, trace_id)
     if tr is None:  # child event arrived before its run event: placeholder, filled in by the run event
+        # the creating event's source owns the trace from here on, placeholder or not (S1.2)
         tr = Trace(id=trace_id, agent_id=agent_id, agent_version="unknown", name="(run event not yet received)",
                    status="RUNNING", started_at=datetime.now(UTC), source=source, environment="unknown",
-                   attributes={"placeholder": True})
+                   attributes={"placeholder": True}, owner_key_id=owner_key_id)
         s.add(tr)
         s.flush()
     return tr
@@ -128,9 +171,16 @@ def _add_issue(tr: Trace, issue: dict[str, Any]) -> None:
 
 
 def _refresh_telemetry(s: Session, tr: Trace) -> None:
-    """open while running; complete when terminal with no known gaps; incomplete (sticky) with any known gap."""
+    """open while running; complete when terminal with no known gaps; incomplete (sticky) with any known gap.
+
+    S1.2: only rejections of events sent under the trace's *own* source count. Another client's refused events (even
+    ones naming this trace id, before or after it exists) are kept for audit but can never make it look incomplete.
+    A legacy trace without a recorded source keeps the AD-16 behaviour (any rejection counts)."""
     issues = [i for i in (tr.telemetry_issues or []) if i.get("kind") != "rejected_events"]
-    n = s.scalar(select(func.count()).select_from(IngestRejection).where(IngestRejection.trace_id == tr.id)) or 0
+    q = select(func.count()).select_from(IngestRejection).where(IngestRejection.trace_id == tr.id)
+    if tr.source is not None:
+        q = q.where(IngestRejection.source == tr.source)
+    n = s.scalar(q) or 0
     if n:
         issues.append({"kind": "rejected_events", "count": int(n)})
     tr.telemetry_issues = issues or None
@@ -156,10 +206,20 @@ def _verify_enforcement(s: Session, ev: Any, gateway_ref: str | None) -> tuple[b
 
 
 def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str, events: list[dict[str, Any]],
-                 trusted: bool = False) -> dict[str, Any]:
-    """Apply a batch. ``trusted`` is set only by server-side callers (the in-process recorder), never from a request."""
+                 trusted: bool = False, binding: KeyBinding | None = None) -> dict[str, Any]:
+    """Apply a batch. ``trusted`` is set only by server-side callers (the in-process recorder), never from a request.
+
+    S1.2 ``binding`` (from the authenticated API key): the batch source and agent must be authorized, or the whole
+    batch is refused (IngestForbidden); each event may only touch a trace owned by that source (its creating event's
+    source), whatever its type, including late and out-of-order events. Refused events are recorded under the
+    sender's source, so they never degrade the owner's telemetry."""
     if not trusted and is_reserved_source(source):
         raise IngestBatchError(f"source name {source!r} is reserved for AgentTrace itself")
+    if binding is not None:
+        if source not in binding.sources:
+            raise IngestForbidden(f"this API key may not write source {source!r}")
+        if not binding.allows_agent(agent_id):
+            raise IngestForbidden(f"this API key may not write agent {agent_id!r}")
     if not schema_version.startswith("3."):
         raise IngestBatchError(f"unsupported schema_version {schema_version!r}; this endpoint accepts 3.x "
                                "(use /api/ingest/traces for v2 SDK payloads)")
@@ -201,9 +261,22 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
                                                          "cannot be added to it"})
             _record_rejection(s, source=source, trusted=trusted, raw=raw, reason="untrusted event for a server-owned trace")
             continue
+        if binding is not None:
+            ev_agent = getattr(ev, "agent_id", None)
+            if existing is not None and existing.source != source:
+                why = ("trace has no recorded owner" if existing.source is None
+                       else "trace is owned by another source")
+                res["rejected"].append({"index": i, "error": f"not_trace_owner: {why}"})
+                reject(raw, f"not_trace_owner: {why}")  # recorded under the sender's source: no effect on the owner
+                continue
+            if not binding.allows_agent(ev_agent):
+                res["rejected"].append({"index": i, "error": f"agent {ev_agent!r} is not authorized for this key"})
+                reject(raw, f"agent {ev_agent!r} is not authorized for this key")
+                continue
         sp = s.begin_nested()
         try:
-            tr = _ensure_trace(s, ev.trace_id, getattr(ev, "agent_id", None) or agent_id, source)
+            tr = _ensure_trace(s, ev.trace_id, getattr(ev, "agent_id", None) or agent_id, source,
+                               owner_key_id=binding.key_id if binding else None)
             late = tr.status != "RUNNING" and ev.type != "run"
             state = _ledger(s, source, ev, raw, late)
             if state == "duplicate":

@@ -118,3 +118,16 @@ Nothing in this package gates, approves or promotes anything.
 - The egress guard covers Python-level sockets only.
 - Model variance is reported, not controlled.
 - Results stay local: there is no authenticated upload to AgentTrace yet.
+
+## API key for the runner (S1.2)
+
+Against an authenticated AgentTrace deployment, give the runner a **runner** key bound to the sources of the
+entrypoints it runs (the runner sends its end-of-run and telemetry-gap events under each entrypoint's `source`, and
+reads back only those traces):
+
+```bash
+python -m app.keys create --name ci-runner --type runner --sources <entrypoint source>[,<another>]
+```
+
+The key is shown once; store it as a CI secret. It can ingest and read back its own traces only (`read_own`), expires
+after 90 days by default, and is rotated with `python -m app.keys rotate --key ci-runner`.

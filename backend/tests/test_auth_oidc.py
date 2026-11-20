@@ -407,13 +407,20 @@ def test_unauthenticated_requests_get_401(client) -> None:
 
 
 def test_machine_keys_keep_working_but_cannot_approve_and_the_web_key_is_refused(client, factory) -> None:
+    from app import keys as key_admin
+
     with session_scope(factory) as s:
-        sdk = create_key(s, "sdk", ["ingest", "read"])
+        unbound = create_key(s, "sdk-legacy", ["ingest", "read"])
+        sdk = key_admin.create_key(s, name="sdk", key_type="sdk", sources=["sdk-x"]).secret  # S1.2: source-bound
+        reader = key_admin.create_key(s, name="reader", key_type="service", sources=[], scopes=["read"]).secret
         approver_key = create_key(s, "ops-bot", ["read", "approve"])
         web = create_key(s, "web-proxy", ["read", "ingest", "operate", "approve"])
     ingest = {"schema_version": "3.0", "source": "sdk-x", "agent_id": "ext_agent", "events": []}
     assert client.post("/api/v3/ingest", json=ingest, headers={"Authorization": f"Bearer {sdk}"}).status_code == 202
-    assert client.get("/api/traces", headers={"Authorization": f"Bearer {sdk}"}).status_code == 200
+    # S1.2: in oidc mode an unbound legacy key can no longer ingest
+    r = client.post("/api/v3/ingest", json=ingest, headers={"Authorization": f"Bearer {unbound}"})
+    assert r.status_code == 403 and "not bound to any source" in r.json()["error"]["message"]
+    assert client.get("/api/traces", headers={"Authorization": f"Bearer {reader}"}).status_code == 200
     r = client.post("/api/agents/research_agent/rollback", json={"to_version_id": "x", "expected_revision": 1},
                     headers={"Authorization": f"Bearer {approver_key}"})
     assert r.status_code == 403 and "signed-in user" in r.json()["error"]["message"]

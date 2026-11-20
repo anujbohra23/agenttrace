@@ -184,3 +184,5 @@ class AgentRegistrationIn(BaseModel):
     supported_event_types: list[str] = Field(default_factory=list, max_length=20)
     tools: list[ToolDecl] = Field(default_factory=list, max_length=100)
     knobs: list[str] = Field(default_factory=list, max_length=50)
+    # S1.2 (optional, additive): the source registering this agent. Omitted: the key's only authorized source.
+    source: str | None = Field(default=None, pattern=ID)
