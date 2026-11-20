@@ -45,8 +45,10 @@ test("an admin invites someone, they sign in, and a role change applies on their
   await admin.goto("/admin?tab=members");
   admin.on("dialog", (d) => d.accept());
   await admin.getByLabel(`Role for ${email}`).selectOption("viewer");
+  const saved = admin.waitForResponse((r) => r.request().method() === "PATCH" && r.url().includes("/api/admin/members/"));
   await admin.getByTestId(`member-${email}`).getByRole("button", { name: "Save" }).click();
-  await expect(admin.getByLabel(`Role for ${email}`)).toHaveValue("viewer");
+  expect((await saved).status()).toBe(200); // committed before the invitee's next request
+  await expect(admin.getByTestId(`member-${email}`).getByRole("button", { name: "Save" })).toHaveCount(0);
   await dev.reload();
   await expect(dev.getByTestId("user-role")).toHaveText("viewer");
   await expect(dev.getByRole("button", { name: "Run in sandbox" })).toBeDisabled();
