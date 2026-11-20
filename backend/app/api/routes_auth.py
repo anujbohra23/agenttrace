@@ -140,6 +140,8 @@ def callback(request: Request, code: str | None = None, state: str | None = None
         if role is None:
             return fail(403, "no_access", "signed in, but this account has no access to this workspace; ask an admin")
         user.last_login_at = datetime.now(UTC)
+        # a session this browser already held (another account, or a planted cookie) ends here: one per sign-in
+        revoke_session(s, request.cookies.get(SESSION_COOKIE), reason="replaced")
         token = create_session(s, settings, user_id=user.id, workspace_id=workspace.id,
                                user_agent=request.headers.get("user-agent"))
     resp = RedirectResponse(pending.return_to, status_code=302)

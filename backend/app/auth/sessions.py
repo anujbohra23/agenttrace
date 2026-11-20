@@ -91,10 +91,12 @@ def consume_login(s: Session, binding: str | None, state: str | None) -> Pending
 # ---- sessions --------------------------------------------------------------------------------------------------
 
 def create_session(s: Session, settings: Settings, *, user_id: str, workspace_id: str, user_agent: str | None,
-                   expires_at: datetime | None = None) -> str:
+                   expires_at: datetime | None = None, family_id: str | None = None) -> str:
+    """A new session token. ``family_id`` is set when rotating; a sign-in starts a new family."""
     token = secrets.token_urlsafe(32)
     now = _now()
-    s.add(AuthSession(token_hash=token_hash(token), user_id=user_id, workspace_id=workspace_id, created_at=now,
+    s.add(AuthSession(token_hash=token_hash(token), family_id=family_id or secrets.token_hex(16), user_id=user_id,
+                      workspace_id=workspace_id, created_at=now,
                       last_seen_at=now, expires_at=expires_at or now + timedelta(seconds=settings.session_absolute_ttl_s),
                       user_agent=(user_agent or "")[:200] or None))
     return token
@@ -132,9 +134,18 @@ def resolve_session(s: Session, settings: Settings, token: str | None) -> Resolv
         return None
     rotated: str | None = None
     if sess.revoked_at is None and now - sess.created_at > timedelta(seconds=settings.session_rotate_after_s):
-        rotated = create_session(s, settings, user_id=sess.user_id, workspace_id=sess.workspace_id,
-                                 user_agent=sess.user_agent, expires_at=sess.expires_at)
-        sess.revoked_at, sess.revoked_reason, sess.rotated_to = now, "rotated", token_hash(rotated)
+        # Rotate exactly once: concurrent requests serialize on the row lock and re-check, so a session never forks
+        # into two live tokens. The loser of the race sees "rotated" and uses the grace window instead.
+        locked = s.scalar(select(AuthSession).where(AuthSession.token_hash == sess.token_hash).with_for_update()
+                          .execution_options(populate_existing=True))
+        if locked is not None and locked.revoked_at is None:
+            rotated = create_session(s, settings, user_id=locked.user_id, workspace_id=locked.workspace_id,
+                                     user_agent=locked.user_agent, expires_at=locked.expires_at,
+                                     family_id=locked.family_id)
+            locked.revoked_at, locked.revoked_reason, locked.rotated_to = now, "rotated", token_hash(rotated)
+        elif locked is not None and not (locked.revoked_reason == "rotated" and locked.revoked_at is not None
+                                         and now - locked.revoked_at <= timedelta(seconds=ROTATION_GRACE_S)):
+            return None  # revoked meanwhile (logout / disable)
     elif sess.revoked_at is None and now - sess.last_seen_at > timedelta(seconds=_TOUCH_EVERY_S):
         sess.last_seen_at = now
     return ResolvedSession(user=user, role=m.role, workspace_id=sess.workspace_id, session_hash=sess.token_hash,
@@ -142,25 +153,16 @@ def resolve_session(s: Session, settings: Settings, token: str | None) -> Resolv
 
 
 def revoke_session(s: Session, token: str | None, reason: str = "logout") -> bool:
+    """Revoke every token of this session's family (the sign-in and all its rotations), including any still in a
+    rotation grace window."""
     if not token:
         return False
-    h = token_hash(token)
-    if s.get(AuthSession, h) is None:
+    row = s.get(AuthSession, token_hash(token))
+    if row is None:
         return False
-    # A logout ends the whole rotation chain: the tokens this one was rotated *from* (which may still be in their
-    # grace window) and any it was rotated *into*.
-    hashes, frontier = {h}, {h}
-    while frontier:
-        forward = set(s.scalars(select(AuthSession.rotated_to).where(AuthSession.token_hash.in_(frontier),
-                                                                     AuthSession.rotated_to.is_not(None))))
-        backward = set(s.scalars(select(AuthSession.token_hash).where(AuthSession.rotated_to.in_(frontier))))
-        frontier = {x for x in forward | backward if x} - hashes
-        hashes |= frontier
-    s.execute(update(AuthSession).where(AuthSession.token_hash.in_(hashes), AuthSession.revoked_at.is_(None))
+    s.execute(update(AuthSession).where(AuthSession.family_id == row.family_id)
+              .where((AuthSession.revoked_at.is_(None)) | (AuthSession.revoked_reason == "rotated"))
               .values(revoked_at=_now(), revoked_reason=reason))
-    # a token rotated away must not keep its grace window after logout
-    s.execute(update(AuthSession).where(AuthSession.token_hash.in_(hashes), AuthSession.revoked_reason == "rotated")
-              .values(revoked_reason=reason))
     return True
 
 

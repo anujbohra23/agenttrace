@@ -40,6 +40,9 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
     "admin": frozenset({"read", "operate", "approve"}),
 }
 WEB_PROXY_KEY_NAME = "web-proxy"  # the shared development credential of the Compose web container (M1 PR 3)
+# Set by the UI's server-side proxy on every request it forwards (and stripped from what browsers send). In oidc mode
+# a browser request must be authenticated by the user's session, never by an API key the proxy holds.
+PROXY_MARKER_HEADER = "x-agenttrace-client"
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -161,6 +164,8 @@ def authorize(request: Request, session_factory: Any) -> dict[str, str]:
         return _key_principal(request, session_factory, scope)
     # oidc: machine clients authenticate with API keys, people with a session
     if has_key:
+        if request.headers.get(PROXY_MARKER_HEADER) == "web":
+            raise _forbid("forbidden", "browser requests through the UI must use a signed-in session, not an API key")
         p = _key_principal(request, session_factory, scope)
         if p["key_name"] == WEB_PROXY_KEY_NAME:
             raise _forbid("forbidden", "the shared development web key is not accepted in oidc mode; sign in")

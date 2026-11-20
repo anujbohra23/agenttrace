@@ -123,6 +123,11 @@ def validate_auth_settings(s: Settings) -> None:
     if s.auth_mode != "oidc":
         return
     problems = []
+    if s.oidc_allow_insecure_localhost:
+        # the testing exception exists only for a provider and UI both on this machine; never for a real deployment
+        for name, url in (("AGENTTRACE_OIDC_ISSUER", s.oidc_issuer), ("AGENTTRACE_PUBLIC_URL", s.public_url)):
+            if urlparse(url or "").hostname not in _LOCAL_HOSTS:
+                problems.append(f"AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST is only allowed when {name} is a localhost URL")
     if not _https_or_local(s.oidc_issuer, s.oidc_allow_insecure_localhost):
         problems.append("AGENTTRACE_OIDC_ISSUER must be an https URL")
     if not _https_or_local(s.public_url, s.oidc_allow_insecure_localhost):

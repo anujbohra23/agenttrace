@@ -134,6 +134,7 @@ def test_each_sign_in_issues_a_new_session_token(client, idp, factory) -> None:
     ({"nonce": "not-the-nonce"}, "invalid_id_token"),
     ({"nonce": None}, "invalid_id_token"),                        # nonce missing
     ({"exp": 1_000_000}, "invalid_id_token"),                     # expired
+    ({"nbf": 9_999_999_999}, "invalid_id_token"),                 # not yet valid
     ({"iat": None}, "invalid_id_token"),
     ({"sub": None}, "invalid_id_token"),
     ({"_alg": "none"}, "invalid_id_token"),
@@ -479,3 +480,97 @@ def test_local_and_token_modes_are_unchanged(factory, migrated, monkeypatch) -> 
         assert r.status_code != 403
     with session_scope(factory) as s:
         assert s.scalar(select(func.count()).select_from(User)) == 0
+
+
+# ---- pre-push review regressions -------------------------------------------------------------------------------------
+
+def test_concurrent_rotation_never_forks_a_session_family(client, factory, viewer) -> None:
+    """Two requests that both see a session due for rotation: exactly one successor token exists afterwards."""
+    import threading
+
+    from app.auth.sessions import resolve_session
+
+    with session_scope(factory) as s:
+        s.execute(update(AuthSession).values(created_at=datetime.now(UTC) - timedelta(hours=1)))
+        family = s.scalar(select(AuthSession.family_id))
+    barrier, results = threading.Barrier(2), []
+
+    def hit() -> None:
+        barrier.wait()
+        with session_scope(factory) as s:
+            r = resolve_session(s, get_settings(), viewer)
+            results.append(r is not None and r.rotated_token)
+
+    threads = [threading.Thread(target=hit) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    with session_scope(factory) as s:
+        live = s.scalars(select(AuthSession).where(AuthSession.family_id == family, AuthSession.revoked_at.is_(None))).all()
+    assert len(live) == 1, results  # one live token, never two
+    assert sorted(bool(r) for r in results) == [False, True]  # one request rotated; the other used the grace window
+
+
+def test_logout_revokes_every_token_in_the_family(client, factory, viewer) -> None:
+    tokens = [viewer]
+    for _ in range(2):  # rotate twice: three tokens in one family
+        with session_scope(factory) as s:
+            s.execute(update(AuthSession).where(AuthSession.revoked_at.is_(None))
+                      .values(created_at=datetime.now(UTC) - timedelta(hours=1)))
+        r = client.get("/api/traces")
+        tokens.append(SimpleCookie(set_cookies(r)[SESSION_COOKIE])[SESSION_COOKIE].value)
+    with session_scope(factory) as s:
+        assert len({x.family_id for x in s.scalars(select(AuthSession))}) == 1
+    middle = TestClient(client.app, base_url=PUBLIC)
+    middle.cookies.set(SESSION_COOKIE, tokens[1])
+    assert middle.post("/api/auth/logout", headers=SAME_ORIGIN).status_code == 200
+    for tok in tokens:
+        c = TestClient(client.app, base_url=PUBLIC)
+        c.cookies.set(SESSION_COOKIE, tok)
+        assert c.get("/api/traces").status_code == 401
+    with session_scope(factory) as s:
+        assert {x.revoked_reason for x in s.scalars(select(AuthSession))} == {"logout"}
+
+
+def test_signing_in_again_revokes_the_session_this_browser_already_had(client, idp, factory) -> None:
+    invite(factory, email="alice@example.com", role="viewer")
+    invite(factory, email="bob@example.com", role="viewer")
+    _, first = sign_in(client, idp)
+    _, second = sign_in(client, idp, sub="user-bob", email="bob@example.com")  # same browser, still holding `first`
+    assert first and second and first != second
+    stale = TestClient(client.app, base_url=PUBLIC)
+    stale.cookies.set(SESSION_COOKIE, first)
+    assert stale.get("/api/traces").status_code == 401
+    with session_scope(factory) as s:
+        assert s.get(AuthSession, token_hash(first)).revoked_reason == "replaced"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize("issuer,public", [("https://idp.example", "http://localhost:3000"),
+                                           ("http://localhost:8080", "https://agenttrace.example"),
+                                           ("https://idp.example", "https://agenttrace.example")])
+def test_the_localhost_testing_exception_cannot_be_enabled_on_a_real_deployment(issuer, public) -> None:
+    s = Settings(_env_file=None, auth_mode="oidc", oidc_issuer=issuer, oidc_client_id=CLIENT_ID,
+                 oidc_client_secret=SecretStr(CLIENT_SECRET), public_url=public, oidc_allow_insecure_localhost=True)
+    with pytest.raises(RuntimeError, match="only allowed when"):
+        validate_auth_settings(s)
+
+
+def test_api_keys_are_refused_on_proxied_browser_requests_in_oidc_mode(client, factory) -> None:
+    """Whatever its name or scopes, a key the UI proxy attached cannot stand in for a user's session."""
+    with session_scope(factory) as s:
+        renamed = create_key(s, "not-the-web-key", ["read", "ingest", "operate"])
+    marker = {"x-agenttrace-client": "web"}
+    r = client.get("/api/traces", headers={"Authorization": f"Bearer {renamed}", **marker})
+    assert r.status_code == 403 and "signed-in session" in r.json()["error"]["message"]
+    # the same key used directly by a machine client keeps working
+    assert client.get("/api/traces", headers={"Authorization": f"Bearer {renamed}"}).status_code == 200
+
+
+def test_the_proxy_marker_changes_nothing_in_token_mode(factory, migrated, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "auth_mode", "token")
+    with session_scope(factory) as s:
+        web = create_key(s, "web-proxy", ["read"])
+    with TestClient(create_app(start_worker=False, warm=False, database_url=migrated)) as c:  # the Compose stack
+        r = c.get("/api/traces", headers={"Authorization": f"Bearer {web}", "x-agenttrace-client": "web"})
+        assert r.status_code == 200

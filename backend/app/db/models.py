@@ -1007,9 +1007,11 @@ class AuthSession(Base):
 
     __tablename__ = "auth_sessions"
     __table_args__ = (PrimaryKeyConstraint("token_hash", name="pk_auth_sessions"),
-                      Index("ix_auth_sessions_user", "user_id"))
+                      Index("ix_auth_sessions_user", "user_id"), Index("ix_auth_sessions_family", "family_id"))
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    # every token rotated from one sign-in shares this id: logout revokes the whole family
+    family_id: Mapped[str] = mapped_column(String(32))
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", name="fk_auth_sessions_user"))
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", name="fk_auth_sessions_workspace"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -63,6 +63,7 @@ def upgrade() -> None:
     )
     op.create_table('auth_sessions',
     sa.Column('token_hash', sa.String(length=64), nullable=False),
+    sa.Column('family_id', sa.String(length=32), nullable=False),
     sa.Column('user_id', sa.String(length=32), nullable=False),
     sa.Column('workspace_id', sa.String(length=64), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
@@ -77,6 +78,7 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('token_hash', name='pk_auth_sessions')
     )
     op.create_index('ix_auth_sessions_user', 'auth_sessions', ['user_id'], unique=False)
+    op.create_index('ix_auth_sessions_family', 'auth_sessions', ['family_id'], unique=False)
     op.create_table('invitations',
     sa.Column('id', sa.String(length=32), nullable=False),
     sa.Column('workspace_id', sa.String(length=64), nullable=False),
@@ -108,6 +110,7 @@ def downgrade() -> None:
     op.drop_table('memberships')
     op.drop_index('ix_invitations_email', table_name='invitations')
     op.drop_table('invitations')
+    op.drop_index('ix_auth_sessions_family', table_name='auth_sessions')
     op.drop_index('ix_auth_sessions_user', table_name='auth_sessions')
     op.drop_table('auth_sessions')
     op.drop_table('workspaces')

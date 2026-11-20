@@ -22,9 +22,14 @@ This is the first PR of milestone S1 (authenticated single-tenant deployments fo
 - **Users never get `ingest`:** telemetry needs an API key.
 - **Approvals require a signed-in user:** a key with `approve` is refused.
 - **The shared development `web-proxy` key is refused:** configuring it on the UI can't bypass sign-in.
+- **API keys are refused on proxied browser requests:** the UI proxy marks every request it forwards with
+  `x-agenttrace-client: web`, and strips any browser copy. So a key of **any** name configured on the proxy can't
+  stand in for a user's session. Direct machine clients aren't affected, and `token` mode ignores the marker.
 - **Startup guard:** a misconfigured deployment refuses to start (`validate_auth_settings`). The issuer and public URL
-  must be https (except `http://localhost` with `AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST`, for testing only), and the
-  client id and secret are required.
+  must be https, and the client id and secret are required.
+  - `AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST` permits `http://localhost`, for testing only.
+  - It's **refused unless both the issuer and the public URL are localhost URLs**, so it can't be enabled on a real
+    deployment.
 
 ## 2. Architecture
 
@@ -70,12 +75,17 @@ browser ──► UI /api proxy (same origin) ──► FastAPI
 - **Cookie:** `__Host-agenttrace_session`, with HttpOnly, Secure, SameSite=Lax, Path=/ and no Domain.
 - **New on every sign-in,** so there's no fixation.
 - **Lifetime:** absolute 12 h and idle 2 h, both configurable.
+- **Families:** every token from one sign-in shares a `family_id`.
 - **Rotation every 15 min:**
+  - it happens **once**: concurrent requests serialize on a row lock and re-check, so a session never forks into two
+    live tokens;
   - the new token keeps the original absolute expiry;
   - the previous token stays valid for 30 s (concurrent requests), then stops;
   - the new cookie is delivered by middleware on whatever response the request produced.
-- **Logout** (POST, same origin only) revokes the **whole rotation chain** in both directions and clears the cookie.
-- **Disabling a user** revokes all their sessions at once.
+- **Logout** (POST, same origin only) revokes **every token in the family**, including one still in its grace window,
+  and clears the cookie.
+- **A new sign-in** revokes any session the browser already held (`replaced`).
+- **Disabling a user** revokes all their sessions at once, and a disabled user's session is refused even before that.
 
 **Cross-site request protection** for cookie-authenticated writes, in the backend itself:
 - `Origin` must equal `AGENTTRACE_PUBLIC_URL`;
@@ -178,6 +188,25 @@ it stays in workspace `default` (S2 assigns it).
 - **Authlib's HTTP client is `httpx2`.** Authlib 1.9's httpx integration runs on `httpx2` (a separate, already-pinned
   package); the plain-`httpx` fallback is deprecated. This module uses `httpx2` directly for discovery and JWKS too,
   and declares it as a direct dependency.
+
+## 5a. Pre-push security review (second commit)
+
+| # | Finding | Fix | Regression test |
+|---|---|---|---|
+| 1 | Two concurrent requests could both rotate a session: two live successor tokens, one unlinked, which logout's chain walk could miss | rotation re-reads the session under a row lock and rotates once; `family_id` on every token; logout and disable revoke by family | real two-thread race (one live token afterwards); logout from a middle token revokes all three tokens of a twice-rotated family |
+| 2 | Signing in again in a browser that held a session left the previous session alive | the previous session is revoked on sign-in (`replaced`) | a second account signs in in the same browser; the first token gets 401 |
+| 3 | `AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST` could be set on a non-local deployment | refused unless the issuer and public URL are both localhost | 3 configurations refused |
+| 4 | A full-scope key with a name other than `web-proxy`, configured on the UI proxy, would have authenticated anonymous browser requests | the proxy marks forwarded requests; in `oidc` mode the backend refuses any API key on a marked request | backend: a renamed key gets 403 when proxied and works directly; token mode is unaffected. Vitest: the marker is always set and a browser can't change or remove it |
+| — | ID tokens with a future `nbf` | already rejected by joserfc | new parametrized case |
+
+**Reviewed and unchanged:**
+- issuer, audience, `azp`, signature, nonce, state, PKCE S256, expiry and redirect validation;
+- users can't ingest, and keys can't approve in `oidc` mode;
+- the proxy returns only the sign-in cookies; responses never carry tokens; logs carry user ids only;
+- the migration is additive, with identical data hashes.
+
+**Noted:** `POST /api/autopilot/jobs/{id}/reject` maps to the `operate` scope (as before), so an operator or an
+`operate` key can reject a recommendation. It's not a promotion, and nothing changes for it here.
 
 ## 6. Remaining limitations (by design for S1.1, or for later PRs)
 

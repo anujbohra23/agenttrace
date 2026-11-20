@@ -160,6 +160,16 @@ describe("S1.1 sign-in cookies", () => {
     expect(res.headers.get("location")).toBe("https://idp.example/authorize?client_id=x&state=s");
   });
 
+  it("marks every forwarded request as coming from the UI, and a browser cannot change or remove the mark", async () => {
+    for (const sent of [undefined, "sdk", ""]) {
+      const { fetchMock, calls } = upstream();
+      const headers: Record<string, string> = { host: "localhost:3000" };
+      if (sent !== undefined) headers["x-agenttrace-client"] = sent;
+      await proxyToApi(new Request("http://localhost:3000/api/traces", { headers }), ["traces"], env(), fetchMock);
+      expect(new Headers(calls[0].init.headers).get("x-agenttrace-client")).toBe("web");
+    }
+  });
+
   it("parses cookie headers strictly by name", () => {
     expect(authCookieHeader(null)).toBeNull();
     expect(authCookieHeader(`x=1;${SESSION}=a`)).toBe(`${SESSION}=a`);

@@ -39,7 +39,10 @@ const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-aut
   "transfer-encoding", "upgrade"];
 // Request headers that are never forwarded: hop-by-hop, the browser's own credentials, and client-controlled
 // forwarding/host headers.
-const DROP_REQUEST = new Set([...HOP_BY_HOP, "host", "content-length", "authorization", "cookie", "forwarded",
+// S1.1: set on every forwarded request; browsers cannot supply it (dropped below). In oidc mode the backend refuses
+// any API key on a request carrying it, so a key configured here can never stand in for a user's session.
+export const PROXY_MARKER = ["x-agenttrace-client", "web"] as const;
+const DROP_REQUEST = new Set([...HOP_BY_HOP, "host", "content-length", "authorization", "cookie", "forwarded", PROXY_MARKER[0],
   "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"]);
 // Response headers that are never returned to the browser.
 const DROP_RESPONSE = new Set([...HOP_BY_HOP, "content-length", "content-encoding", "set-cookie", "authorization",
@@ -112,6 +115,7 @@ export async function proxyToApi(req: Request, segments: string[], env: NodeJS.P
   });
   const cookies = authCookieHeader(req.headers.get("cookie")); // only the backend's sign-in cookies
   if (cookies) headers.set("cookie", cookies);
+  headers.set(PROXY_MARKER[0], PROXY_MARKER[1]);
   let key: string | undefined;
   try {
     key = serverApiKey(env);
