@@ -58,7 +58,7 @@ pass "healthy after $(( $(date +%s) - t0 ))s: $st"
 
 # ---- 1. exposure and container permissions
 published=$(docker ps --filter "label=com.docker.compose.project=$P" --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' \
-  | awk '$2 ~ /->/ {print $1}' | sort | tr '\n' ' ')
+  | awk '/->/ {print $1}' | sort | tr '\n' ' ')   # any published mapping, wherever it is listed
 [[ "$published" == "edge fake-idp " ]] || fail "published ports on: $published (expected only edge, and the test provider)"
 [[ "$(docker network inspect "${P}_backend" -f '{{.Internal}}')" == "true" ]] || fail "backend network is not internal"
 for svc in api worker web edge; do
