@@ -13,7 +13,9 @@ replay or optimize. Single workspace (``default``): this is not multi-tenant iso
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
@@ -21,12 +23,26 @@ from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import get_settings, source_binding_required
 from app.core.ids import new_id
 from app.db.models import ApiKey
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
-SCOPES = ("read", "ingest", "operate", "approve")
+SCOPES = ("read", "ingest", "operate", "approve", "read_own")
+# S1.2 key types and the scopes each may hold (least privilege). "legacy" = created before S1.2 or the Compose
+# development key: any scope, no source binding (refused for ingest/read_own wherever binding is required).
+KEY_TYPES = ("sdk", "runner", "service", "legacy")
+KEY_TYPE_SCOPES: dict[str, frozenset[str]] = {
+    "sdk": frozenset({"ingest", "read_own"}),
+    "runner": frozenset({"ingest", "read_own"}),
+    "service": frozenset({"read", "operate", "approve"}),  # never ingest; approve is refused in oidc mode anyway
+    "legacy": frozenset(SCOPES),
+}
+# The only reads `read_own` allows: one trace, its causal events, its findings (what a runner reads back). Anything
+# not owned by the key's sources is answered exactly like a trace that does not exist (404).
+READ_OWN_PATHS = (re.compile(r"^/api/traces/[0-9a-f]{32}$"), re.compile(r"^/api/v3/traces/[0-9a-f]{32}/events$"),
+                  re.compile(r"^/api/v3/traces/[0-9a-f]{32}/findings$"))
+_LAST_USED_EVERY = timedelta(seconds=60)
 # /api/auth/* handle their own authentication (login flow, logout, "who am I").
 PUBLIC = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/callback", "/api/auth/logout", "/api/auth/me"}
 
@@ -63,6 +79,7 @@ def hash_key(raw: str) -> str:
 
 
 def create_key(session: Session, name: str, scopes: list[str]) -> str:
+    """A legacy (unbound) key: development and tests. Customer keys: ``app.keys create`` (source-bound)."""
     bad = set(scopes) - set(SCOPES)
     if bad or not scopes:
         raise ValueError(f"scopes must be a non-empty subset of {SCOPES}")
@@ -90,16 +107,35 @@ def _forbid(code: str, message: str, status: int = 403) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
-def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[str, str]:
+def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[str, Any]:
     header = request.headers.get("authorization", "")
+    now = datetime.now(UTC)
     with session_factory() as s:
         key = s.scalar(select(ApiKey).where(ApiKey.key_hash == hash_key(header[7:].strip()), ApiKey.revoked_at.is_(None)))
-    if key is None:
-        raise _forbid("unauthenticated", "invalid or revoked API key", 401)
-    if scope not in key.scopes:
-        raise _forbid("forbidden", f"API key lacks the '{scope}' scope")
-    return {"mode": "token", "scope": scope, "actor": f"key:{key.name}", "scopes": " ".join(key.scopes),
-            "key_name": key.name}
+        if key is None:
+            raise _forbid("unauthenticated", "invalid or revoked API key", 401)
+        if key.expires_at is not None and key.expires_at <= now:
+            raise _forbid("unauthenticated", "API key expired", 401)
+        if key.last_used_at is None or now - key.last_used_at > _LAST_USED_EVERY:
+            key.last_used_at = now
+            s.commit()
+        key_type = key.key_type or "legacy"
+        scopes = set(key.scopes) & KEY_TYPE_SCOPES.get(key_type, frozenset())  # a type's ceiling, whatever is stored
+        sources = list(key.allowed_sources) if key.allowed_sources is not None else None
+        agents = list(key.allowed_agents) if key.allowed_agents is not None else None
+        key_id, key_name = key.id, key.name
+    read_own_only = False
+    if scope not in scopes:
+        if scope == "read" and "read_own" in scopes and any(p.match(request.url.path) for p in READ_OWN_PATHS):
+            read_own_only = True  # the route checks ownership and answers 404 for anything not owned
+        else:
+            raise _forbid("forbidden", f"API key lacks the '{scope}' scope")
+    if sources is None and (scope == "ingest" or read_own_only) and source_binding_required(get_settings()):
+        raise _forbid("forbidden", "this API key is not bound to any source; create a source-bound key "
+                                   "(python -m app.keys create --type sdk --sources ...)")
+    return {"mode": "token", "scope": scope, "actor": f"key:{key_name}", "scopes": " ".join(sorted(scopes)),
+            "key_name": key_name, "key_id": key_id, "key_type": key_type, "allowed_sources": sources,
+            "allowed_agents": agents, "read_own_only": read_own_only}
 
 
 def same_origin_violation(request: Request, public_url: str | None) -> str | None:
@@ -120,7 +156,7 @@ def same_origin_violation(request: Request, public_url: str | None) -> str | Non
     return None
 
 
-def _session_principal(request: Request, session_factory: Any, scope: str) -> dict[str, str]:
+def _session_principal(request: Request, session_factory: Any, scope: str) -> dict[str, Any]:
     from app.auth.sessions import SESSION_COOKIE, resolve_session
 
     settings = get_settings()
@@ -145,7 +181,7 @@ def _session_principal(request: Request, session_factory: Any, scope: str) -> di
             "workspace_id": resolved.workspace_id, "user_email": resolved.user.email or ""}
 
 
-def authorize(request: Request, session_factory: Any) -> dict[str, str]:
+def authorize(request: Request, session_factory: Any) -> dict[str, Any]:
     scope = required_scope(request.method, request.url.path)
     if scope is None:
         return {"mode": "public"}

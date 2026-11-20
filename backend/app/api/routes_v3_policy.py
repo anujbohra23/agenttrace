@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, not_found
+from app.api.deps import ensure_trace_readable, get_db, not_found
 from app.db.models import PolicyFinding, PolicyVersion, SimEffectAttempt, SimLedgerEntry, Trace
 from app.v3.policy.engine import PolicyDefinition, evaluate
 from app.v3.policy.service import evaluate_trace, evidence_for_trace, register_policy
@@ -94,8 +94,10 @@ def test_policy(body: PolicyTestIn, db: Session = Depends(get_db, scope="functio
 
 
 @router.get("/traces/{trace_id}/findings")
-def trace_findings(trace_id: str, include_superseded: bool = False, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def trace_findings(trace_id: str, request: Request, include_superseded: bool = False,
+                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     """Current findings. ``include_superseded=true`` also returns findings replaced by re-evaluation (audit)."""
+    ensure_trace_readable(request, db, trace_id)  # S1.2 read_own: 404 for anything not owned
     tr = db.get(Trace, trace_id)
     if tr is None:
         raise not_found("trace")

@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     session_idle_ttl_s: int = Field(default=2 * 3600, ge=60, le=24 * 3600)
     session_rotate_after_s: int = Field(default=15 * 60, ge=60, le=24 * 3600)
     login_attempt_ttl_s: int = Field(default=600, ge=60, le=3600)
+    # ---- S1.2 source-bound API keys ----
+    # None = on in oidc mode, off in local/token development (an unbound legacy key then behaves as before).
+    require_source_binding: bool | None = None
+    key_default_expiry_days: int = Field(default=90, ge=1, le=3650)
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
@@ -140,6 +144,10 @@ def validate_auth_settings(s: Settings) -> None:
         problems.append("session idle timeout cannot exceed the absolute lifetime")
     if problems:
         raise RuntimeError("oidc auth mode is misconfigured: " + "; ".join(problems))
+
+
+def source_binding_required(s: Settings) -> bool:
+    return s.require_source_binding if s.require_source_binding is not None else s.auth_mode == "oidc"
 
 
 def oidc_client_secret(s: Settings) -> str:

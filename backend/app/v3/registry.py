@@ -86,15 +86,24 @@ def sync_legacy(s: Session) -> int:
     return n
 
 
-def register_sdk_agent(s: Session, body: AgentRegistrationIn) -> AgentRegistration:
+def register_sdk_agent(s: Session, body: AgentRegistrationIn, *, owner_source: str | None = None) -> AgentRegistration:
+    """``owner_source`` (S1.2, from the authenticated key): only that source may register or re-register the agent;
+    a registration owned by another source, or with no recorded owner, is refused. None = unbound (legacy) caller."""
     existing = s.get(AgentRegistration, body.agent_id)
     if existing is not None and existing.integration == "builtin":
         raise ExecutionRequestError(f"'{body.agent_id}' is a built-in agent; SDK registration cannot replace it",
                                     status_code=409)
-    return _upsert(s, agent_id=body.agent_id, display_name=body.display_name, agent_version=body.agent_version,
+    if owner_source is not None and existing is not None and existing.owner_source != owner_source:
+        why = "has no recorded owner" if existing.owner_source is None else "is owned by another source"
+        raise ExecutionRequestError(f"agent '{body.agent_id}' {why}; it cannot be re-registered with this key",
+                                    status_code=409, details={"code": "not_registration_owner"})
+    reg = _upsert(s, agent_id=body.agent_id, display_name=body.display_name, agent_version=body.agent_version,
                    framework=body.framework, integration="sdk", sdk_version=body.sdk_version,
                    declared=list(body.declared_capabilities), events=body.supported_event_types,
                    tools=[t.model_dump() for t in body.tools], knobs=body.knobs)
+    if owner_source is not None and reg.owner_source is None:
+        reg.owner_source = owner_source
+    return reg
 
 
 def touch(s: Session, agent_id: str) -> None:
