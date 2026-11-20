@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.ids import new_id, stable_hash
@@ -75,6 +76,10 @@ OTEL_GENAI = {"gen_ai.usage.input_tokens": "input_tokens", "gen_ai.usage.output_
 
 class IngestBatchError(Exception):
     pass
+
+
+class _NotOwner(Exception):
+    """An event for a trace the sender may not write, detected on the row actually used (S1.2 race re-check)."""
 
 
 class IngestForbidden(Exception):
@@ -277,6 +282,12 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
         try:
             tr = _ensure_trace(s, ev.trace_id, getattr(ev, "agent_id", None) or agent_id, source,
                                owner_key_id=binding.key_id if binding else None)
+            # Re-check on the row actually used: another source may have committed this trace id between the check
+            # above and here (READ COMMITTED). Never apply an event to a trace this sender does not own.
+            if not trusted and server_owned(tr):
+                raise _NotOwner("trace was recorded by AgentTrace itself; untrusted events cannot be added to it")
+            if binding is not None and tr.source != source:
+                raise _NotOwner("not_trace_owner: trace is owned by another source")
             late = tr.status != "RUNNING" and ev.type != "run"
             state = _ledger(s, source, ev, raw, late)
             if state == "duplicate":
@@ -293,6 +304,22 @@ def ingest_batch(s: Session, *, source: str, schema_version: str, agent_id: str,
                 res["untrusted_gateway_refs_ignored"] += 1
             _apply(s, ev, source, agent_id, trusted=trusted)
             sp.commit()
+        except _NotOwner as exc:
+            sp.rollback()
+            res["rejected"].append({"index": i, "error": str(exc)})
+            _record_rejection(s, source=source, trusted=trusted, raw=raw, reason=str(exc))  # never degrades the owner
+            continue
+        except IntegrityError as exc:
+            sp.rollback()
+            other = s.get(Trace, ev.trace_id) if binding is not None else None
+            if other is not None and other.source != source:  # lost a concurrent create of the same trace id
+                res["rejected"].append({"index": i, "error": "not_trace_owner: trace is owned by another source"})
+                _record_rejection(s, source=source, trusted=trusted, raw=raw,
+                                  reason="not_trace_owner: trace is owned by another source")
+                continue
+            res["rejected"].append({"index": i, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            reject(raw, f"apply: {type(exc).__name__}: {str(exc)[:200]}")
+            continue
         except Exception as exc:  # one bad event never poisons the batch
             sp.rollback()
             res["rejected"].append({"index": i, "error": f"{type(exc).__name__}: {str(exc)[:200]}"})

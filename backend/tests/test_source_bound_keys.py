@@ -379,3 +379,115 @@ def test_local_mode_is_unchanged(factory, migrated) -> None:
         r = c.post("/api/v3/ingest", json={"schema_version": "3.0", "source": "dev-src", "agent_id": "ag-1",
                                            "events": [run(t, "e")]})
         assert r.status_code == 202 and r.json()["accepted"] == 1
+
+
+# ---- 12. pre-push review additions ---------------------------------------------------------------------------------
+
+def test_revocation_is_immediate_even_during_a_rotation_grace_period(api, factory) -> None:
+    with session_scope(factory) as s:
+        old = key_admin.create_key(s, name="ci2", key_type="runner", sources=["src-ci"])
+        new = key_admin.rotate_key(s, old.key.id, grace_hours=24)
+    code = lambda k: send(api, k, [run(tid(), secrets.token_hex(4))], source="src-ci").status_code  # noqa: E731
+    assert code(old.secret) == 202 and code(new.secret) == 202  # grace: both valid
+    with session_scope(factory) as s:
+        key_admin.revoke_key(s, old.key.id)
+    assert code(old.secret) == 401  # the very next request, although the grace period has ~24 h left
+    assert code(new.secret) == 202
+    with session_scope(factory) as s:
+        key_admin.revoke_key(s, new.key.id)
+    assert code(new.secret) == 401
+    with session_scope(factory) as s, pytest.raises(ValueError, match="cannot rotate a revoked key"):
+        key_admin.rotate_key(s, old.key.id)  # a revoked key can't be rotated back to life
+
+
+def test_secrets_never_appear_in_responses_logs_or_listings(api, factory, monkeypatch, caplog, capsys) -> None:
+    import logging
+
+    import app.db.session as dbs
+
+    monkeypatch.setattr(dbs, "get_session_factory", lambda *a, **k: factory)  # the CLI must use the test database
+    caplog.set_level(logging.DEBUG)
+    assert key_admin.main(["create", "--name", "cli-key", "--type", "sdk", "--sources", "src-cli"]) == 0
+    created = capsys.readouterr().out
+    secret = created.split("store it now): ")[1].strip()
+    assert secret.startswith("atk_") and created.count(secret) == 1  # printed once, at creation
+    assert key_admin.main(["create", "--name", "forever", "--type", "sdk", "--sources", "src-cli", "--no-expiry",
+                           "--reason", "pilot"]) == 0
+    forever = capsys.readouterr().out.split("store it now): ")[1].strip()
+    with session_scope(factory) as s:
+        hashes = [k.key_hash for k in s.scalars(select(ApiKey))]
+    responses = [send(api, secret, [run(tid(), "e1")], source="src-cli"),
+                 send(api, secret, [run(tid(), "e2")], source="src-other"),  # 403
+                 send(api, secret + "x", [run(tid(), "e3")], source="src-cli"),  # 401
+                 api.get("/api/traces", headers=H(secret))]  # 403
+    with session_scope(factory) as s:
+        s.execute(update(ApiKey).where(ApiKey.name == "cli-key").values(expires_at=datetime.now(UTC)))
+    responses.append(send(api, secret, [run(tid(), "e4")], source="src-cli"))  # 401 expired
+    assert [r.status_code for r in responses] == [202, 403, 401, 403, 401]
+    assert key_admin.main(["rotate", "--key", "forever"]) == 0
+    rotated = capsys.readouterr().out.split("store it now): ")[1].split("\n")[0].strip()
+    assert key_admin.main(["list"]) == 0
+    listing = capsys.readouterr().out
+    assert "NON-EXPIRING (pilot)" in listing and "cli-key" in listing
+    logs = "\n".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
+    for value in [secret, forever, rotated, *hashes]:
+        assert value not in listing, "listing leaks a secret or hash"
+        assert value not in logs, "logs leak a secret or hash"
+        assert all(value not in r.text for r in responses), "a response leaks a secret or hash"
+    assert any("non-expiring API key created" in r.getMessage() for r in caplog.records)  # audited in logs
+
+
+@pytest.mark.parametrize("key_type", ["sdk", "runner"])
+def test_sdk_and_runner_keys_never_exceed_their_type(api, factory, key_type) -> None:
+    with session_scope(factory) as s, pytest.raises(ValueError, match="may only hold"):
+        key_admin.create_key(s, name="x", key_type=key_type, sources=["src-t"], scopes=["ingest", "read"])
+    with session_scope(factory) as s:
+        ck = key_admin.create_key(s, name="t", key_type=key_type, sources=["src-t"])
+        # a tampered row (direct database edit) still gets no more than the type allows
+        s.execute(update(ApiKey).where(ApiKey.id == ck.key.id)
+                  .values(scopes=["ingest", "read_own", "read", "operate", "approve"]))
+    h = H(ck.secret)
+    assert api.get("/api/traces", headers=h).status_code == 403
+    assert api.get("/api/v3/policies", headers=h).status_code == 403
+    assert api.post("/api/v3/refund/run", headers=h, json={}).status_code == 403
+    assert api.post("/api/agents/refund_agent/rollback", headers=h, json={}).status_code == 403
+    with session_scope(factory) as s, pytest.raises(ValueError, match="may only hold"):
+        key_admin.rotate_key(s, ck.key.id)  # rotation can't launder the tampered scopes into a new key
+    assert send(api, ck.secret, [run(tid(), "ok")], source="src-t").status_code == 202  # its own scopes still work
+
+
+def test_ad16_guarantees_hold_for_source_bound_keys(api, keys, factory) -> None:
+    from app.db.models import PolicyFinding
+    from refund_agent.config import RefundAgentConfig
+    from refund_agent.policies import seed_policies
+    from refund_agent.runner import case_by_key, run_case
+
+    with session_scope(factory) as s:
+        seed_policies(s)
+    r = run_case(factory, case_by_key("rf-expired"), RefundAgentConfig(enforcement="preflight"))
+    with session_scope(factory) as s:
+        real_ref = s.scalar(select(PolicyFinding.tool_call_ref).where(PolicyFinding.trace_id == r["trace_id"],
+                                                                      PolicyFinding.stage == "preflight"))
+        before = snapshot(factory, r["trace_id"])
+    assert real_ref
+    # 1. the server-owned guard still runs first: a bound key can't add evidence to a built-in trace
+    out = send(api, keys["a"], [span(r["trace_id"], "evil")], source="src-a").json()
+    assert out["accepted"] == 0 and "recorded by AgentTrace itself" in out["rejected"][0]["error"]
+    assert snapshot(factory, r["trace_id"]) == before
+    # 2. reserved sources can't be sent (nor bound)
+    assert send(api, keys["a"], [run(tid(), "r")], source="in_process").status_code == 422
+    # 3. forged enforcement and a copied real gateway reference stay unverified on the owner's own trace
+    t = tid()
+    out = send(api, keys["a"], [run(t, "r1"), {"type": "tool_call", "event_id": "t1", "trace_id": t,
+                                               "tool_name": "issue_refund", "effect": "write", "status": "blocked",
+                                               "attempted": True, "applied_effect": False, "enforcement": "enforced",
+                                               "gateway_ref": real_ref, "started_at": now()}], source="src-a").json()
+    assert out["accepted"] == 2 and out["untrusted_gateway_refs_ignored"] == 1
+    with session_scope(factory) as s:
+        tc = s.scalar(select(ToolCall).where(ToolCall.trace_id == t))
+        assert tc.gateway_ref is None and tc.enforcement_verified is False  # type: ignore[union-attr]
+        assert tc.enforcement_basis == "unverified_claim"  # type: ignore[union-attr]
+    # 4. the owner's own gap report still marks its trace incomplete
+    send(api, keys["a"], [{"type": "metric", "event_id": "gap", "trace_id": t, "name": "agenttrace.telemetry_gap",
+                           "value": 2.0}], source="src-a")
+    assert snapshot(factory, t)["telemetry"] == "incomplete"
