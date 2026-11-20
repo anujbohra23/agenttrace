@@ -133,8 +133,10 @@ exist, but restoring the backup is the supported path.
 ## 8. Health, logs and operations
 
 - **Liveness:** `GET /api/health`. Readiness (database, migrations, workers, queue): `GET /api/ready`.
-- **Logs:** `docker compose logs`. The edge logs method, path, status and timing only, **never query strings** (the
-  OIDC callback carries a one-time code), headers or bodies. The API never logs secrets (tested).
+- **Logs:** `docker compose logs`. The edge's access log records method, path, status and timing only, **never query
+  strings** (the OIDC callback carries a one-time code), headers or bodies. The callback location writes no nginx
+  error-log entries, because those would include the raw request line. The API never logs secrets or the callback
+  query (tested).
 - **Security events:** **Administration → Audit log** (append-only) and **Refused access**, which holds exact counts
   of denied admin access. Review weekly.
 - **Keys:** they expire after 90 days by default. Rotate before expiry (the old secret keeps working during the grace

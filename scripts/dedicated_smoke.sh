@@ -153,6 +153,8 @@ head -c 9000000 /dev/zero | tr '\0' 'x' > "$D/big.json"
   || fail "oversized body accepted"
 codes=$(for _ in $(seq 1 45); do code "$U/api/auth/me"; echo; done | sort | uniq -c | tr '\n' ' ')
 [[ "$codes" == *" 429"* ]] || fail "no rate limiting on /api/auth: $codes"
+# the auth zone is now exhausted: these callbacks are refused by nginx, which would normally log the request line
+for _ in 1 2 3; do code "$U/api/auth/callback?code=SMOKE_OIDC_CODE&state=SMOKE_OIDC_STATE" >/dev/null; done
 pass "ingestion quota 429 + Retry-After; 9 MB body 413; /api/auth rate limited ($codes)"
 
 # ---- 8. nothing secret in the logs
@@ -160,6 +162,8 @@ logs=$(dc logs --no-color 2>&1)
 for s in "$KEY" "$KEY2" "$(cat "$D/postgres_password")" "$(cat "$D/oidc_client_secret")"; do
   [[ "$logs" != *"$s"* ]] || fail "a secret appears in the container logs"
 done
-[[ "$logs" != *"callback?code="* ]] || fail "the edge logged an OIDC callback query string"
+[[ "$logs" != *"callback?code="* && "$logs" != *"SMOKE_OIDC_CODE"* && "$logs" != *"SMOKE_OIDC_STATE"* ]] \
+  || fail "an OIDC callback code or state appears in a log (access or error)"
+[[ "$logs" != *"__Host-agenttrace_session="* ]] || fail "a session cookie appears in a log"
 pass "no key, database password, client secret or OIDC code in any container log"
 echo "== dedicated smoke OK ($(( $(date +%s) - t0 ))s)"

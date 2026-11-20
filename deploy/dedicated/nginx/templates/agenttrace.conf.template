@@ -32,6 +32,10 @@ server {
 
   # /api goes straight to the API: SDK clients send their key here, and browsers their session cookie.
   location = /api/health { access_log off; proxy_pass http://api; }
+  # The OIDC callback's query string is a one-time authorization code and state. nginx's error log prints the raw
+  # request line (query included) for rate-limited or failed requests, so this one location logs no errors; the API
+  # still logs callback failures by error code. (The access log never records query strings.)
+  location = /api/auth/callback { error_log /dev/null; limit_req zone=auth burst=20 nodelay; proxy_pass http://api; }
   location /api/auth/ { limit_req zone=auth burst=20 nodelay; proxy_pass http://api; }
   location /api/admin/ { limit_req zone=admin burst=40 nodelay; proxy_pass http://api; }
   location = /api/v3/ingest { limit_req zone=ingest burst=300 nodelay; proxy_pass http://api; }
