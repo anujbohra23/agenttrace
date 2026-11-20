@@ -1,0 +1,39 @@
+# Test-only overlay for scripts/dedicated_smoke.sh: a fake OIDC provider over TLS (backend/tests/oidc_fake_server.py,
+# mounted from the repository, never part of the image) and the smoke test's private CA. Never use in a deployment.
+x-smoke-env: &smoke-env
+  AGENTTRACE_OIDC_CA_FILE: /run/secrets/smoke_ca
+  AGENTTRACE_INGEST_EVENTS_PER_MINUTE: "50"
+
+services:
+  migrate:
+    environment: *smoke-env
+    secrets: [database_url, oidc_client_secret, smoke_ca]
+  api:
+    environment: *smoke-env
+    secrets: [database_url, oidc_client_secret, smoke_ca]
+  worker:
+    environment:
+      <<: *smoke-env
+      AGENTTRACE_WORKER_HEARTBEAT_FILE: /run/agenttrace/worker-heartbeat
+    secrets: [database_url, oidc_client_secret, smoke_ca]
+  fake-idp:
+    image: ${AGENTTRACE_BACKEND_IMAGE}
+    command: ["python", "-m", "tests.oidc_fake_server", "18444", "--host", "0.0.0.0",
+              "--issuer", "https://idp.agenttrace.test:18444", "--tls", "/run/secrets/tls_cert", "/run/secrets/tls_key"]
+    volumes: ["../../backend/tests:/app/backend/tests:ro"]
+    secrets: [tls_cert, tls_key]
+    networks:
+      edge: {aliases: [idp.agenttrace.test]}
+    ports: ["127.0.0.1:18444:18444"]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+  edge:
+    networks:
+      edge: {aliases: [agenttrace.test]}   # so containers (the SDK check) reach the edge by the public name
+    ports: !override
+      - "127.0.0.1:${SMOKE_HTTPS_PORT:-18443}:8443"
+      - "127.0.0.1:${SMOKE_HTTP_PORT:-18080}:8080"
+
+secrets:
+  smoke_ca: {file: "${AGENTTRACE_SECRETS_DIR}/smoke_ca.pem"}

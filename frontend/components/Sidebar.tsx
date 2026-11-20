@@ -26,9 +26,14 @@ const NAV = [
 // S1.3c: shown to administrators only (the API refuses everyone else anyway)
 const ADMIN_NAV = { href: "/admin", label: "Administration", icon: UserCog, hint: "Members, invitations, API keys, audit" };
 
+// S1.4: screens that only drive the built-in demo agents (synthetic data); hidden when the deployment disables them
+const DEMO_ONLY = new Set(["/playground", "/evaluations", "/experiments", "/autopilot", "/optimize", "/configurations"]);
+
 function useNav() {
-  const { can } = useAuth();
-  return can("admin") ? [...NAV, ADMIN_NAV] : NAV;
+  const { can, me } = useAuth();
+  const demo = me?.features?.demo_agents !== false;
+  const nav = demo ? NAV : NAV.filter((n) => !DEMO_ONLY.has(n.href));
+  return can("admin") ? [...nav, ADMIN_NAV] : nav;
 }
 
 function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {

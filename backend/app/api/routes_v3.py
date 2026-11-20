@@ -81,6 +81,10 @@ class IngestBody(BaseModel):
 def ingest(body: IngestBody, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     # S1.2: what the authenticated key may write comes from the server-side key record, never from the request
     binding = KeyBinding.from_auth(getattr(request.state, "auth", None))
+    if binding is None or (body.source in binding.sources and binding.allows_agent(body.agent_id)):
+        from app.v3 import quota
+
+        quota.enforce(request, len(body.events))  # S1.4: an unauthorized batch is refused below, uncounted
     try:
         out = ingest_batch(db, source=body.source, schema_version=body.schema_version, agent_id=body.agent_id,
                            events=body.events, trusted=False, binding=binding)  # HTTP is never trusted (AD-16)

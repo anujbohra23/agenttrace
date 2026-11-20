@@ -53,7 +53,12 @@ export function friendlyMessage(status: number, code: string | undefined, messag
       ? "Your session has ended (expired, signed out or revoked). Sign in again to continue."
       : "You are not signed in. Sign in to continue.";
   }
+  if (status === 413) return "The request is larger than this deployment accepts. Send smaller batches.";
+  if (status === 429) {
+    return code === "quota_exceeded" ? `Ingestion quota reached. ${m}` : "Too many requests. Wait a moment and retry.";
+  }
   if (status === 403) {
+    if (code === "demo_disabled") return "The built-in demo agents are disabled in this deployment.";
     if (code === "csrf_rejected") return "The request was blocked by cross-site protection. Reload the page and retry.";
     if (code === "reauth_required") return "For your security, sign in again to do this (a recent sign-in is required).";
     if (code === "forbidden" || code === "actor_not_admin") return `You don't have permission to do this. ${m}`;

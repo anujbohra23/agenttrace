@@ -1,0 +1,159 @@
+# AgentTrace dedicated deployment (S1.4): one customer, one workspace, TLS, signed-in users, source-bound API keys.
+# Not multi-tenant SaaS. Operations guide: docs/deploy/dedicated.md.
+#
+#   ./scripts/dedicated_secrets.sh <dir>      once: database password and URL (generated), then add the OIDC client
+#                                             secret and the TLS certificate and key (see the guide)
+#   docker compose -f deploy/dedicated/docker-compose.yml --env-file <your .env> up -d
+#
+# Exposure: only `edge` (nginx, TLS) publishes ports. PostgreSQL sits on an internal network with no route out and no
+# published port; the API and web UI are reachable only through the edge. Every container runs as a non-root user with
+# a read-only root filesystem, no added privileges and (except PostgreSQL's entrypoint) no Linux capabilities.
+name: ${AGENTTRACE_PROJECT:-agenttrace}
+
+x-hardening: &hardening
+  init: true
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+
+x-backend: &backend
+  <<: *hardening
+  image: ${AGENTTRACE_BACKEND_IMAGE:?set AGENTTRACE_BACKEND_IMAGE (a pinned agenttrace-backend image)}
+  environment: &backend-env
+    AGENTTRACE_DEPLOYMENT_PROFILE: dedicated          # refuses to start with any development setting
+    AGENTTRACE_AUTH_MODE: oidc
+    AGENTTRACE_DATABASE_URL_FILE: /run/secrets/database_url
+    AGENTTRACE_PUBLIC_URL: ${AGENTTRACE_PUBLIC_URL:?set AGENTTRACE_PUBLIC_URL (https://your-host)}
+    AGENTTRACE_OIDC_ISSUER: ${AGENTTRACE_OIDC_ISSUER:?set AGENTTRACE_OIDC_ISSUER}
+    AGENTTRACE_OIDC_CLIENT_ID: ${AGENTTRACE_OIDC_CLIENT_ID:?set AGENTTRACE_OIDC_CLIENT_ID}
+    AGENTTRACE_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+    AGENTTRACE_CORS_ORIGINS: "[]"                     # the UI and the API share the public origin
+    AGENTTRACE_WORKER_ENABLED: "false"                # the worker runs in its own container
+    AGENTTRACE_INGEST_EVENTS_PER_MINUTE: ${AGENTTRACE_INGEST_EVENTS_PER_MINUTE:-6000}
+    AGENTTRACE_INGEST_EVENTS_PER_DAY: ${AGENTTRACE_INGEST_EVENTS_PER_DAY:-2000000}
+    AGENTTRACE_OLLAMA_BASE_URL: ${AGENTTRACE_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    AGENTTRACE_LOG_LEVEL: ${AGENTTRACE_LOG_LEVEL:-INFO}
+  secrets: [database_url, oidc_client_secret]
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  volumes: [agenttrace_results:/app/evals/results]
+  tmpfs:
+    - /tmp:mode=1777
+    - /run/agenttrace:uid=10001,gid=10001,mode=0700
+    - /app/.cache:uid=10001,gid=10001,mode=0700      # derived retrieval caches (rebuilt on start)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agenttrace
+      POSTGRES_DB: agenttrace
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
+    volumes: [agenttrace_pgdata:/var/lib/postgresql/data]
+    networks: [backend]                                # internal only: no published port
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - "/var/run/postgresql:uid=70,gid=70,mode=0775"
+      - "/tmp:mode=1777"
+    read_only: true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenttrace -d agenttrace"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:   # one-shot, additive migrations; API and worker start only after it exits 0. Back up first (guide).
+    <<: *backend
+    command: ["alembic", "upgrade", "head"]
+    networks: [backend]
+    depends_on: {postgres: {condition: service_healthy}}
+    restart: "no"
+
+  api:
+    <<: *backend
+    networks: [backend, edge]                          # edge: reachable by nginx; also the route to the OIDC provider
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    stop_grace_period: 15s
+    mem_limit: ${AGENTTRACE_API_MEM:-2g}
+    restart: unless-stopped
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker_main", "--lanes", "interactive,batch"]
+    environment:
+      <<: *backend-env
+      AGENTTRACE_WORKER_HEARTBEAT_FILE: /run/agenttrace/worker-heartbeat
+    networks: [backend, edge]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker_health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    stop_grace_period: 60s
+    mem_limit: ${AGENTTRACE_WORKER_MEM:-3g}
+    restart: unless-stopped
+
+  web:
+    <<: *hardening
+    image: ${AGENTTRACE_WEB_IMAGE:?set AGENTTRACE_WEB_IMAGE (a pinned agenttrace-web image)}
+    environment:
+      AGENTTRACE_API_URL: http://api:8000               # no API key: in oidc mode browsers use their own session
+    networks: [edge]
+    tmpfs: [/tmp:mode=1777]
+    depends_on: {api: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/signin').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: ${AGENTTRACE_WEB_MEM:-512m}
+    restart: unless-stopped
+
+  edge:      # TLS termination, HSTS, request rate limits and body size limit; the only published ports
+    <<: *hardening
+    image: nginxinc/nginx-unprivileged:1.28.0-alpine
+    environment:
+      AGENTTRACE_PUBLIC_HOST: ${AGENTTRACE_PUBLIC_HOST:?set AGENTTRACE_PUBLIC_HOST (the host name in AGENTTRACE_PUBLIC_URL)}
+      AGENTTRACE_PUBLIC_URL: ${AGENTTRACE_PUBLIC_URL}
+      NGINX_ENVSUBST_OUTPUT_DIR: /tmp     # templates are rendered here (the root filesystem is read-only)
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/templates:/etc/nginx/templates:ro
+    secrets: [tls_cert, tls_key]
+    ports:
+      - "${AGENTTRACE_HTTPS_BIND:-0.0.0.0}:${AGENTTRACE_HTTPS_PORT:-443}:8443"
+      - "${AGENTTRACE_HTTP_BIND:-0.0.0.0}:${AGENTTRACE_HTTP_PORT:-80}:8080"   # redirects to https only
+    networks: [edge]
+    tmpfs: [/tmp:mode=1777]
+    depends_on: {api: {condition: service_healthy}, web: {condition: service_healthy}}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+networks:
+  backend: {internal: true}   # PostgreSQL, migrations, API and worker; no route to anywhere else
+  edge: {}
+
+secrets:
+  database_url: {file: "${AGENTTRACE_SECRETS_DIR:?set AGENTTRACE_SECRETS_DIR}/database_url"}
+  postgres_password: {file: "${AGENTTRACE_SECRETS_DIR}/postgres_password"}
+  oidc_client_secret: {file: "${AGENTTRACE_SECRETS_DIR}/oidc_client_secret"}
+  tls_cert: {file: "${AGENTTRACE_SECRETS_DIR}/tls_cert.pem"}
+  tls_key: {file: "${AGENTTRACE_SECRETS_DIR}/tls_key.pem"}
+
+volumes:
+  agenttrace_pgdata:
+  agenttrace_results:

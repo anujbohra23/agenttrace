@@ -361,7 +361,9 @@ def test_cookie_authenticated_writes_need_the_same_origin(as_role) -> None:
 
 @pytest.mark.parametrize("role,can_operate,can_approve", [
     ("viewer", False, False), ("operator", True, False), ("approver", False, True), ("admin", True, True)])
-def test_roles_are_enforced_per_scope(as_role, role, can_operate, can_approve) -> None:
+def test_roles_are_enforced_per_scope(as_role, role, can_operate, can_approve, monkeypatch) -> None:
+    # role enforcement is exercised on the built-in agents' approve routes, which oidc mode disables by default (S1.4)
+    monkeypatch.setattr(get_settings(), "demo_agents", True)
     c = as_role(role)
     assert c.get("/api/traces").status_code == 200
     op = c.post("/api/v3/optimizations/" + "0" * 32 + "/cancel", json={}, headers=SAME_ORIGIN)
@@ -374,7 +376,8 @@ def test_roles_are_enforced_per_scope(as_role, role, can_operate, can_approve) -
     assert ing.status_code == 403  # telemetry needs an API key, never a user session
 
 
-def test_approvals_are_attributed_to_the_signed_in_user(as_role, factory) -> None:
+def test_approvals_are_attributed_to_the_signed_in_user(as_role, factory, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "demo_agents", True)  # promotions exist for built-in agents only (S1.4)
     from app.db.models import AgentActiveConfig, AgentConfigVersion
     from app.registry import service as registry
 
@@ -476,7 +479,8 @@ def test_local_and_token_modes_are_unchanged(factory, migrated, monkeypatch) -> 
         # the S1.1 fields are unchanged; S1.3a only adds display fields (scopes, can_admin, session)
         assert c.get("/api/auth/me").json() == {"mode": "local", "authenticated": True, "user": None, "role": None,
                                                  "workspace_id": "default", "scopes": ["approve", "operate", "read"],
-                                                 "can_admin": False, "session": None}
+                                                 "can_admin": False, "session": None,
+                                                 "features": {"demo_agents": True}}  # S1.4: unchanged in local mode
         assert c.get("/api/admin/members").status_code == 404  # administration API is oidc-only
     monkeypatch.setattr(get_settings(), "auth_mode", "token")
     with session_scope(factory) as s:
@@ -602,3 +606,12 @@ def test_browser_sign_in_failures_redirect_to_the_sign_in_page_with_a_code_only(
     code, state = idp.authorize(r.headers["location"], email="nobody@example.com")
     cb = client.get("/api/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
     assert cb.status_code == 403 and cb.json()["error"]["code"] == "no_access"
+
+
+def test_demo_agents_are_off_by_default_in_oidc_mode(as_role) -> None:
+    """S1.4: an authenticated deployment does not offer the built-in demo agents unless explicitly enabled."""
+    c = as_role("admin")
+    r = c.post("/api/agents/research_agent/rollback", json={"to_version_id": "x", "expected_revision": 1},
+               headers=SAME_ORIGIN)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "demo_disabled"
+    assert c.get("/api/auth/me").json()["features"] == {"demo_agents": False}

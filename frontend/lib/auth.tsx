@@ -21,6 +21,7 @@ export interface Me {
   user: { id: string; email: string | null; name: string | null } | null;
   scopes: string[];
   can_admin: boolean;
+  features?: { demo_agents: boolean }; // S1.4: what this deployment offers (the API enforces it)
   session: {
     expires_at: string; idle_expires_at: string; auth_time: string | null; fresh_until: string | null;
     fresh: boolean; reauth_window_s: number; reauth_url: string;

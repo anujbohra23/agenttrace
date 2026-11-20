@@ -98,6 +98,9 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
     from app.core.config import validate_auth_settings
 
     validate_auth_settings(settings)  # S1.1: an oidc deployment that is misconfigured refuses to start
+    from app.core.config import validate_deployment_settings
+
+    validate_deployment_settings(settings)  # S1.4: a dedicated deployment refuses development settings
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -128,6 +131,12 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
                               "users + API keys).")
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"],
                        allow_headers=["*"])
+    from app.core.config import effective_max_request_bytes
+    from app.core.limits import BodyLimitMiddleware
+
+    body_limit = effective_max_request_bytes(settings)
+    if body_limit is not None:  # S1.4 (dedicated default 8 MiB); none in development (unchanged)
+        app.add_middleware(BodyLimitMiddleware, limit=body_limit)
 
     @app.middleware("http")
     async def deliver_rotated_session(request: Request, call_next: Any) -> Any:
@@ -139,6 +148,10 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
             response.set_cookie(SESSION_COOKIE, token, **cookie_options(get_settings().session_absolute_ttl_s))
         path = request.url.path
+        # S1.4: baseline headers on every API response (JSON is never rendered or framed by a browser)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
         if path == "/api/admin" or path.startswith("/api/admin/") or path.startswith("/api/auth/"):
             # S1.3a: administration responses (one carries a new key's secret) and identity data are never cached
             response.headers["Cache-Control"] = "no-store"
@@ -148,7 +161,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
         detail = exc.detail if isinstance(exc.detail, dict) else {"code": "error", "message": str(exc.detail)}
-        return JSONResponse(status_code=exc.status_code, content={"error": detail})
+        return JSONResponse(status_code=exc.status_code, content={"error": detail}, headers=exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -165,11 +178,16 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
     from fastapi import Depends
 
     from app.api import routes_admin, routes_auth, routes_v3, routes_v3_policy, routes_v3_reliability
+    from app.core.config import demo_agents_enabled
+    from app.core.limits import is_demo_route
     from app.v3.auth import authorize
 
     def auth_dependency(request: Request) -> None:
         try:
             request.state.auth = authorize(request, request.app.state.session_factory)
+            if is_demo_route(request.method, request.url.path) and not demo_agents_enabled(get_settings()):
+                raise HTTPException(403, detail={"code": "demo_disabled", "message": "the built-in demo agents (synthetic "
+                                                 "data) are disabled in this deployment (AGENTTRACE_DEMO_AGENTS)"})
         except HTTPException as exc:
             path = request.url.path
             who = getattr(request.state, "auth_identity", None)
