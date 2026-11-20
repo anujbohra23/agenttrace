@@ -53,8 +53,10 @@ ROLE_SCOPES: dict[str, frozenset[str]] = {
     "viewer": frozenset({"read"}),
     "operator": frozenset({"read", "operate"}),
     "approver": frozenset({"read", "approve"}),
-    "admin": frozenset({"read", "operate", "approve"}),
+    "admin": frozenset({"read", "operate", "approve", "admin"}),
 }
+# S1.3a: "admin" (members, invitations, API keys, audit) is held only by the human admin role. It is deliberately not
+# in SCOPES, so no API key of any type (including legacy keys) can ever hold it.
 WEB_PROXY_KEY_NAME = "web-proxy"  # the shared development credential of the Compose web container (M1 PR 3)
 # Set by the UI's server-side proxy on every request it forwards (and stripped from what browsers send). In oidc mode
 # a browser request must be authenticated by the user's session, never by an API key the proxy holds.
@@ -65,6 +67,8 @@ _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 def required_scope(method: str, path: str) -> str | None:
     if path in PUBLIC:
         return None
+    if path == "/api/admin" or path.startswith("/api/admin/"):
+        return "admin"  # S1.3a: every method, reads included
     if method in ("GET", "HEAD", "OPTIONS"):
         return "read"
     if path.startswith("/api/ingest") or path.startswith("/api/v3/ingest") or path == "/api/v3/agents/register":
@@ -116,6 +120,7 @@ def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[s
             raise _forbid("unauthenticated", "invalid or revoked API key", 401)
         if key.expires_at is not None and key.expires_at <= now:
             raise _forbid("unauthenticated", "API key expired", 401)
+        request.state.auth_identity = f"key:{key.name}"[:64]  # for auditing refused admin attempts (S1.3a)
         if key.last_used_at is None or now - key.last_used_at > _LAST_USED_EVERY:
             key.last_used_at = now
             s.commit()
@@ -125,6 +130,8 @@ def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[s
         agents = list(key.allowed_agents) if key.allowed_agents is not None else None
         key_id, key_name = key.id, key.name
     read_own_only = False
+    if scope == "admin":
+        raise _forbid("forbidden", "administration requires a signed-in administrator; API keys cannot administer")
     if scope not in scopes:
         if scope == "read" and "read_own" in scopes and any(p.match(request.url.path) for p in READ_OWN_PATHS):
             read_own_only = True  # the route checks ownership and answers 404 for anything not owned
@@ -168,6 +175,7 @@ def _session_principal(request: Request, session_factory: Any, scope: str) -> di
         s.commit()
     if resolved is None:
         raise _forbid("unauthenticated", "session expired or revoked; sign in again", 401)
+    request.state.auth_identity = f"user:{resolved.user.id}"  # for auditing refused admin attempts (S1.3a)
     if resolved.rotated_token:
         request.state.rotated_session_token = resolved.rotated_token  # set as the new cookie by middleware
     violation = same_origin_violation(request, settings.public_url)
@@ -178,7 +186,8 @@ def _session_principal(request: Request, session_factory: Any, scope: str) -> di
     if scope not in ROLE_SCOPES.get(resolved.role, frozenset()):
         raise _forbid("forbidden", f"role '{resolved.role}' does not allow '{scope}'")
     return {"mode": "oidc", "scope": scope, "actor": f"user:{resolved.user.id}", "role": resolved.role,
-            "workspace_id": resolved.workspace_id, "user_email": resolved.user.email or ""}
+            "workspace_id": resolved.workspace_id, "user_email": resolved.user.email or "",
+            "user_id": resolved.user.id, "auth_time": resolved.auth_time}
 
 
 def authorize(request: Request, session_factory: Any) -> dict[str, Any]:

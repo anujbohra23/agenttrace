@@ -986,6 +986,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    disabled_by: Mapped[str | None] = mapped_column(String(64), nullable=True)  # S1.3a: actor (user:<id> / cli:<name>)
 
 
 class Membership(Base):
@@ -998,6 +999,8 @@ class Membership(Base):
     role: Mapped[str] = mapped_column(String(16))  # viewer | operator | approver | admin
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # last role change
+    updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class Invitation(Base):
@@ -1016,6 +1019,7 @@ class Invitation(Base):
     accepted_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class AuthSession(Base):
@@ -1037,6 +1041,9 @@ class AuthSession(Base):
     revoked_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)  # logout | rotated | disabled | ...
     rotated_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # S1.3a: when the provider last actually authenticated the user (ID token ``auth_time``); kept across rotations.
+    # NULL = the provider did not say, which is never "fresh" for sensitive administration.
+    auth_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LoginAttempt(Base):
@@ -1051,5 +1058,29 @@ class LoginAttempt(Base):
     nonce: Mapped[str] = mapped_column(String(128))
     code_verifier: Mapped[str] = mapped_column(String(128))
     return_to: Mapped[str] = mapped_column(String(512), default="/")
+    max_age: Mapped[int | None] = mapped_column(Integer, nullable=True)  # S1.3a: set for a re-authentication
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AdminAuditEvent(Base):
+    """S1.3a: append-only record of every administrative change and every refused administrative attempt.
+
+    Written in the same transaction as the change it records (``outcome='ok'``); refusals are written in their own
+    transaction after the refused change has been rolled back (``outcome='refused'``). ``details`` never holds a
+    secret, a secret's hash or a session token. A database trigger refuses UPDATE and DELETE."""
+
+    __tablename__ = "admin_audit_events"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_admin_audit_events"),
+                      Index("ix_admin_audit_events_at", "at"), Index("ix_admin_audit_events_action_at", "action", "at"),
+                      Index("ix_admin_audit_events_target", "target_type", "target_id"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    actor: Mapped[str] = mapped_column(String(64))  # user:<id> | cli:<name> | key:<name> | anonymous
+    action: Mapped[str] = mapped_column(String(48))
+    outcome: Mapped[str] = mapped_column(String(16))  # ok | refused
+    target_type: Mapped[str | None] = mapped_column(String(24), nullable=True)  # user | invitation | api_key | ...
+    target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)

@@ -1,4 +1,9 @@
-"""Deployment administration for oidc mode (S1.1): ``python -m app.admin bootstrap | invite | disable-user | list``.
+"""Deployment administration for oidc mode: ``python -m app.admin bootstrap | invite | disable-user | enable-user |
+set-role | revoke-invitation | audit | list``.
+
+S1.3a: every change goes through ``app.auth.admin_service`` (the same rules as the admin API, except the fresh
+authentication requirement: shell access to the server already implies database access) and is audited as
+``cli:<os user>``.
 
 A dedicated deployment has exactly one organization and one workspace (shared multi-tenant SaaS is S2). Access is
 granted by inviting a *verified* email with a role; the first sign-in with that email accepts the invitation.
@@ -9,12 +14,11 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.auth.sessions import revoke_user_sessions
 from app.core.ids import new_id
 from app.db.models import Invitation, Membership, Organization, User, Workspace
 from app.v3.auth import ROLES
@@ -42,30 +46,59 @@ def bootstrap(s: Session, *, org_name: str, workspace_id: str, workspace_name: s
     return "created"
 
 
-def invite(s: Session, *, email: str, role: str, days: int = 7, actor: str = "admin-cli") -> str:
+def _refused(exc: Any) -> AdminError:
+    return AdminError(f"{exc.message} ({exc.code})")
+
+
+def invite(s: Session, *, email: str, role: str, days: int = 7, actor: str | None = None) -> str:
+    """S1.3a: through the shared, audited service. The CLI names the role explicitly, which is the confirmation an
+    admin invitation needs."""
+    from app.auth import admin_service as svc
+
     if role not in ROLES:
         raise AdminError(f"role must be one of {', '.join(ROLES)}")
-    if "@" not in email or len(email) > 320:
-        raise AdminError("invalid email")
-    ws = s.scalar(select(Workspace).order_by(Workspace.created_at))
-    if ws is None:
-        raise AdminError("run bootstrap first")
-    inv = Invitation(id=new_id(), workspace_id=ws.id, email=email.strip().lower(), role=role, created_by=actor,
-                     expires_at=datetime.now(UTC) + timedelta(days=days))
-    s.add(inv)
-    return inv.id
+    try:
+        return str(svc.create_invitation(s, svc.Actor.for_cli(actor), email=email, role=role, days=days,
+                                         confirm_admin=True)["id"])
+    except svc.AdminRefused as exc:
+        raise _refused(exc) from exc
 
 
-def disable_user(s: Session, *, email: str | None = None, user_id: str | None = None) -> int:
-    q = select(User).where(User.id == user_id) if user_id else select(User).where(User.email == (email or "").lower())
-    users = list(s.scalars(q))
-    if not users:
+def _user_id(s: Session, email: str | None, user_id: str | None) -> str:
+    if user_id:
+        return user_id
+    u = s.scalar(select(User).where(User.email == (email or "").strip().lower()))
+    if u is None:
         raise AdminError("no such user")
-    revoked = 0
-    for u in users:
-        u.disabled_at = datetime.now(UTC)
-        revoked += revoke_user_sessions(s, u.id, "user_disabled")
-    return revoked
+    return u.id
+
+
+def disable_user(s: Session, *, email: str | None = None, user_id: str | None = None, actor: str | None = None) -> int:
+    from app.auth import admin_service as svc
+
+    try:
+        return int(svc.disable_user(s, svc.Actor.for_cli(actor), user_id=_user_id(s, email, user_id))["sessions_revoked"])
+    except svc.AdminRefused as exc:
+        raise _refused(exc) from exc
+
+
+def enable_user(s: Session, *, email: str | None = None, user_id: str | None = None, actor: str | None = None) -> None:
+    from app.auth import admin_service as svc
+
+    try:
+        svc.enable_user(s, svc.Actor.for_cli(actor), user_id=_user_id(s, email, user_id))
+    except svc.AdminRefused as exc:
+        raise _refused(exc) from exc
+
+
+def set_role(s: Session, *, role: str, email: str | None = None, user_id: str | None = None,
+             actor: str | None = None) -> None:
+    from app.auth import admin_service as svc
+
+    try:
+        svc.change_role(s, svc.Actor.for_cli(actor), user_id=_user_id(s, email, user_id), role=role, expected_role=None)
+    except svc.AdminRefused as exc:
+        raise _refused(exc) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,6 +117,17 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("disable-user", help="disable a user and revoke all their sessions")
     d.add_argument("--email")
     d.add_argument("--user-id")
+    en = sub.add_parser("enable-user", help="re-enable a disabled user")
+    en.add_argument("--email")
+    en.add_argument("--user-id")
+    sr = sub.add_parser("set-role", help="change a member's role (the last active admin is protected)")
+    sr.add_argument("--email")
+    sr.add_argument("--user-id")
+    sr.add_argument("--role", required=True, choices=ROLES)
+    ri = sub.add_parser("revoke-invitation", help="revoke a pending invitation")
+    ri.add_argument("--id", required=True)
+    au = sub.add_parser("audit", help="show the administrative audit log (newest first)")
+    au.add_argument("--limit", type=int, default=50)
     sub.add_parser("list")
     a = p.parse_args(argv)
     try:
@@ -94,6 +138,26 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"invitation {invite(s, email=a.email, role=a.role, days=a.days)} ({a.role}) for {a.email.lower()}")
             elif a.cmd == "disable-user":
                 print(f"disabled; {disable_user(s, email=a.email, user_id=a.user_id)} session(s) revoked")
+            elif a.cmd == "enable-user":
+                enable_user(s, email=a.email, user_id=a.user_id)
+                print("enabled")
+            elif a.cmd == "set-role":
+                set_role(s, role=a.role, email=a.email, user_id=a.user_id)
+                print(f"role set to {a.role}")
+            elif a.cmd == "revoke-invitation":
+                from app.auth import admin_service as svc
+
+                try:
+                    svc.revoke_invitation(s, svc.Actor.for_cli(), invitation_id=a.id)
+                except svc.AdminRefused as exc:
+                    raise _refused(exc) from exc
+                print(f"invitation {a.id} revoked")
+            elif a.cmd == "audit":
+                from app.db.models import AdminAuditEvent
+
+                for e in s.scalars(select(AdminAuditEvent).order_by(AdminAuditEvent.at.desc()).limit(a.limit)):
+                    print(f"{e.at:%Y-%m-%d %H:%M:%S}  {e.outcome:8} {e.action:22} {e.actor:40} "
+                          f"{e.target_type or '-'}:{e.target_id or '-'}  {e.details}")
             else:
                 for w in s.scalars(select(Workspace)):
                     print(f"workspace {w.id} ({w.name})")
@@ -102,9 +166,23 @@ def main(argv: list[str] | None = None) -> int:
                 for inv in s.scalars(select(Invitation).where(Invitation.accepted_at.is_(None), Invitation.revoked_at.is_(None))):
                     print(f"  invitation {inv.email} role={inv.role} expires {inv.expires_at:%Y-%m-%d}")
     except AdminError as exc:
+        _audit_cli_refusal(a.cmd, str(exc))
         print(f"error: {exc}", file=sys.stderr)
         return 2
     return 0
+
+
+def _audit_cli_refusal(cmd: str, message: str) -> None:
+    """A refused CLI change is audited too, in its own transaction (the refused change was rolled back)."""
+    from app.auth import admin_service as svc
+    from app.auth.audit import record_refusal
+    from app.db.session import get_session_factory
+
+    action = {"invite": "invitation.created", "disable-user": "user.disabled", "enable-user": "user.enabled",
+              "set-role": "member.role_changed", "revoke-invitation": "invitation.revoked"}.get(cmd)
+    if action:
+        code = message.rsplit("(", 1)[-1].rstrip(")") if message.endswith(")") else "refused"
+        record_refusal(get_session_factory(), actor=svc.Actor.for_cli().name, action=action, code=code, message=message)
 
 
 if __name__ == "__main__":

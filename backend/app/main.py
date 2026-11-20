@@ -138,6 +138,11 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
             from app.auth.sessions import SESSION_COOKIE, cookie_options
 
             response.set_cookie(SESSION_COOKIE, token, **cookie_options(get_settings().session_absolute_ttl_s))
+        path = request.url.path
+        if path == "/api/admin" or path.startswith("/api/admin/") or path.startswith("/api/auth/"):
+            # S1.3a: administration responses (one carries a new key's secret) and identity data are never cached
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     @app.exception_handler(HTTPException)
@@ -159,14 +164,29 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
     from fastapi import Depends
 
-    from app.api import routes_auth, routes_v3, routes_v3_policy, routes_v3_reliability
+    from app.api import routes_admin, routes_auth, routes_v3, routes_v3_policy, routes_v3_reliability
     from app.v3.auth import authorize
 
     def auth_dependency(request: Request) -> None:
-        request.state.auth = authorize(request, request.app.state.session_factory)
+        try:
+            request.state.auth = authorize(request, request.app.state.session_factory)
+        except HTTPException as exc:
+            path = request.url.path
+            who = getattr(request.state, "auth_identity", None)
+            if exc.status_code == 403 and who and (path == "/api/admin" or path.startswith("/api/admin/")):
+                # S1.3a: an authenticated caller (non-admin user, any API key, a cross-origin request with a valid
+                # session) refused at an admin endpoint leaves a durable audit record. Unauthenticated noise doesn't.
+                from app.auth.audit import record_refusal
+
+                d: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
+                record_refusal(request.app.state.session_factory, actor=who, action="admin.access_denied",
+                               code=str(d.get("code", "forbidden")), message=str(d.get("message", "")),
+                               details={"method": request.method, "path": path[:200]})
+            raise
 
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
-              routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth):
+              routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth,
+              routes_admin):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 

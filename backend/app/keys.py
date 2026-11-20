@@ -206,6 +206,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list")
     a = p.parse_args(argv)
 
+    from app.auth import admin_service as svc
+    from app.auth import audit
+    from app.auth.audit import record_refusal
+
+    actor = svc.Actor.for_cli()
+
     def csv(v: str | None) -> list[str]:
         return [x.strip() for x in (v or "").split(",") if x.strip()]
 
@@ -213,24 +219,32 @@ def main(argv: list[str] | None = None) -> int:
         with session_scope(get_session_factory()) as s:
             if a.cmd == "ensure":
                 result = ensure_key(s, a.name, csv(a.scopes), read_secret(a.secret_file))
+                if result != "unchanged":  # S1.3a: provisioning the development key is audited too
+                    k = s.scalar(select(ApiKey).where(ApiKey.name == a.name, ApiKey.revoked_at.is_(None)))
+                    audit.record(s, actor=svc.Actor.for_cli("ensure").name,
+                                 action="key.created" if result == "created" else "key.rotated",
+                                 target_type="api_key", target_id=k.id if k else None,
+                                 details={"name": a.name, "type": "legacy", "scopes": sorted(csv(a.scopes)),
+                                          "provisioned_from": "secret file"})
                 print(f"key {a.name!r}: {result}")  # never prints the secret or its hash
             elif a.cmd == "create":
                 if a.no_expiry and not a.reason:
                     raise ValueError("--no-expiry requires --reason")
-                ck = create_key(s, name=a.name, key_type=a.key_type, sources=csv(a.sources),
-                                agents=csv(a.agents) if a.agents is not None else None,
-                                scopes=csv(a.scopes) or None, expires_days=a.expires_days,
-                                no_expiry_reason=a.reason if a.no_expiry else None)
-                print(describe(ck.key))
-                print(f"secret (shown once, store it now): {ck.secret}")
+                res = svc.create_api_key(s, actor, name=a.name, key_type=a.key_type, sources=csv(a.sources),
+                                       agents=csv(a.agents) if a.agents is not None else None,
+                                       scopes=csv(a.scopes) or None, expires_days=a.expires_days,
+                                       no_expiry_reason=a.reason if a.no_expiry else None)
+                print(describe(s.get(ApiKey, res.key["id"])))  # type: ignore[arg-type]
+                print(f"secret (shown once, store it now): {res.secret}")
             elif a.cmd == "rotate":
-                ck = rotate_key(s, a.key, grace_hours=a.grace_hours)
-                print(describe(ck.key))
-                print(f"secret (shown once, store it now): {ck.secret}")
+                res = svc.rotate_api_key(s, actor, key_id=_find(s, a.key).id, grace_hours=a.grace_hours)
+                print(describe(s.get(ApiKey, res.key["id"])))  # type: ignore[arg-type]
+                print(f"secret (shown once, store it now): {res.secret}")
                 print(f"the previous key stops working after {a.grace_hours:g} h")
             elif a.cmd == "revoke":
                 if a.key:
-                    print(f"revoked {describe(revoke_key(s, a.key))}")
+                    out = svc.revoke_api_key(s, actor, key_id=_find(s, a.key).id)
+                    print(f"revoked {describe(s.get(ApiKey, out['id']))}")  # type: ignore[arg-type]
                 elif a.name:
                     print(f"revoked {revoke(s, a.name)} key(s) named {a.name!r}")
                 else:
@@ -238,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 for k in s.scalars(select(ApiKey).order_by(ApiKey.created_at)):
                     print(describe(k))  # never a secret or its hash
+    except svc.AdminRefused as exc:
+        record_refusal(get_session_factory(), actor=actor.name, action=exc.action, code=exc.code, message=exc.message,
+                       target_type=exc.target_type, target_id=exc.target_id)
+        print(f"error: {exc.message}", file=sys.stderr)
+        return 2
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
