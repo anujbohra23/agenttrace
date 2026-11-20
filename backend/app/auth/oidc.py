@@ -11,6 +11,7 @@ its claims. This module adds the checks the OIDC specification requires of a rel
 * ID token: signature (asymmetric algorithms only: no ``none``, no HMAC with a public key), ``iss``, ``aud``
   (must contain our client id; with several audiences ``azp`` must be our client id), ``nonce`` (bound to the
   login attempt), ``exp``/``iat`` (60 s leeway) and ``sub``;
+* ``auth_time`` (S1.3a), when present, must be a number not in the future; a re-authentication requires it;
 * an unknown ``kid`` triggers one JWKS refresh (provider key rotation), never a fallback to an unverified token.
 """
 
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -112,10 +114,13 @@ class OIDCClient:
                             code_challenge_method="S256", token_endpoint_auth_method=self.settings.oidc_token_auth_method,
                             transport=self._transport, timeout=10.0, follow_redirects=False)
 
-    def authorization_url(self, *, state: str, nonce: str, code_verifier: str) -> str:
+    def authorization_url(self, *, state: str, nonce: str, code_verifier: str, max_age: int | None = None) -> str:
+        extra: dict[str, Any] = {}
+        if max_age is not None:  # S1.3a re-authentication: the provider must authenticate the user again now
+            extra = {"max_age": str(max_age), "prompt": "login"}
         with self._oauth() as c:
             url, _ = c.create_authorization_url(self.metadata().authorization_endpoint, state=state,
-                                                code_verifier=code_verifier, nonce=nonce)
+                                                code_verifier=code_verifier, nonce=nonce, **extra)
         return str(url)
 
     def exchange_code(self, *, code: str, code_verifier: str) -> dict[str, Any]:
@@ -162,6 +167,20 @@ class OIDCClient:
         if isinstance(aud, list) and len(aud) > 1 and claims.get("azp") != client_id:
             raise OIDCError("invalid_id_token", "ID token has several audiences and is not authorized for this client")
         return claims
+
+
+def auth_time_of(claims: dict[str, Any]) -> datetime | None:
+    """S1.3a: the ID token's ``auth_time`` (when the provider actually authenticated the user) as UTC, or None when
+    the provider did not send one. A malformed value, or one in the future beyond the clock leeway, is rejected."""
+    raw = claims.get("auth_time")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        raise OIDCError("invalid_id_token", "ID token auth_time is not a number")
+    now = time.time()
+    if raw > now + CLOCK_LEEWAY_S:
+        raise OIDCError("invalid_id_token", "ID token auth_time is in the future")
+    return datetime.fromtimestamp(min(float(raw), now), UTC)
 
 
 _CLIENT: OIDCClient | None = None

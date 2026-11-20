@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import func, select
 
-from app.auth import oidc
+from app.auth import audit, oidc
 from app.auth.sessions import (
     LOGIN_COOKIE,
     SESSION_COOKIE,
@@ -23,6 +23,7 @@ from app.auth.sessions import (
     consume_login,
     cookie_options,
     create_session,
+    is_fresh,
     resolve_session,
     revoke_session,
     start_login,
@@ -31,7 +32,7 @@ from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import Invitation, Membership, User, Workspace
 from app.db.session import session_scope
-from app.v3.auth import same_origin_violation
+from app.v3.auth import ROLE_SCOPES, same_origin_violation
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -55,15 +56,18 @@ def _oidc_enabled() -> bool:
 
 
 @router.get("/login")
-def login(request: Request, next: str | None = None) -> Any:
+def login(request: Request, next: str | None = None, reauth: bool = False) -> Any:
+    """``reauth=1`` (S1.3a): ask the provider to authenticate the user again now (``max_age=0``, ``prompt=login``);
+    the callback then requires an ID token ``auth_time`` from after this request."""
     if not _oidc_enabled():
         return _error(404, "oidc_disabled", "sign-in is only available in oidc auth mode")
     settings = get_settings()
     try:
         client = oidc.get_client()
         with session_scope(request.app.state.session_factory) as s:
-            binding, pending = start_login(s, settings, _safe_return_to(next))
-        url = client.authorization_url(state=pending.state, nonce=pending.nonce, code_verifier=pending.code_verifier)
+            binding, pending = start_login(s, settings, _safe_return_to(next), max_age=0 if reauth else None)
+        url = client.authorization_url(state=pending.state, nonce=pending.nonce, code_verifier=pending.code_verifier,
+                                       max_age=pending.max_age)
     except oidc.OIDCError as exc:
         log.warning("sign-in could not start", extra={"code": exc.code})
         return _error(503, exc.code, exc.message)
@@ -89,6 +93,8 @@ def _access(s: Any, user: User, workspace: Workspace) -> str | None:
         return None
     inv.accepted_by, inv.accepted_at = user.id, now
     s.add(Membership(user_id=user.id, workspace_id=workspace.id, role=inv.role, created_by=f"invitation:{inv.id}"))
+    audit.record(s, actor=f"user:{user.id}", action="invitation.accepted", target_type="invitation", target_id=inv.id,
+                 workspace=workspace.id, details={"email": inv.email, "role": inv.role, "invited_by": inv.created_by})
     return str(inv.role)
 
 
@@ -120,6 +126,20 @@ def callback(request: Request, code: str | None = None, state: str | None = None
         claims = client.validate_id_token(str(tokens["id_token"]), nonce=pending.nonce)
     except oidc.OIDCError as exc:
         return fail(401 if exc.code == "invalid_id_token" else 502, exc.code, exc.message)
+    try:
+        auth_time = oidc.auth_time_of(claims)
+    except oidc.OIDCError as exc:
+        return fail(401, exc.code, exc.message)
+    if pending.max_age is not None:  # S1.3a re-authentication: the provider must prove it authenticated just now
+        if auth_time is None:
+            return fail(401, "reauth_failed", "the identity provider did not report when it authenticated you "
+                                              "(auth_time); re-authentication needs it")
+        now_ = datetime.now(UTC)
+        started = pending.started_at or now_
+        leeway = timedelta(seconds=oidc.CLOCK_LEEWAY_S)
+        if auth_time < started - leeway or now_ - auth_time > timedelta(seconds=pending.max_age) + leeway:
+            return fail(401, "reauth_not_fresh", "the identity provider did not authenticate you again; "
+                                                 "re-authentication was not performed")
     issuer, subject = str(claims["iss"]), str(claims["sub"])
     email = claims.get("email")
     with session_scope(factory) as s:
@@ -143,12 +163,12 @@ def callback(request: Request, code: str | None = None, state: str | None = None
         # a session this browser already held (another account, or a planted cookie) ends here: one per sign-in
         revoke_session(s, request.cookies.get(SESSION_COOKIE), reason="replaced")
         token = create_session(s, settings, user_id=user.id, workspace_id=workspace.id,
-                               user_agent=request.headers.get("user-agent"))
+                               user_agent=request.headers.get("user-agent"), auth_time=auth_time)
     resp = RedirectResponse(pending.return_to, status_code=302)
     resp.set_cookie(SESSION_COOKIE, token, **cookie_options(settings.session_absolute_ttl_s))  # type: ignore[arg-type]
     resp.delete_cookie(LOGIN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     resp.headers["Cache-Control"] = "no-store"
-    log.info("signed in", extra={"user_id": user.id, "role": role})
+    log.info("signed in", extra={"user_id": user.id, "role": role, "reauth": pending.max_age is not None})
     return resp
 
 
@@ -168,17 +188,27 @@ def logout(request: Request) -> Any:
 
 @router.get("/me")
 def me(request: Request) -> Any:
+    """Who is signed in, and what the UI may offer them. ``scopes`` and ``can_admin`` are for display only: every
+    action is authorized by the API itself. S1.3a adds ``scopes``, ``can_admin`` and ``session``."""
     settings = get_settings()
     if settings.auth_mode != "oidc":
-        return {"mode": settings.auth_mode, "authenticated": settings.auth_mode == "local",
-                "user": None, "role": None, "workspace_id": "default" if settings.auth_mode == "local" else None}
+        local = settings.auth_mode == "local"
+        return {"mode": settings.auth_mode, "authenticated": local, "user": None, "role": None,
+                "workspace_id": "default" if local else None,
+                "scopes": ["approve", "operate", "read"] if local else [], "can_admin": False, "session": None}
     with session_scope(request.app.state.session_factory) as s:
         r = resolve_session(s, settings, request.cookies.get(SESSION_COOKIE))
         n_ws = s.scalar(select(func.count()).select_from(Workspace)) or 0
     if r is None:
         return {"mode": "oidc", "authenticated": False, "bootstrapped": n_ws > 0, "user": None, "role": None,
-                "workspace_id": None}
+                "workspace_id": None, "scopes": [], "can_admin": False, "session": None}
     if r.rotated_token:
         request.state.rotated_session_token = r.rotated_token
+    window = settings.admin_reauth_window_s
+    fresh_until = r.auth_time + timedelta(seconds=window) if r.auth_time else None
     return {"mode": "oidc", "authenticated": True, "bootstrapped": True, "role": r.role, "workspace_id": r.workspace_id,
-            "user": {"id": r.user.id, "email": r.user.email, "name": r.user.name}}
+            "user": {"id": r.user.id, "email": r.user.email, "name": r.user.name},
+            "scopes": sorted(ROLE_SCOPES.get(r.role, frozenset())), "can_admin": r.role == "admin",
+            "session": {"expires_at": r.expires_at, "idle_expires_at": r.idle_expires_at, "auth_time": r.auth_time,
+                        "fresh_until": fresh_until, "fresh": is_fresh(r.auth_time, window),
+                        "reauth_window_s": window, "reauth_url": "/api/auth/login?reauth=1"}}

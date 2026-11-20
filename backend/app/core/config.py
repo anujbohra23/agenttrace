@@ -86,6 +86,10 @@ class Settings(BaseSettings):
     # None = on in oidc mode, off in local/token development (an unbound legacy key then behaves as before).
     require_source_binding: bool | None = None
     key_default_expiry_days: int = Field(default=90, ge=1, le=3650)
+    # ---- S1.3a administration ----
+    # creating/rotating API keys, changing roles, re-enabling users and inviting admins need a provider
+    # authentication (ID token auth_time) at most this old; never more than 15 minutes
+    admin_reauth_window_s: int = Field(default=900, ge=60, le=900)
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 

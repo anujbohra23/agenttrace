@@ -51,16 +51,20 @@ class PendingLogin:
     nonce: str
     code_verifier: str
     return_to: str
+    max_age: int | None = None  # S1.3a: a re-authentication asks the provider for max_age (0 = authenticate now)
+    started_at: datetime | None = None
 
 
-def start_login(s: Session, settings: Settings, return_to: str) -> tuple[str, PendingLogin]:
+def start_login(s: Session, settings: Settings, return_to: str, *, max_age: int | None = None) -> tuple[str, PendingLogin]:
     """Returns (browser binding token for the login cookie, pending login)."""
-    s.execute(delete(LoginAttempt).where(LoginAttempt.expires_at < _now()))
+    now = _now()
+    s.execute(delete(LoginAttempt).where(LoginAttempt.expires_at < now))
     binding = secrets.token_urlsafe(32)
     p = PendingLogin(state=generate_token(48), nonce=generate_token(48), code_verifier=generate_token(64),
-                     return_to=return_to)
+                     return_to=return_to, max_age=max_age, started_at=now)
     s.add(LoginAttempt(binding_hash=token_hash(binding), state=p.state, nonce=p.nonce, code_verifier=p.code_verifier,
-                       return_to=return_to, expires_at=_now() + timedelta(seconds=settings.login_attempt_ttl_s)))
+                       return_to=return_to, created_at=now, max_age=max_age,
+                       expires_at=now + timedelta(seconds=settings.login_attempt_ttl_s)))
     return binding, p
 
 
@@ -77,7 +81,7 @@ def consume_login(s: Session, binding: str | None, state: str | None) -> Pending
     row = s.scalar(select(LoginAttempt).where(LoginAttempt.binding_hash == token_hash(binding)).with_for_update())
     if row is None:
         raise LoginError("login_not_found", "unknown or already used login attempt")
-    pending = PendingLogin(row.state, row.nonce, row.code_verifier, row.return_to)
+    pending = PendingLogin(row.state, row.nonce, row.code_verifier, row.return_to, row.max_age, row.created_at)
     expired = row.expires_at < _now()
     s.delete(row)
     s.flush()
@@ -91,14 +95,16 @@ def consume_login(s: Session, binding: str | None, state: str | None) -> Pending
 # ---- sessions --------------------------------------------------------------------------------------------------
 
 def create_session(s: Session, settings: Settings, *, user_id: str, workspace_id: str, user_agent: str | None,
-                   expires_at: datetime | None = None, family_id: str | None = None) -> str:
-    """A new session token. ``family_id`` is set when rotating; a sign-in starts a new family."""
+                   expires_at: datetime | None = None, family_id: str | None = None,
+                   auth_time: datetime | None = None) -> str:
+    """A new session token. ``family_id`` is set when rotating; a sign-in starts a new family. ``auth_time`` is the
+    provider's authentication time (rotation carries it over: rotating never makes a session "fresh")."""
     token = secrets.token_urlsafe(32)
     now = _now()
     s.add(AuthSession(token_hash=token_hash(token), family_id=family_id or secrets.token_hex(16), user_id=user_id,
                       workspace_id=workspace_id, created_at=now,
                       last_seen_at=now, expires_at=expires_at or now + timedelta(seconds=settings.session_absolute_ttl_s),
-                      user_agent=(user_agent or "")[:200] or None))
+                      user_agent=(user_agent or "")[:200] or None, auth_time=auth_time))
     return token
 
 
@@ -109,6 +115,9 @@ class ResolvedSession:
     workspace_id: str
     session_hash: str
     rotated_token: str | None = None  # set when this request rotated the session: send it as the new cookie
+    expires_at: datetime | None = None  # S1.3a: absolute expiry
+    idle_expires_at: datetime | None = None
+    auth_time: datetime | None = None  # the provider's authentication time (None: unknown, never fresh)
 
 
 def resolve_session(s: Session, settings: Settings, token: str | None) -> ResolvedSession | None:
@@ -141,15 +150,24 @@ def resolve_session(s: Session, settings: Settings, token: str | None) -> Resolv
         if locked is not None and locked.revoked_at is None:
             rotated = create_session(s, settings, user_id=locked.user_id, workspace_id=locked.workspace_id,
                                      user_agent=locked.user_agent, expires_at=locked.expires_at,
-                                     family_id=locked.family_id)
+                                     family_id=locked.family_id, auth_time=locked.auth_time)
             locked.revoked_at, locked.revoked_reason, locked.rotated_to = now, "rotated", token_hash(rotated)
         elif locked is not None and not (locked.revoked_reason == "rotated" and locked.revoked_at is not None
                                          and now - locked.revoked_at <= timedelta(seconds=ROTATION_GRACE_S)):
             return None  # revoked meanwhile (logout / disable)
     elif sess.revoked_at is None and now - sess.last_seen_at > timedelta(seconds=_TOUCH_EVERY_S):
         sess.last_seen_at = now
+    seen = sess.last_seen_at if sess.last_seen_at > now - timedelta(seconds=_TOUCH_EVERY_S) else now
     return ResolvedSession(user=user, role=m.role, workspace_id=sess.workspace_id, session_hash=sess.token_hash,
-                           rotated_token=rotated)
+                           rotated_token=rotated, expires_at=sess.expires_at, auth_time=sess.auth_time,
+                           idle_expires_at=min(sess.expires_at, seen + timedelta(seconds=settings.session_idle_ttl_s)))
+
+
+def is_fresh(auth_time: datetime | None, window_s: int, now: datetime | None = None) -> bool:
+    """S1.3a: did the provider authenticate the user within ``window_s``? Unknown is never fresh."""
+    if auth_time is None:
+        return False
+    return (now or _now()) - auth_time <= timedelta(seconds=window_s)
 
 
 def revoke_session(s: Session, token: str | None, reason: str = "logout") -> bool:

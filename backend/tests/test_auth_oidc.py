@@ -473,8 +473,11 @@ def test_local_and_token_modes_are_unchanged(factory, migrated, monkeypatch) -> 
     with TestClient(create_app(start_worker=False, warm=False, database_url=migrated)) as c:
         assert c.get("/api/traces").status_code == 200  # loopback, no login
         assert c.get("/api/auth/login", follow_redirects=False).status_code == 404
+        # the S1.1 fields are unchanged; S1.3a only adds display fields (scopes, can_admin, session)
         assert c.get("/api/auth/me").json() == {"mode": "local", "authenticated": True, "user": None, "role": None,
-                                                 "workspace_id": "default"}
+                                                 "workspace_id": "default", "scopes": ["approve", "operate", "read"],
+                                                 "can_admin": False, "session": None}
+        assert c.get("/api/admin/members").status_code == 404  # administration API is oidc-only
     monkeypatch.setattr(get_settings(), "auth_mode", "token")
     with session_scope(factory) as s:
         key = create_key(s, "k", ["read", "approve"])

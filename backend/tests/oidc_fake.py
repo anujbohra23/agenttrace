@@ -38,6 +38,7 @@ class FakeIdP:
     token_calls: int = 0
     fail_token_endpoint: bool = False
     omit_id_token: bool = False
+    last_request: dict[str, str] = field(default_factory=dict)
 
     # ---- what a user does at the provider ----
     def authorize(self, authorization_url: str, *, sub: str = "user-1", email: str = "alice@example.com",
@@ -49,13 +50,14 @@ class FakeIdP:
         code = secrets.token_urlsafe(16)
         self.codes[code] = {"challenge": q["code_challenge"], "redirect_uri": q["redirect_uri"], "nonce": q.get("nonce"),
                             "sub": sub, "email": email, "email_verified": email_verified, "overrides": claim_overrides}
+        self.last_request = q  # S1.3a: tests assert max_age / prompt on re-authentication
         return code, q["state"]
 
     def id_token(self, c: dict[str, Any]) -> str:
         now = int(time.time())
         claims: dict[str, Any] = {"iss": self.issuer, "aud": CLIENT_ID, "sub": c["sub"], "nonce": c["nonce"], "iat": now,
                                   "exp": now + 300, "email": c["email"], "email_verified": c["email_verified"],
-                                  "name": "Alice Example"}
+                                  "name": "Alice Example", "auth_time": now}  # the user authenticated just now
         ov = dict(c["overrides"])
         signing_key = ov.pop("_signing_key", self.key)
         alg = ov.pop("_alg", "RS256")
