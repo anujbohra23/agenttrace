@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
-from pydantic import Field, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -64,7 +64,24 @@ class Settings(BaseSettings):
     worker_heartbeat_file: Path | None = None
 
     max_preview_chars: int = Field(default=2000, ge=100, le=20000)
-    auth_mode: str = Field(default="local", pattern="^(local|token)$")
+    # local: loopback only, no login (development). token: scoped API keys. oidc (S1.1): signed-in users via an
+    # OpenID Connect provider (server-side sessions) + scoped API keys for machine clients.
+    auth_mode: str = Field(default="local", pattern="^(local|token|oidc)$")
+    # ---- S1.1 OIDC (used only when auth_mode == "oidc"; checked by validate_auth_settings) ----
+    oidc_issuer: str | None = None  # e.g. https://accounts.example.com (discovery: <issuer>/.well-known/openid-configuration)
+    oidc_client_id: str | None = None
+    oidc_client_secret: SecretStr | None = None
+    oidc_client_secret_file: Path | None = None  # preferred over the env value (Docker secret)
+    oidc_scopes: str = "openid email profile"
+    oidc_token_auth_method: str = Field(default="client_secret_basic", pattern="^(client_secret_basic|client_secret_post)$")
+    # The browser-facing origin of the UI (its /api proxy serves the callback), e.g. https://agenttrace.example.com
+    public_url: str | None = None
+    # Only for local testing against a provider on http://localhost / 127.0.0.1. Never set in a deployment.
+    oidc_allow_insecure_localhost: bool = False
+    session_absolute_ttl_s: int = Field(default=12 * 3600, ge=300, le=7 * 24 * 3600)
+    session_idle_ttl_s: int = Field(default=2 * 3600, ge=60, le=24 * 3600)
+    session_rotate_after_s: int = Field(default=15 * 60, ge=60, le=24 * 3600)
+    login_attempt_ttl_s: int = Field(default=600, ge=60, le=3600)
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
@@ -89,6 +106,41 @@ class Settings(BaseSettings):
                 f"accepts {sorted(allowed)}"
             )
         return value.rstrip("/")
+
+
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _https_or_local(url: str | None, allow_local: bool) -> bool:
+    if not url:
+        return False
+    p = urlparse(url)
+    return p.scheme == "https" or (allow_local and p.scheme == "http" and p.hostname in _LOCAL_HOSTS)
+
+
+def validate_auth_settings(s: Settings) -> None:
+    """Refuse to start an authenticated deployment that is misconfigured (S1.1). Raises RuntimeError."""
+    if s.auth_mode != "oidc":
+        return
+    problems = []
+    if not _https_or_local(s.oidc_issuer, s.oidc_allow_insecure_localhost):
+        problems.append("AGENTTRACE_OIDC_ISSUER must be an https URL")
+    if not _https_or_local(s.public_url, s.oidc_allow_insecure_localhost):
+        problems.append("AGENTTRACE_PUBLIC_URL must be the UI's https origin")
+    if not s.oidc_client_id:
+        problems.append("AGENTTRACE_OIDC_CLIENT_ID is required")
+    if not (s.oidc_client_secret_file or s.oidc_client_secret):
+        problems.append("AGENTTRACE_OIDC_CLIENT_SECRET_FILE (or _SECRET) is required")
+    if s.session_idle_ttl_s > s.session_absolute_ttl_s:
+        problems.append("session idle timeout cannot exceed the absolute lifetime")
+    if problems:
+        raise RuntimeError("oidc auth mode is misconfigured: " + "; ".join(problems))
+
+
+def oidc_client_secret(s: Settings) -> str:
+    if s.oidc_client_secret_file is not None:
+        return s.oidc_client_secret_file.read_text().strip()
+    return s.oidc_client_secret.get_secret_value() if s.oidc_client_secret else ""
 
 
 @lru_cache

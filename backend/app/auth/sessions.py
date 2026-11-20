@@ -1,0 +1,171 @@
+"""Server-side sessions and login attempts (S1.1), stored in PostgreSQL.
+
+* Session tokens are 256-bit random values from ``secrets``; only their SHA-256 is stored.
+* Cookies use the ``__Host-`` prefix: Secure, Path=/, no Domain, plus HttpOnly and SameSite=Lax.
+* A session ends at its absolute lifetime, after the idle timeout, on logout, or when the user is disabled.
+* Sessions rotate periodically (new token; the absolute expiry is kept). The previous token stays valid for a short
+  grace window, so concurrent requests already in flight are not logged out.
+* A login attempt (state, nonce, PKCE verifier) is bound to the browser by a separate short-lived cookie and is
+  consumed on first use, whatever the outcome.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from authlib.common.security import generate_token
+from sqlalchemy import delete, select, update
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.db.models import AuthSession, LoginAttempt, Membership, User
+
+SESSION_COOKIE = "__Host-agenttrace_session"
+LOGIN_COOKIE = "__Host-agenttrace_login"
+AUTH_COOKIES = (SESSION_COOKIE, LOGIN_COOKIE)
+ROTATION_GRACE_S = 30
+_TOUCH_EVERY_S = 60
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def cookie_options(max_age: int) -> dict[str, object]:
+    return {"max_age": max_age, "httponly": True, "secure": True, "samesite": "lax", "path": "/"}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+# ---- login attempts --------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class PendingLogin:
+    state: str
+    nonce: str
+    code_verifier: str
+    return_to: str
+
+
+def start_login(s: Session, settings: Settings, return_to: str) -> tuple[str, PendingLogin]:
+    """Returns (browser binding token for the login cookie, pending login)."""
+    s.execute(delete(LoginAttempt).where(LoginAttempt.expires_at < _now()))
+    binding = secrets.token_urlsafe(32)
+    p = PendingLogin(state=generate_token(48), nonce=generate_token(48), code_verifier=generate_token(64),
+                     return_to=return_to)
+    s.add(LoginAttempt(binding_hash=token_hash(binding), state=p.state, nonce=p.nonce, code_verifier=p.code_verifier,
+                       return_to=return_to, expires_at=_now() + timedelta(seconds=settings.login_attempt_ttl_s)))
+    return binding, p
+
+
+class LoginError(Exception):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def consume_login(s: Session, binding: str | None, state: str | None) -> PendingLogin:
+    """Single use: the attempt is deleted before any check, so a replayed callback always fails."""
+    if not binding:
+        raise LoginError("login_not_bound", "no login in progress in this browser (missing login cookie)")
+    row = s.scalar(select(LoginAttempt).where(LoginAttempt.binding_hash == token_hash(binding)).with_for_update())
+    if row is None:
+        raise LoginError("login_not_found", "unknown or already used login attempt")
+    pending = PendingLogin(row.state, row.nonce, row.code_verifier, row.return_to)
+    expired = row.expires_at < _now()
+    s.delete(row)
+    s.flush()
+    if expired:
+        raise LoginError("login_expired", "the login attempt expired; start again")
+    if not state or not hmac.compare_digest(pending.state, state):
+        raise LoginError("state_mismatch", "the state parameter does not match this browser's login attempt")
+    return pending
+
+
+# ---- sessions --------------------------------------------------------------------------------------------------
+
+def create_session(s: Session, settings: Settings, *, user_id: str, workspace_id: str, user_agent: str | None,
+                   expires_at: datetime | None = None) -> str:
+    token = secrets.token_urlsafe(32)
+    now = _now()
+    s.add(AuthSession(token_hash=token_hash(token), user_id=user_id, workspace_id=workspace_id, created_at=now,
+                      last_seen_at=now, expires_at=expires_at or now + timedelta(seconds=settings.session_absolute_ttl_s),
+                      user_agent=(user_agent or "")[:200] or None))
+    return token
+
+
+@dataclass(frozen=True)
+class ResolvedSession:
+    user: User
+    role: str
+    workspace_id: str
+    session_hash: str
+    rotated_token: str | None = None  # set when this request rotated the session: send it as the new cookie
+
+
+def resolve_session(s: Session, settings: Settings, token: str | None) -> ResolvedSession | None:
+    """The session's user and role, or None if the token is unknown, expired, idle, revoked or the user lost access."""
+    if not token:
+        return None
+    now = _now()
+    sess = s.scalar(select(AuthSession).where(AuthSession.token_hash == token_hash(token)))
+    if sess is None or sess.expires_at <= now:
+        return None
+    # a token just rotated away stays usable briefly (concurrent requests); never after logout or disable
+    in_grace = sess.revoked_reason == "rotated" and sess.revoked_at is not None and \
+        now - sess.revoked_at <= timedelta(seconds=ROTATION_GRACE_S)
+    if sess.revoked_at is not None and not in_grace:
+        return None
+    if now - sess.last_seen_at > timedelta(seconds=settings.session_idle_ttl_s):
+        return None
+    user = s.get(User, sess.user_id)
+    if user is None or user.disabled_at is not None:
+        return None
+    m = s.get(Membership, (sess.user_id, sess.workspace_id))
+    if m is None:
+        return None
+    rotated: str | None = None
+    if sess.revoked_at is None and now - sess.created_at > timedelta(seconds=settings.session_rotate_after_s):
+        rotated = create_session(s, settings, user_id=sess.user_id, workspace_id=sess.workspace_id,
+                                 user_agent=sess.user_agent, expires_at=sess.expires_at)
+        sess.revoked_at, sess.revoked_reason, sess.rotated_to = now, "rotated", token_hash(rotated)
+    elif sess.revoked_at is None and now - sess.last_seen_at > timedelta(seconds=_TOUCH_EVERY_S):
+        sess.last_seen_at = now
+    return ResolvedSession(user=user, role=m.role, workspace_id=sess.workspace_id, session_hash=sess.token_hash,
+                           rotated_token=rotated)
+
+
+def revoke_session(s: Session, token: str | None, reason: str = "logout") -> bool:
+    if not token:
+        return False
+    h = token_hash(token)
+    if s.get(AuthSession, h) is None:
+        return False
+    # A logout ends the whole rotation chain: the tokens this one was rotated *from* (which may still be in their
+    # grace window) and any it was rotated *into*.
+    hashes, frontier = {h}, {h}
+    while frontier:
+        forward = set(s.scalars(select(AuthSession.rotated_to).where(AuthSession.token_hash.in_(frontier),
+                                                                     AuthSession.rotated_to.is_not(None))))
+        backward = set(s.scalars(select(AuthSession.token_hash).where(AuthSession.rotated_to.in_(frontier))))
+        frontier = {x for x in forward | backward if x} - hashes
+        hashes |= frontier
+    s.execute(update(AuthSession).where(AuthSession.token_hash.in_(hashes), AuthSession.revoked_at.is_(None))
+              .values(revoked_at=_now(), revoked_reason=reason))
+    # a token rotated away must not keep its grace window after logout
+    s.execute(update(AuthSession).where(AuthSession.token_hash.in_(hashes), AuthSession.revoked_reason == "rotated")
+              .values(revoked_reason=reason))
+    return True
+
+
+def revoke_user_sessions(s: Session, user_id: str, reason: str) -> int:
+    rows = s.execute(update(AuthSession).where(AuthSession.user_id == user_id)
+                     .where((AuthSession.revoked_at.is_(None)) | (AuthSession.revoked_reason == "rotated"))
+                     .values(revoked_at=_now(), revoked_reason=reason).returning(AuthSession.token_hash)).all()
+    return len(rows)

@@ -22,6 +22,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    PrimaryKeyConstraint,
     String,
     Text,
     UniqueConstraint,
@@ -929,3 +930,108 @@ class WorkerInstance(Base):
     stopping_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     details: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+
+
+# ---- S1.1: identity and sessions (dedicated deployment: exactly one organization and workspace) -------------------
+
+class Organization(Base):
+    __tablename__ = "organizations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_organizations"),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_workspaces"),)
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)  # slug; data still lives in workspace "default"
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", name="fk_workspaces_org"))
+    name: Mapped[str] = mapped_column(String(200))
+    settings: Mapped[dict[str, Any]] = mapped_column(JsonType, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class User(Base):
+    """Identity = (issuer, subject) from the OIDC provider. Email is display data and never an identity key."""
+
+    __tablename__ = "users"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_users"),
+                      UniqueConstraint("issuer", "subject", name="uq_users_issuer_subject"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    issuer: Mapped[str] = mapped_column(String(255))
+    subject: Mapped[str] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Membership(Base):
+    __tablename__ = "memberships"
+    __table_args__ = (PrimaryKeyConstraint("user_id", "workspace_id", name="pk_memberships"),)
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", name="fk_memberships_user"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", name="fk_memberships_workspace"),
+                                              primary_key=True)
+    role: Mapped[str] = mapped_column(String(16))  # viewer | operator | approver | admin
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Invitation(Base):
+    """Grants a role to whoever first signs in with this *verified* email (OIDC ``email_verified``)."""
+
+    __tablename__ = "invitations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_invitations"), Index("ix_invitations_email", "email"))
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", name="fk_invitations_workspace"))
+    email: Mapped[str] = mapped_column(String(320))  # stored lower-cased
+    role: Mapped[str] = mapped_column(String(16))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    accepted_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuthSession(Base):
+    """Server-side session. Only the SHA-256 of the cookie token is stored, so a database leak yields no sessions."""
+
+    __tablename__ = "auth_sessions"
+    __table_args__ = (PrimaryKeyConstraint("token_hash", name="pk_auth_sessions"),
+                      Index("ix_auth_sessions_user", "user_id"))
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", name="fk_auth_sessions_user"))
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id", name="fk_auth_sessions_workspace"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # absolute lifetime
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)  # logout | rotated | disabled | ...
+    rotated_to: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class LoginAttempt(Base):
+    """One pending authorization-code flow: state, nonce and PKCE verifier, bound to the browser by the hash of a
+    short-lived cookie. Single use; expires quickly."""
+
+    __tablename__ = "login_attempts"
+    __table_args__ = (PrimaryKeyConstraint("binding_hash", name="pk_login_attempts"),)
+
+    binding_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    state: Mapped[str] = mapped_column(String(128))
+    nonce: Mapped[str] = mapped_column(String(128))
+    code_verifier: Mapped[str] = mapped_column(String(128))
+    return_to: Mapped[str] = mapped_column(String(512), default="/")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { MAX_BODY_BYTES, proxyToApi, serverApiKey } from "@/lib/server/apiProxy";
+import { MAX_BODY_BYTES, authCookieHeader, proxyToApi, serverApiKey } from "@/lib/server/apiProxy";
 
 const KEY = "atk_test_" + "k".repeat(40);
 
@@ -116,6 +116,54 @@ describe("server-side API proxy", () => {
     expect(serverApiKey(env({ AGENTTRACE_WEB_API_KEY_FILE: f }))).toBe(KEY);
     writeFileSync(f, "atk_rotated_" + "r".repeat(40));
     expect(serverApiKey(env({ AGENTTRACE_WEB_API_KEY_FILE: f }))).toBe("atk_rotated_" + "r".repeat(40));
+  });
+});
+
+describe("S1.1 sign-in cookies", () => {
+  const SESSION = "__Host-agenttrace_session";
+  const LOGIN = "__Host-agenttrace_login";
+
+  it("forwards only the backend's sign-in cookies to the API", async () => {
+    const { fetchMock, calls } = upstream();
+    const req = new Request("http://localhost:3000/api/auth/me", { headers: { host: "localhost:3000",
+      cookie: `theme=dark; ${SESSION}=sess123; analytics=1; ${LOGIN}=bind456; __Host-agenttrace_sessionX=evil` } });
+    await proxyToApi(req, ["auth", "me"], env(), fetchMock);
+    expect(new Headers(calls[0].init.headers).get("cookie")).toBe(`${SESSION}=sess123; ${LOGIN}=bind456`);
+  });
+
+  it("forwards no cookie header when the browser has no sign-in cookie", async () => {
+    const { fetchMock, calls } = upstream();
+    await proxyToApi(new Request("http://localhost:3000/api/traces", { headers: { cookie: "theme=dark" } }), ["traces"],
+      env(), fetchMock);
+    expect(new Headers(calls[0].init.headers).get("cookie")).toBeNull();
+  });
+
+  it("passes the backend's sign-in Set-Cookie headers to the browser and drops any other cookie", async () => {
+    const h = new Headers();
+    h.append("set-cookie", `${SESSION}=new; HttpOnly; Secure; SameSite=lax; Path=/; Max-Age=43200`);
+    h.append("set-cookie", `${LOGIN}=""; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=lax`);
+    h.append("set-cookie", "tracking=1; Path=/");
+    h.append("set-cookie", "__Host-agenttrace_session_shadow=x; Path=/");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 302, headers: h })) as unknown as typeof fetch;
+    const res = await proxyToApi(new Request("http://localhost:3000/api/auth/callback?code=c&state=s"), ["auth", "callback"],
+      env(), fetchMock);
+    const cookies = res.headers.getSetCookie();
+    expect(cookies.map((c) => c.split("=", 1)[0])).toEqual([SESSION, LOGIN]);
+    expect(cookies[0]).toContain("HttpOnly");
+  });
+
+  it("passes the provider redirect (an external Location) through unchanged", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 302, headers: {
+      location: "https://idp.example/authorize?client_id=x&state=s" } })) as unknown as typeof fetch;
+    const res = await proxyToApi(new Request("http://localhost:3000/api/auth/login"), ["auth", "login"], env(), fetchMock);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("https://idp.example/authorize?client_id=x&state=s");
+  });
+
+  it("parses cookie headers strictly by name", () => {
+    expect(authCookieHeader(null)).toBeNull();
+    expect(authCookieHeader(`x=1;${SESSION}=a`)).toBe(`${SESSION}=a`);
+    expect(authCookieHeader(`${SESSION}2=a; agenttrace_session=b`)).toBeNull();
   });
 });
 
