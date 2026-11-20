@@ -53,7 +53,7 @@ VIRTUALIZATION_MODES: dict[str, set[str]] = {
 # Environment variables a case process may inherit. Everything else is dropped unless passed explicitly.
 CHILD_ENV_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "PYTHONPATH", "VIRTUAL_ENV", "OLLAMA_HOST",
-    "AGENTTRACE_ENDPOINT", "AGENTTRACE_INGEST_KEY",
+    "AGENTTRACE_ENDPOINT", "AGENTTRACE_INGEST_KEY",  # E1: always the relay's URL and a per-case relay token
 })
 # Never forwarded to agent code, even if asked: credentials that belong to the runner itself (e.g. a future
 # results-upload token). The agent process only ever gets an ingest key.
@@ -118,8 +118,10 @@ def isolation_for(declared: str | None = None) -> Isolation:
 
 
 def child_environment(parent_env: Mapping[str, str], *, pass_env: Iterable[str] = (),
-                      extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Allow-listed environment for a case process. Runner credentials are never forwarded."""
+                      extra: Mapping[str, str] | None = None, secrets: Iterable[str] = ()) -> dict[str, str]:
+    """Allow-listed environment for a case process. Runner credentials are never forwarded: by name
+    (``AGENTTRACE_RUNNER_*``), and by value: any variable whose value contains one of ``secrets`` (the runner key)
+    refuses the run, whatever it is called (E1)."""
     names = set(CHILD_ENV_ALLOWLIST)
     for n in pass_env:
         if FORBIDDEN_CHILD_ENV.match(n):
@@ -130,6 +132,11 @@ def child_environment(parent_env: Mapping[str, str], *, pass_env: Iterable[str] 
         if FORBIDDEN_CHILD_ENV.match(k):
             raise ValueError(f"refusing to forward {k!r} to agent code")
         env[k] = v
+    for s in secrets:
+        leaked = sorted(k for k, v in env.items() if s and s in v)
+        if leaked:
+            raise ValueError(f"refusing to start agent code: environment variable(s) {leaked} contain the runner "
+                             "credential")
     return env
 
 
@@ -149,15 +156,18 @@ def _is_loopback(host: Any) -> bool:
 _installed = False
 
 
-def install_egress_guard() -> None:
+def install_egress_guard(allowed_hosts: Iterable[str] = ()) -> None:
     """Block outbound AF_INET/AF_INET6 connections to non-loopback addresses for the rest of this process.
 
+    ``allowed_hosts`` (E1, supervisor only): the resolved addresses of the AgentTrace endpoint, which the supervisor
+    must reach over HTTPS. Case workers never get any: agent code only reaches loopback (the relay, fixtures).
     Audit hooks cannot be removed, so install this only in a dedicated process (the CLI or a case worker),
     never in a long-lived shared process such as a pytest session.
     """
     global _installed
     if _installed:
         return
+    allowed = frozenset(str(h).split("%")[0] for h in allowed_hosts)
 
     def hook(event: str, args: tuple[Any, ...]) -> None:
         if event != "socket.connect":
@@ -166,11 +176,20 @@ def install_egress_guard() -> None:
         if getattr(sock, "family", None) not in (socket.AF_INET, socket.AF_INET6):
             return  # Unix sockets and others are local
         host = address[0] if isinstance(address, tuple) and address else address
-        if not _is_loopback(host):
+        if not _is_loopback(host) and str(host).split("%")[0] not in allowed:
             raise EgressBlocked(f"runner egress guard: outbound connection to {host!r} blocked (loopback only)")
 
     sys.addaudithook(hook)
     _installed = True
+
+
+def resolve_endpoint_addresses(endpoint: str) -> list[str]:
+    """IP addresses the supervisor may connect to for ``endpoint`` (resolved once, at start)."""
+    from urllib.parse import urlparse
+
+    p = urlparse(endpoint)
+    port = p.port or (443 if p.scheme == "https" else 80)
+    return sorted({str(ai[4][0]) for ai in socket.getaddrinfo(p.hostname, port, type=socket.SOCK_STREAM)})
 
 
 def env_snapshot_names() -> list[str]:

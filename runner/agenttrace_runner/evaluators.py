@@ -29,7 +29,7 @@ def phrase_groups(text: str | None, groups: list[list[str]]) -> tuple[bool, list
 
 
 # Evidence problems that make a completed run unscorable. Each is recorded as an ``evidence`` metric set to True.
-EVIDENCE_PROBLEMS = ("delivery_failed", "evidence_mismatch")
+EVIDENCE_PROBLEMS = ("delivery_failed", "evidence_mismatch", "relay_violation", "relay_delivery_incomplete")
 
 
 def not_scorable(result: RunResult) -> tuple[None, str] | None:

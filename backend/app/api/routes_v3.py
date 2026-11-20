@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import ensure_trace_readable, get_db, not_found
 from app.api.routes_agents import request_error
+from app.core.config import get_settings, source_binding_required
 from app.db.models import AgentRegistration
 from app.execution.service import ExecutionRequestError
 from app.v3 import registry as reg
@@ -94,6 +95,22 @@ def ingest(body: IngestBody, request: Request, db: Session = Depends(get_db, sco
         raise HTTPException(403, detail={"code": "forbidden", "message": str(exc)}) from exc
     reg.touch(db, body.agent_id)
     return out
+
+
+@router.get("/runner/identity")
+def runner_identity(request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """E1: who this runner key is, before a runner executes anything: type, scopes (after the type's ceiling),
+    bindings and expiry. Only `runner` keys reach this (the `evaluate` scope); never the secret or its hash."""
+    from app.db.models import ApiKey
+
+    auth = getattr(request.state, "auth", None) or {}
+    key = db.get(ApiKey, auth.get("key_id") or "")
+    if key is None:
+        raise HTTPException(403, detail={"code": "forbidden", "message": "a runner API key is required"})
+    return {"key_id": key.id, "name": key.name, "prefix": key.key_prefix, "type": auth.get("key_type"),
+            "scopes": sorted(str(auth.get("scopes", "")).split()), "sources": auth.get("allowed_sources"),
+            "agents": auth.get("allowed_agents"), "expires_at": key.expires_at,
+            "source_binding_required": source_binding_required(get_settings())}
 
 
 @router.get("/traces/{trace_id}/events")

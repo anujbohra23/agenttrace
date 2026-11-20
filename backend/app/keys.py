@@ -101,7 +101,8 @@ def create_key(session: Session, *, name: str, key_type: str, sources: list[str]
     if not _NAME.match(name):
         raise ValueError("invalid key name")
     ceiling = KEY_TYPE_SCOPES[key_type]
-    wanted = set(scopes) if scopes else ({"ingest", "read_own"} if key_type != "service" else {"read"})
+    defaults = {"sdk": {"ingest", "read_own"}, "runner": {"ingest", "read_own", "evaluate"}, "service": {"read"}}
+    wanted = set(scopes) if scopes else defaults[key_type]
     if not wanted <= ceiling:
         raise ValueError(f"a {key_type} key may only hold {sorted(ceiling)}; got {sorted(wanted - ceiling)}")
     srcs = _check_names("source", sources)

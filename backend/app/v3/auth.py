@@ -28,15 +28,17 @@ from app.core.ids import new_id
 from app.db.models import ApiKey
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
-SCOPES = ("read", "ingest", "operate", "approve", "read_own")
+SCOPES = ("read", "ingest", "operate", "approve", "read_own", "evaluate")
 # S1.2 key types and the scopes each may hold (least privilege). "legacy" = created before S1.2 or the Compose
 # development key: any scope, no source binding (refused for ingest/read_own wherever binding is required).
 KEY_TYPES = ("sdk", "runner", "service", "legacy")
 KEY_TYPE_SCOPES: dict[str, frozenset[str]] = {
     "sdk": frozenset({"ingest", "read_own"}),
-    "runner": frozenset({"ingest", "read_own"}),
+    # E1: `evaluate` (runner keys only) lets a runner confirm its own identity and bindings before executing
+    # anything; later evaluation endpoints (E3) use it too. SDK, service and legacy keys can never hold it.
+    "runner": frozenset({"ingest", "read_own", "evaluate"}),
     "service": frozenset({"read", "operate", "approve"}),  # never ingest; approve is refused in oidc mode anyway
-    "legacy": frozenset(SCOPES),
+    "legacy": frozenset(SCOPES) - {"evaluate"},
 }
 # The only reads `read_own` allows: one trace, its causal events, its findings (what a runner reads back). Anything
 # not owned by the key's sources is answered exactly like a trace that does not exist (404).
@@ -69,6 +71,8 @@ def required_scope(method: str, path: str) -> str | None:
         return None
     if path == "/api/admin" or path.startswith("/api/admin/"):
         return "admin"  # S1.3a: every method, reads included
+    if path == "/api/v3/runner/identity":
+        return "evaluate"  # E1: a runner key introspecting itself (never a session, never another key type)
     if method in ("GET", "HEAD", "OPTIONS"):
         return "read"
     if path.startswith("/api/ingest") or path.startswith("/api/v3/ingest") or path == "/api/v3/agents/register":

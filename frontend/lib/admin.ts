@@ -47,7 +47,7 @@ export const AUDIT_ACTIONS = ["key.created", "key.rotated", "key.revoked", "invi
 /** Scopes each key type may hold (S1.2 ceilings). In oidc mode keys never approve, so `approve` is not offered. */
 export const KEY_TYPE_SCOPES: Record<Exclude<KeyType, "legacy">, { scopes: string[]; defaults: string[]; note: string }> = {
   sdk: { scopes: ["ingest", "read_own"], defaults: ["ingest", "read_own"], note: "An instrumented agent: sends telemetry for its sources and reads back only its own traces." },
-  runner: { scopes: ["ingest", "read_own"], defaults: ["ingest", "read_own"], note: "An evaluation runner: like sdk, bound to the sources of the entrypoints it runs." },
+  runner: { scopes: ["ingest", "read_own", "evaluate"], defaults: ["ingest", "read_own", "evaluate"], note: "An evaluation runner: like sdk, bound to the sources of the entrypoints it runs." },
   service: { scopes: ["read", "operate"], defaults: ["read"], note: "A service integration (dashboards, automation). Never ingests; cannot approve." },
 };
 

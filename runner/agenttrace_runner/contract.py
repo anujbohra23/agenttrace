@@ -151,6 +151,11 @@ class RunResult(_Strict):
     signal: str | None = None
     stderr_tail: str | None = None  # capped and redacted
     terminal_event_sent_by_runner: bool = False
+    # E1: how the agent's telemetry reached AgentTrace ("relay": through the supervisor's loopback relay under the
+    # runner key; "direct": the agent process sent it itself; "none": refused, nothing ran or was sent) and what the
+    # relay observed (supervisor facts).
+    telemetry_path: Literal["relay", "direct", "none"] = "direct"
+    relay_stats: dict[str, Any] | None = None
     isolation: Isolation
     started_at: str
     ended_at: str

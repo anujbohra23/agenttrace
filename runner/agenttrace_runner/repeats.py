@@ -66,6 +66,11 @@ class Manifest(BaseModel):
     isolation: Isolation
     started_at: str
     ended_at: str | None = None
+    # E1: completed | cancelled (SIGINT/SIGTERM) | aborted (AgentTrace refused the runner key mid-run)
+    status: str = "completed"
+    endpoint: str | None = None  # the AgentTrace origin the evidence was sent to
+    telemetry_path: str = "relay"
+    runner_identity: dict[str, Any] | None = None  # the key's id, name, prefix, type, scopes, bindings: never secret
     advisory_only: bool = True
     notes: list[str] = Field(default_factory=list)
 
