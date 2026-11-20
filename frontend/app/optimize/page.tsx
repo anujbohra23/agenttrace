@@ -51,7 +51,7 @@ function Optimize() {
       <ErrorBox error={err ?? jobs.error} onRetry={jobs.reload} />
       <Card className="mb-5 p-4"><div className="flex flex-wrap items-end gap-3">
         <Select label="Agent" value={agent} onChange={setAgent} options={optimizable.map((a) => ({ value: a.agent_id, label: a.display_name }))} />
-        <Button onClick={start} disabled={busy || !optimizable.length}><Wand2 className="h-4 w-4" />{busy ? "Queuing…" : "Queue optimization"}</Button>
+        <Button scope="operate" onClick={start} disabled={busy || !optimizable.length}><Wand2 className="h-4 w-4" />{busy ? "Queuing…" : "Queue optimization"}</Button>
         <span className="text-xs text-muted">One job per agent at a time; jobs share the batch lane with evaluations, so they never compete with a model run.</span>
       </div></Card>
       {!jobs.data ? <LoadingBlock /> : jobs.data.items.length === 0 ? <Empty title="No optimization jobs yet" /> : (
@@ -139,7 +139,7 @@ function JobDetail({ id, onChange }: { id: string; onChange: () => void }) {
         {ACTIVE.has(status) && <Card className="p-4">
           <div className="mb-2 flex items-center justify-between text-sm"><span><b>{status === "PENDING" ? "Queued" : "Running"}</b> · stage {live?.stage ?? data.stage ?? "—"}
             {data.cancel_requested_at && <Badge tone="warn" className="ml-2">cancelling</Badge>}</span>
-            <Button size="sm" variant="secondary" onClick={cancel} disabled={!!data.cancel_requested_at}><Ban className="h-3.5 w-3.5" />Cancel</Button></div>
+            <Button scope="operate" size="sm" variant="secondary" onClick={cancel} disabled={!!data.cancel_requested_at}><Ban className="h-3.5 w-3.5" />Cancel</Button></div>
           <Progress value={progress?.case_runs ?? 0} total={progress?.max_case_runs ?? 1} />
           <div className="mt-1 text-xs text-muted">{progress?.case_runs ?? 0} sandbox case runs (budget {progress?.max_case_runs ?? "?"}) · {progress?.candidates ?? 0} candidates
             {progress?.reused_results ? ` · ${progress.reused_results} results reused after resume` : ""}</div>
@@ -149,8 +149,8 @@ function JobDetail({ id, onChange }: { id: string; onChange: () => void }) {
         <Card className="min-w-0">
           <CardHeader title={`Job ${id.slice(0, 8)} · ${data.agent_id}`} subtitle={`owner ${data.owner ?? "—"} · ${rec?.candidates_evaluated ?? progress?.candidates ?? 0} candidates · ${data.budget_used?.case_runs ?? progress?.case_runs ?? 0} sandbox case runs`}
             right={status === "AWAITING_REVIEW" ? <div className="flex gap-2">
-              <Button size="sm" onClick={approve} disabled={!canApprove} title={canApprove ? "promote the recommended version" : prom?.message ?? "not promotable"}><Check className="h-3.5 w-3.5" />Approve &amp; promote</Button>
-              <Button size="sm" variant="secondary" onClick={reject}><X className="h-3.5 w-3.5" />Reject</Button></div> : undefined} />
+              <Button scope="approve" size="sm" onClick={approve} disabled={!canApprove} title={canApprove ? "promote the recommended version" : prom?.message ?? "not promotable"}><Check className="h-3.5 w-3.5" />Approve &amp; promote</Button>
+              <Button scope="operate" size="sm" variant="secondary" onClick={reject}><X className="h-3.5 w-3.5" />Reject</Button></div> : undefined} />
           <div className="space-y-4 px-5 py-4 text-sm">
             <ErrorBox error={err} title="Not promoted" />
             {status === "AWAITING_REVIEW" && prom && !prom.promotable && <div role="status" className="rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-xs">

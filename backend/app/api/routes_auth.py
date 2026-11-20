@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 
 from app.auth import audit, oidc
@@ -51,6 +51,18 @@ def _safe_return_to(value: str | None) -> str:
     return value
 
 
+def _wants_html(request: Request) -> bool:
+    return "text/html" in (request.headers.get("accept") or "").lower()
+
+
+def _signin_redirect(code: str) -> RedirectResponse:
+    """S1.3b: a browser navigation that fails lands on the sign-in page with a stable error code (no details)."""
+    resp = RedirectResponse(f"/signin?error={code if re.fullmatch(r'[a-z_]{1,40}', code) else 'signin_failed'}",
+                            status_code=303)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 def _oidc_enabled() -> bool:
     return get_settings().auth_mode == "oidc"
 
@@ -70,7 +82,7 @@ def login(request: Request, next: str | None = None, reauth: bool = False) -> An
                                        max_age=pending.max_age)
     except oidc.OIDCError as exc:
         log.warning("sign-in could not start", extra={"code": exc.code})
-        return _error(503, exc.code, exc.message)
+        return _signin_redirect(exc.code) if _wants_html(request) else _error(503, exc.code, exc.message)
     resp = RedirectResponse(url, status_code=302)
     resp.set_cookie(LOGIN_COOKIE, binding, **cookie_options(settings.login_attempt_ttl_s))  # type: ignore[arg-type]
     resp.headers["Cache-Control"] = "no-store"
@@ -105,8 +117,8 @@ def callback(request: Request, code: str | None = None, state: str | None = None
     settings = get_settings()
     factory = request.app.state.session_factory
 
-    def fail(status: int, code_: str, message: str) -> JSONResponse:
-        resp = _error(status, code_, message)
+    def fail(status: int, code_: str, message: str) -> Response:
+        resp = _signin_redirect(code_) if _wants_html(request) else _error(status, code_, message)
         resp.delete_cookie(LOGIN_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
         log.warning("sign-in refused", extra={"code": code_})
         return resp

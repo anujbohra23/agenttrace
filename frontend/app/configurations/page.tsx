@@ -72,7 +72,7 @@ function Configurations() {
                 <span className="font-semibold">v{v.version}</span><Badge tone={["optimization", "v3_optimizer"].includes(v.source) ? "violet" : "neutral"}>{v.source}</Badge>
                 {v.is_active && <Badge tone="ok">active</Badge>}{v.was_approved && !v.is_active && <Badge>previously active</Badge>}
                 <span className="text-xs text-faint">{ago(v.created_at)} by {v.created_by}</span><IdChip id={v.config_hash} />
-                {!v.is_active && v.was_approved && <Button size="sm" variant="secondary" className="ml-auto" disabled={busy} onClick={() => rollback(v)}><RotateCcw className="h-3 w-3" />{active && v.version > active.version ? `Restore v${v.version}` : `Roll back to v${v.version}`}</Button>}
+                {!v.is_active && v.was_approved && <Button scope="approve" size="sm" variant="secondary" className="ml-auto" disabled={busy} onClick={() => rollback(v)}><RotateCcw className="h-3 w-3" />{active && v.version > active.version ? `Restore v${v.version}` : `Roll back to v${v.version}`}</Button>}
               </div>
               {v.note && <div className="mt-1 text-sm text-muted">{v.note}</div>}
               <div className="mt-1.5"><DiffChips diff={diff(v.parent_id ? byId[v.parent_id]?.config : undefined, v.config)} empty={v.parent_id ? "no change from parent" : "initial version"} /></div>

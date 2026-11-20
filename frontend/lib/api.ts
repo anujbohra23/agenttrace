@@ -1,5 +1,7 @@
 // Typed client for the AgentTrace API (same-origin /api, served by the proxy in app/api/[...path]/route.ts).
 
+import { REAUTH_EVENT, UNAUTHENTICATED_EVENT } from "@/lib/auth";
+
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string, public details?: unknown) {
     super(message);
@@ -20,7 +22,9 @@ async function request<T>(path: string, init?: RequestInit & { idempotencyKey?: 
     try { body = text ? JSON.parse(text) : null; } catch { body = null; }
     if (!res.ok) {
       const err = (body as { error?: { message?: string; code?: string; details?: unknown } } | null)?.error;
-      throw new ApiError(res.status, err?.message ?? `Request failed (${res.status})`, err?.code, err?.details);
+      const message = friendlyMessage(res.status, err?.code, err?.message);
+      announce(res.status, err?.code, message);
+      throw new ApiError(res.status, message, err?.code, err?.details);
     }
     return body as T;
   } catch (e) {
@@ -36,7 +40,34 @@ export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body: unknown, idempotencyKey?: string) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body), idempotencyKey }),
+  patch: <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
 };
+
+// ---- S1.3b: authentication outcomes, explained once for every page ------------------------------------------------
+
+/** A clear message for authentication and authorization refusals; other errors keep the API's own message. */
+export function friendlyMessage(status: number, code: string | undefined, message: string | undefined): string {
+  const m = message ?? `Request failed (${status})`;
+  if (status === 401) {
+    return code === "unauthenticated" && /expired|revoked/i.test(m)
+      ? "Your session has ended (expired, signed out or revoked). Sign in again to continue."
+      : "You are not signed in. Sign in to continue.";
+  }
+  if (status === 403) {
+    if (code === "csrf_rejected") return "The request was blocked by cross-site protection. Reload the page and retry.";
+    if (code === "reauth_required") return "For your security, sign in again to do this (a recent sign-in is required).";
+    if (code === "forbidden" || code === "actor_not_admin") return `You don't have permission to do this. ${m}`;
+  }
+  return m;
+}
+
+function announce(status: number, code: string | undefined, message: string): void {
+  if (typeof window === "undefined") return;
+  if (status === 401) window.dispatchEvent(new CustomEvent(UNAUTHENTICATED_EVENT));
+  else if (status === 403 && code === "reauth_required") {
+    window.dispatchEvent(new CustomEvent(REAUTH_EVENT, { detail: { message } }));
+  }
+}
 
 export function newKey(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;

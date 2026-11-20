@@ -23,7 +23,7 @@ export default function EvaluatePanel({ executionId, evaluation }: { executionId
   }
   return (
     <Card>
-      <CardHeader title="Evaluation" subtitle="Deterministic scoring against the frozen dataset" right={!evaluation && <Button size="sm" onClick={run} disabled={busy}><Beaker className="h-3.5 w-3.5" />{busy ? "Scoring…" : "Evaluate run"}</Button>} />
+      <CardHeader title="Evaluation" subtitle="Deterministic scoring against the frozen dataset" right={!evaluation && <Button scope="operate" size="sm" onClick={run} disabled={busy}><Beaker className="h-3.5 w-3.5" />{busy ? "Scoring…" : "Evaluate run"}</Button>} />
       <div className="space-y-3 px-5 py-4 text-sm">
         {evaluation && <div className="flex items-center justify-between"><span className="text-muted">Case <span className="font-mono text-xs text-fg">{evaluation.case_key}</span></span><OutcomeBadge passed={evaluation.passed} correctness={evaluation.correctness} /></div>}
         {evaluation?.failure_category && <div className="text-xs text-muted">Failure category: <span className="text-bad">{label(evaluation.failure_category)}</span></div>}

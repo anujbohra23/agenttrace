@@ -39,7 +39,7 @@ export default function ReplayLab({ traceId, agentId, config }: { traceId: strin
             <Select key={k} label={`${k} (now ${show(config[k])})`} value={over[k] ?? ""} onChange={(v) => setOver((o) => ({ ...o, [k]: v }))}
               options={[{ value: "", label: "unchanged" }, ...vals.filter((v) => v !== config[k]).map((v) => ({ value: JSON.stringify(v), label: show(v) }))]} />))}
         </div>
-        <Button onClick={go} disabled={busy}>{busy ? "Replaying…" : "Replay in sandbox"}</Button>
+        <Button scope="operate" onClick={go} disabled={busy}>{busy ? "Replaying…" : "Replay in sandbox"}</Button>
         {res && <div className="space-y-2 rounded-lg border border-line bg-bg/50 p-3 text-xs">
           <div className="flex flex-wrap gap-1.5">{res.plan.reused.map((s) => <Badge key={s} tone="ok">reused {s}</Badge>)}{res.plan.invalidated.map((s) => <Badge key={s} tone="warn">re-run {s}</Badge>)}<Badge tone="violet">{res.environment}</Badge></div>
           {res.plan.reasons.map((r) => <div key={r} className="text-muted">{r}</div>)}

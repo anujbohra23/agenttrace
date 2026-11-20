@@ -76,7 +76,7 @@ export default function ExperimentsPage() {
               <div className="rounded-lg border border-line bg-bg/50 p-2.5"><div className="mb-1 font-medium text-[#d95926]">Candidate · {p.cl}</div><pre className="font-mono text-[11px] text-muted">{JSON.stringify(p.c, null, 1)}</pre></div>
             </div>
             <InfoNote tone={p.mode === "agent" ? "warn" : "info"}>{p.note} Both arms run on the same frozen dataset; all other settings stay at their defaults. Try the paraphrase dataset to see how strategies cope with vocabulary mismatch.</InfoNote>
-            <Button onClick={start} disabled={busy || !datasets.data} className="w-full"><FlaskConical className="h-4 w-4" />{busy ? "Starting…" : "Run experiment"}</Button>
+            <Button scope="operate" onClick={start} disabled={busy || !datasets.data} className="w-full"><FlaskConical className="h-4 w-4" />{busy ? "Starting…" : "Run experiment"}</Button>
             <ErrorBox error={err ? { message: err } : null} />
           </div>
         </Card>

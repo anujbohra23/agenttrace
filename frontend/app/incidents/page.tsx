@@ -57,9 +57,9 @@ export default function IncidentsPage() {
                 </div>
                 <p className="mt-1 text-xs text-muted">{i.summary}</p>
                 <div className="mt-1.5 flex items-center gap-2 text-[11px] text-faint">basis: {i.basis.replace("_", " ")}
-                  {i.status !== "acknowledged" && i.status !== "resolved" && <Button size="sm" variant="secondary" onClick={() => move(i.id, "acknowledged")}>Acknowledge</Button>}
-                  {i.status !== "resolved" && <Button size="sm" variant="secondary" onClick={() => move(i.id, "resolved")}>Resolve</Button>}
-                  {i.status === "resolved" && <Button size="sm" variant="secondary" onClick={() => move(i.id, "open")}>Reopen</Button>}</div>
+                  {i.status !== "acknowledged" && i.status !== "resolved" && <Button scope="operate" size="sm" variant="secondary" onClick={() => move(i.id, "acknowledged")}>Acknowledge</Button>}
+                  {i.status !== "resolved" && <Button scope="operate" size="sm" variant="secondary" onClick={() => move(i.id, "resolved")}>Resolve</Button>}
+                  {i.status === "resolved" && <Button scope="operate" size="sm" variant="secondary" onClick={() => move(i.id, "open")}>Reopen</Button>}</div>
               </li>))}</ul>)}
         </Card>
         <Card className="self-start">
@@ -67,7 +67,7 @@ export default function IncidentsPage() {
           <div className="space-y-3 px-5 py-4 text-sm">
             <Select label="Case" value={caseKey} onChange={setCaseKey} options={(cases.data?.items ?? []).map((c) => ({ value: c.case_key, label: `${c.case_key}${c.injected ? " (injected fault)" : ""}` }))} />
             <Select label="Configuration" value={preset} onChange={setPreset} options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))} />
-            <Button onClick={run} disabled={busy}>{busy ? "Running…" : "Run"}</Button>
+            <Button scope="operate" onClick={run} disabled={busy}>{busy ? "Running…" : "Run"}</Button>
             <InfoNote>Fictional companies and numbers. Injected faults are applied as if the named agent produced the bad value; the localizer never reads the injection.</InfoNote>
             {runs.map((r) => (
               <div key={r.trace_id} className="rounded-lg border border-line p-2 text-xs">

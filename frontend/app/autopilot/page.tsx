@@ -84,7 +84,7 @@ function StartForm() {
         <Select label="Promotion policy" value={policy} onChange={setPolicy} options={[{ value: "balanced", label: "Balanced: fix target, 0 regressions, held-out non-inferior" }, { value: "strict", label: "Strict: also require CI > 0 and ≥ 6 paired cases" }]} />
         <label className="flex items-center gap-2 text-xs text-muted"><input type="checkbox" className="accent-[#7c8cff]" checked={useLlm} onChange={(e) => setUseLlm(e.target.checked)} />Let the LLM propose extra hypotheses (validated against the evidence)</label>
         <InfoNote tone="warn">Estimated cost: {BUDGETS[budget].note}. Runs one model generation at a time and stops early when the evidence is conclusive. Nothing is promoted without your approval.</InfoNote>
-        <Button onClick={start} disabled={busy || !trace || dims.length === 0} className="w-full"><Wand2 className="h-4 w-4" />{busy ? "Starting…" : "Investigate & improve"}</Button>
+        <Button scope="operate" onClick={start} disabled={busy || !trace || dims.length === 0} className="w-full"><Wand2 className="h-4 w-4" />{busy ? "Starting…" : "Investigate & improve"}</Button>
         <ErrorBox error={err ? { message: err } : null} title="Could not start" />
       </div>
     </Card>

@@ -44,10 +44,10 @@ export default function ReplayPanel({ traceId, failed }: { traceId: string; fail
       <CardHeader title="Replay & improve" subtitle="Reconstruct this run, or execute a counterfactual with one change" />
       <div className="space-y-3 px-5 py-4 text-sm">
         {failed && <ButtonLink href={`/autopilot?trace=${traceId}`} variant="primary"><Wand2 className="h-4 w-4" />Investigate &amp; Improve</ButtonLink>}
-        <Button variant="secondary" size="sm" onClick={() => go("reconstruction")} disabled={busy}><History className="h-3.5 w-3.5" />Reconstruct (no model calls)</Button>
+        <Button scope="operate" variant="secondary" size="sm" onClick={() => go("reconstruction")} disabled={busy}><History className="h-3.5 w-3.5" />Reconstruct (no model calls)</Button>
         <Select label="Counterfactual change" value={preset} onChange={setPreset} options={PRESETS.map((x) => ({ value: x.value, label: x.label }))} />
         <p className="text-xs text-muted">{stage ? "Stage-scoped replay: reuses this run's checkpointed evidence and re-runs only synthesis + verification." : p.synthesisOnly ? "Full replay: this run has no pre-synthesis checkpoint (recorded before v1.2.0)." : "Full replay of the whole agent."}</p>
-        <Button size="sm" onClick={() => go(stage ? "stage_synthesis" : "full")} disabled={busy || !recon.data}>Run counterfactual</Button>
+        <Button scope="operate" size="sm" onClick={() => go(stage ? "stage_synthesis" : "full")} disabled={busy || !recon.data}>Run counterfactual</Button>
         <ErrorBox error={err ? { message: err } : null} title="Replay refused" />
         <p className="text-[11px] text-faint">One replay is a single comparison, not proof of improvement. <Link href="/autopilot" className="text-accent hover:underline">Autopilot</Link> tests changes across many cases.</p>
       </div>

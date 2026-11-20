@@ -71,7 +71,7 @@ export default function PoliciesPage() {
             <Select label="Scenario" value={caseKey} onChange={setCaseKey} options={(cases.data?.items ?? []).map((c) => ({ value: c.case_key, label: `${c.case_key} (${c.tags.join(", ")})` }))} />
             <p className="text-xs text-muted">“{cases.data?.items.find((c) => c.case_key === caseKey)?.message}”</p>
             <Select label="Agent configuration" value={preset} onChange={setPreset} options={Object.entries(PRESETS).map(([k, v]) => ({ value: k, label: v.label }))} />
-            <Button onClick={run} disabled={busy}>{busy ? "Running…" : "Run in sandbox"}</Button>
+            <Button scope="operate" onClick={run} disabled={busy}>{busy ? "Running…" : "Run in sandbox"}</Button>
             <InfoNote>Outcome is graded from the simulator ledger, independently of the policies. A run can be “correct” and still violate process policy, or comply and still be wrong (stale state).</InfoNote>
           </div>
         </Card>
@@ -91,7 +91,7 @@ export default function PoliciesPage() {
           <div className="space-y-3 px-5 py-4">
             <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={9} spellCheck={false} placeholder={JSON.stringify(pols.data?.items[0]?.definition ?? {}, null, 1)}
               className="w-full rounded-lg border border-line bg-bg p-2 font-mono text-[11px]" />
-            <div className="flex gap-2"><Button onClick={testDraft} disabled={!draft.trim()}>Test draft</Button>
+            <div className="flex gap-2"><Button scope="operate" onClick={testDraft} disabled={!draft.trim()}>Test draft</Button>
               <Button variant="secondary" onClick={() => setDraft(JSON.stringify(pols.data?.items[0]?.definition ?? {}, null, 2))}>Start from first policy</Button></div>
             {testOut && <div className="text-xs"><div className="mb-1 flex gap-1">{Object.entries(testOut.summary).map(([k, v]) => <Badge key={k}>{k} {v}</Badge>)}</div>
               <ul className="space-y-0.5">{testOut.results.map((r) => <li key={r.trace_id}><ResultBadge r={r.result} /> <Link href={`/runs/${r.trace_id}`} className="font-mono">{r.case_key ?? r.trace_id.slice(0, 8)}</Link> <span className="text-muted">{r.message}</span></li>)}</ul></div>}

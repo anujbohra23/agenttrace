@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Activity, Beaker, Bot, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { DevModeBadge, UserMenu } from "@/components/auth/Session";
 import { useResource } from "@/lib/hooks";
 import { cn } from "@/lib/cn";
 
@@ -33,6 +35,8 @@ function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
 
 export function MobileNav() {
   const path = usePathname();
+  const { me } = useAuth();
+  if (path === "/signin" || (me?.mode === "oidc" && !me.authenticated)) return null;
   return (
     <nav aria-label="Main" className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-line bg-panel/95 px-3 py-2 backdrop-blur md:hidden">
       {NAV.map(({ href, label, icon: Icon }) => {
@@ -45,6 +49,13 @@ export function MobileNav() {
 
 export default function Sidebar() {
   const path = usePathname();
+  const { me } = useAuth();
+  const signedOut = me?.mode === "oidc" && !me.authenticated;
+  if (path === "/signin" || signedOut) return null; // nothing to navigate to before sign-in
+  return <SidebarNav path={path} />;
+}
+
+function SidebarNav({ path }: { path: string }) {
   const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
   const c = ready.data?.checks;
   return (
@@ -69,7 +80,11 @@ export default function Sidebar() {
           );
         })}
       </nav>
-      <div className="mt-auto space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5">
+      <div className="mt-auto space-y-2">
+        <DevModeBadge />
+        <UserMenu />
+      </div>
+      <div className="mt-2 space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5">
         <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">System</div>
         {ready.error ? <Dot ok={false} label="API unreachable" /> : <>
           <Dot ok={c?.database.ok} label="PostgreSQL" />
