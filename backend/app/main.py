@@ -95,6 +95,9 @@ def bootstrap_catalog(factory: Any) -> None:
 def create_app(*, start_worker: bool | None = None, warm: bool = True, database_url: str | None = None) -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    from app.core.config import validate_auth_settings
+
+    validate_auth_settings(settings)  # S1.1: an oidc deployment that is misconfigured refuses to start
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -121,9 +124,21 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
     app = FastAPI(title="AgentTrace API", version="0.1.0", lifespan=lifespan,
                   description="Run agents, inspect traces, evaluate, diagnose failures and compare experiments. "
-                              "Local-only: no authentication.")
+                              "Auth modes: local (loopback, development), token (API keys), oidc (signed-in "
+                              "users + API keys).")
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"],
                        allow_headers=["*"])
+
+    @app.middleware("http")
+    async def deliver_rotated_session(request: Request, call_next: Any) -> Any:
+        """S1.1: a request that rotated its session gets the new cookie on whatever response it produces."""
+        response = await call_next(request)
+        token = getattr(request.state, "rotated_session_token", None)
+        if token:
+            from app.auth.sessions import SESSION_COOKIE, cookie_options
+
+            response.set_cookie(SESSION_COOKIE, token, **cookie_options(get_settings().session_absolute_ttl_s))
+        return response
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
@@ -144,14 +159,14 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
     from fastapi import Depends
 
-    from app.api import routes_v3, routes_v3_policy, routes_v3_reliability
+    from app.api import routes_auth, routes_v3, routes_v3_policy, routes_v3_reliability
     from app.v3.auth import authorize
 
     def auth_dependency(request: Request) -> None:
         request.state.auth = authorize(request, request.app.state.session_factory)
 
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
-              routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability):
+              routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 

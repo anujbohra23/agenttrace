@@ -10,6 +10,9 @@
 //   next.config rewrite.
 // * Only /api/<segments> on the configured base can be reached: "." and ".." segments are refused, and so are
 //   segments that decode to "/", "\\" or control characters.
+// * S1.1: the backend's HttpOnly sign-in cookies (AUTH_COOKIES) pass in both directions; every other cookie is
+//   dropped. In oidc mode the backend authenticates the user from that cookie; the proxy holds no user credential.
+//   (In oidc mode the backend also refuses the shared web key, so configuring both cannot bypass sign-in.)
 // * Browser-origin protections (the proxy holds a credential, so it must only serve this UI):
 //   - Host allow-list (DNS rebinding): only localhost, 127.0.0.1 and [::1], plus AGENTTRACE_WEB_ALLOWED_HOSTS;
 //   - Sec-Fetch-Site: cross-site is refused for every method; writes (anything but GET/HEAD/OPTIONS) are also refused
@@ -19,6 +22,15 @@
 import { readFileSync } from "node:fs";
 
 export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+// S1.1: the only cookies that cross the proxy, in either direction: the backend's HttpOnly sign-in cookies. Any other
+// browser cookie is dropped, and the backend never sees one.
+export const AUTH_COOKIES = new Set(["__Host-agenttrace_session", "__Host-agenttrace_login"]);
+
+export function authCookieHeader(cookieHeader: string | null): string | null {
+  if (!cookieHeader) return null;
+  const kept = cookieHeader.split(";").map((c) => c.trim()).filter((c) => AUTH_COOKIES.has(c.split("=", 1)[0].trim()));
+  return kept.length ? kept.join("; ") : null;
+}
 const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const BAD_SEGMENT = /[\/\\\u0000-\u001f\u007f]/;
@@ -27,7 +39,10 @@ const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-aut
   "transfer-encoding", "upgrade"];
 // Request headers that are never forwarded: hop-by-hop, the browser's own credentials, and client-controlled
 // forwarding/host headers.
-const DROP_REQUEST = new Set([...HOP_BY_HOP, "host", "content-length", "authorization", "cookie", "forwarded",
+// S1.1: set on every forwarded request; browsers cannot supply it (dropped below). In oidc mode the backend refuses
+// any API key on a request carrying it, so a key configured here can never stand in for a user's session.
+export const PROXY_MARKER = ["x-agenttrace-client", "web"] as const;
+const DROP_REQUEST = new Set([...HOP_BY_HOP, "host", "content-length", "authorization", "cookie", "forwarded", PROXY_MARKER[0],
   "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-real-ip"]);
 // Response headers that are never returned to the browser.
 const DROP_RESPONSE = new Set([...HOP_BY_HOP, "content-length", "content-encoding", "set-cookie", "authorization",
@@ -98,6 +113,9 @@ export async function proxyToApi(req: Request, segments: string[], env: NodeJS.P
   req.headers.forEach((value, name) => {
     if (!DROP_REQUEST.has(name.toLowerCase())) headers.set(name, value);
   });
+  const cookies = authCookieHeader(req.headers.get("cookie")); // only the backend's sign-in cookies
+  if (cookies) headers.set("cookie", cookies);
+  headers.set(PROXY_MARKER[0], PROXY_MARKER[1]);
   let key: string | undefined;
   try {
     key = serverApiKey(env);
@@ -127,6 +145,9 @@ export async function proxyToApi(req: Request, segments: string[], env: NodeJS.P
   upstream.headers.forEach((value, name) => {
     if (!DROP_RESPONSE.has(name.toLowerCase())) out.set(name, value);
   });
+  for (const raw of upstream.headers.getSetCookie()) { // only the backend's sign-in cookies
+    if (AUTH_COOKIES.has(raw.split("=", 1)[0].trim())) out.append("set-cookie", raw);
+  }
   const location = out.get("location");
   if (location?.startsWith(base)) out.set("location", location.slice(base.length)); // never expose the internal host
   return new Response(method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
