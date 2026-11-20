@@ -584,3 +584,21 @@ def test_the_proxy_marker_changes_nothing_in_token_mode(factory, migrated, monke
     with TestClient(create_app(start_worker=False, warm=False, database_url=migrated)) as c:  # the Compose stack
         r = c.get("/api/traces", headers={"Authorization": f"Bearer {web}", "x-agenttrace-client": "web"})
         assert r.status_code == 200
+
+
+# ---- S1.3b: browser sign-in failures land on the sign-in page --------------------------------------------------------
+
+def test_browser_sign_in_failures_redirect_to_the_sign_in_page_with_a_code_only(client, idp, factory) -> None:
+    html = {"Accept": "text/html,application/xhtml+xml"}
+    r = client.get("/api/auth/login", follow_redirects=False)
+    code, state = idp.authorize(r.headers["location"], email="nobody@example.com")  # no invitation
+    cb = client.get("/api/auth/callback", params={"code": code, "state": state}, headers=html, follow_redirects=False)
+    assert cb.status_code == 303 and cb.headers["location"] == "/signin?error=no_access"
+    assert cb.headers["cache-control"] == "no-store" and SESSION_COOKIE not in set_cookies(cb)
+    replay = client.get("/api/auth/callback", params={"code": code, "state": state}, headers=html, follow_redirects=False)
+    assert replay.headers["location"] == "/signin?error=login_not_bound"  # the attempt was consumed
+    # API clients (and the S1.1 contract) still get the JSON error
+    r = client.get("/api/auth/login", follow_redirects=False)
+    code, state = idp.authorize(r.headers["location"], email="nobody@example.com")
+    cb = client.get("/api/auth/callback", params={"code": code, "state": state}, follow_redirects=False)
+    assert cb.status_code == 403 and cb.json()["error"]["code"] == "no_access"

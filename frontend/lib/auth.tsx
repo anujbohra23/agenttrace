@@ -1,0 +1,132 @@
+"use client";
+
+// S1.3b: who is signed in, and what the UI may offer them.
+//
+// The API is the only authority: every action is authorized by FastAPI. `can()` exists so the UI can disable what
+// would be refused anyway and say why. It never grants anything:
+// * oidc mode: the signed-in user's scopes from GET /api/auth/me;
+// * local / token mode (development): the browser cannot see which key the server-side proxy uses, so the UI does not
+//   guess and leaves the decision to the API (`can()` is true; a refusal is shown when it happens).
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+
+export type Scope = "read" | "operate" | "approve" | "admin";
+
+export interface Me {
+  mode: "local" | "token" | "oidc";
+  authenticated: boolean;
+  bootstrapped?: boolean;
+  role: string | null;
+  workspace_id: string | null;
+  user: { id: string; email: string | null; name: string | null } | null;
+  scopes: string[];
+  can_admin: boolean;
+  session: {
+    expires_at: string; idle_expires_at: string; auth_time: string | null; fresh_until: string | null;
+    fresh: boolean; reauth_window_s: number; reauth_url: string;
+  } | null;
+}
+
+// Events raised by lib/api.ts for any API response, so every page reacts the same way.
+export const UNAUTHENTICATED_EVENT = "agenttrace:unauthenticated";
+export const REAUTH_EVENT = "agenttrace:reauth-required";
+
+const SAFE_PATH = /^\/(?!\/)[A-Za-z0-9\-._~/?#[\]@!$&'()*+,;=%]{0,500}$/;
+
+/** Only a same-origin relative path; anything else becomes "/". The backend applies the same rule to `next`. */
+export function safeNext(value: string | null | undefined): string {
+  if (!value || value.includes("\\") || !SAFE_PATH.test(value) || value.startsWith("/api/") || value === "/signin"
+      || value.startsWith("/signin?")) {
+    return "/";
+  }
+  return value;
+}
+
+export function loginUrl(next: string, opts: { reauth?: boolean } = {}): string {
+  const q = new URLSearchParams({ next: safeNext(next) });
+  if (opts.reauth) q.set("reauth", "1");
+  return `/api/auth/login?${q.toString()}`;
+}
+
+export function canWith(me: Me | null, scope: Scope): boolean {
+  if (!me) return false;
+  if (me.mode !== "oidc") return scope !== "admin"; // development modes: the API decides; no admin UI outside oidc
+  return me.authenticated && me.scopes.includes(scope);
+}
+
+const ROLE_FOR: Record<Scope, string> = { read: "viewer", operate: "operator", approve: "approver", admin: "admin" };
+
+export function deniedReason(me: Me | null, scope: Scope): string | undefined {
+  if (canWith(me, scope)) return undefined;
+  if (!me) return "Checking your access…";
+  if (me.mode === "oidc" && !me.authenticated) return "Sign in to do this";
+  return `Requires the ${ROLE_FOR[scope]} role${me.role ? ` (you are ${me.role})` : ""}`;
+}
+
+interface AuthState {
+  me: Me | null;
+  loading: boolean;
+  expired: boolean;
+  reauth: { message: string } | null;
+  refresh: () => Promise<void>;
+  can: (scope: Scope) => boolean;
+  reason: (scope: Scope) => string | undefined;
+  dismissReauth: () => void;
+}
+
+// Without a provider (unit tests of individual components) nothing is disabled: the API still decides.
+const AuthContext = createContext<AuthState>({
+  me: null, loading: false, expired: false, reauth: null, refresh: async () => {}, can: () => true,
+  reason: () => undefined, dismissReauth: () => {},
+});
+
+export function useAuth(): AuthState {
+  return useContext(AuthContext);
+}
+
+async function fetchMe(): Promise<Me | null> {
+  try {
+    const r = await fetch("/api/auth/me", { cache: "no-store" });
+    return r.ok ? ((await r.json()) as Me) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function AuthProvider({ children, initial = null }: { children: ReactNode; initial?: Me | null }) {
+  const [me, setMe] = useState<Me | null>(initial);
+  const [loading, setLoading] = useState(initial === null);
+  const [expired, setExpired] = useState(false);
+  const [reauth, setReauth] = useState<{ message: string } | null>(null);
+
+  const refresh = useCallback(async () => {
+    const m = await fetchMe();
+    if (m) setMe(m);
+    setLoading(false);
+    if (m && (m.mode !== "oidc" || m.authenticated)) setExpired(false);
+  }, []);
+
+  useEffect(() => {
+    if (initial === null) void refresh();
+    // Re-check when the tab regains focus (not on a timer: polling /me would keep an idle session alive forever).
+    const onFocus = () => void refresh();
+    const onUnauth = () => setExpired(true);
+    const onReauth = (e: Event) => setReauth({ message: (e as CustomEvent<{ message: string }>).detail?.message ?? "" });
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(UNAUTHENTICATED_EVENT, onUnauth);
+    window.addEventListener(REAUTH_EVENT, onReauth);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(UNAUTHENTICATED_EVENT, onUnauth);
+      window.removeEventListener(REAUTH_EVENT, onReauth);
+    };
+  }, [initial, refresh]);
+
+  const value = useMemo<AuthState>(() => ({
+    me, loading, expired: expired && me?.mode === "oidc", reauth, refresh,
+    can: (scope) => canWith(me, scope),
+    reason: (scope) => deniedReason(me, scope),
+    dismissReauth: () => setReauth(null),
+  }), [me, loading, expired, reauth, refresh]);
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}

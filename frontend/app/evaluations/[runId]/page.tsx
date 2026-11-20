@@ -33,7 +33,7 @@ export default function EvalRunPage({ params }: { params: Promise<{ runId: strin
       <PageHeader eyebrow={r.mode === "agent" ? "Full-agent evaluation" : "Retrieval evaluation"} title={r.name}
         description={<span className="flex flex-wrap items-center gap-2">config <span className="font-mono text-xs">{r.config_hash}</span>· strategy {label(r.config.retrieval_strategy as string)} · top_k {String(r.config.top_k)} · started {datetime(r.started_at)}<IdChip id={r.run_id} /></span>}
         right={<>{isActive(status) ? <Progress value={r.progress_done} total={r.progress_total} /> : <StatusBadge status={status} />}{r.experiment_id && <Link href={`/experiments/${r.experiment_id}`}><Badge tone="accent">{r.arm} arm of an experiment</Badge></Link>}</>} />
-      {r.error_message && <div className="mb-4 flex items-center gap-3"><ErrorBox error={{ message: r.error_message }} title="Run did not complete" />{status === "FAILED" && <Button onClick={resume} disabled={resuming}>Resume</Button>}</div>}
+      {r.error_message && <div className="mb-4 flex items-center gap-3"><ErrorBox error={{ message: r.error_message }} title="Run did not complete" />{status === "FAILED" && <Button scope="operate" onClick={resume} disabled={resuming}>Resume</Button>}</div>}
       {isActive(status) && <div className="mb-4"><InfoNote>Cases are executed one at a time; results appear as they are scored. Aggregates are computed when the run finishes.</InfoNote></div>}
 
       {a && <>

@@ -78,7 +78,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
         </div>
         <div className="flex items-center gap-2">
           {t.evaluation && <OutcomeBadge passed={t.evaluation.passed} correctness={t.evaluation.correctness} />}
-          {canDiagnose && <Button onClick={diagnose} disabled={starting} variant={t.status !== "COMPLETED" || t.error_span_count ? "primary" : "secondary"}>
+          {canDiagnose && <Button scope="operate" onClick={diagnose} disabled={starting} variant={t.status !== "COMPLETED" || t.error_span_count ? "primary" : "secondary"}>
             <Stethoscope className="h-4 w-4" />{starting ? "Starting…" : "Diagnose this run"}</Button>}
         </div>
       </div>

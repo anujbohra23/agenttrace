@@ -123,7 +123,7 @@ export default function PlaygroundPage() {
                 options={[{ value: "", label: "None — normal run" }, ...(agent?.faults ?? []).map((f) => ({ value: f.value, label: label(f.value) }))]} />
               {fault && <p className="mt-1.5 text-xs text-accent-2"><Zap className="mr-1 inline h-3 w-3" />{agent?.faults.find((f) => f.value === fault)?.description} The trace will be labelled synthetic.</p>}
             </div>
-            <Button onClick={start} disabled={busy || question.trim().length < 3 || isActive(status)} className="w-full">
+            <Button scope="operate" onClick={start} disabled={busy || question.trim().length < 3 || isActive(status)} className="w-full">
               {isActive(status) ? <><Loader2 className="h-4 w-4 animate-spin" />Running…</> : <><Play className="h-4 w-4" />Run agent</>}
             </Button>
             <ErrorBox error={startErr ? { message: startErr } : null} title="Could not start execution" />
@@ -173,7 +173,7 @@ export default function PlaygroundPage() {
                 <div className="font-medium text-bad">Execution {status === "TIMED_OUT" ? "timed out" : "failed"} · {label(exec.data.error_category)}</div>
                 <div className="mt-0.5 break-words text-sm text-muted">{exec.data.error_message}</div>
               </div>
-              <Button onClick={diagnose}><Stethoscope className="h-4 w-4" />Diagnose failure</Button>
+              <Button scope="operate" onClick={diagnose}><Stethoscope className="h-4 w-4" />Diagnose failure</Button>
             </div>
           )}
           {exec.data?.output && <AnswerPanel output={exec.data.output} />}

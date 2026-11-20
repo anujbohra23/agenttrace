@@ -76,9 +76,9 @@ export default function ExperimentPage({ params }: { params: Promise<{ id: strin
         </Card>
       )}
       {!data.error_message && data.status === "COMPLETED" && (c?.counts.inconclusive ?? 0) > 0 && <div className="mb-5 flex items-center gap-3"><div className="flex-1"><InfoNote tone="warn">{c?.counts.inconclusive} case pair(s) are inconclusive because an execution failed (e.g. provider errors). They are excluded from every delta below.</InfoNote></div>
-        <Button variant="secondary" onClick={async () => { await api.post(`/experiments/${id}/resume`, {}); reload(); }}>Retry infrastructure failures</Button></div>}
+        <Button scope="operate" variant="secondary" onClick={async () => { await api.post(`/experiments/${id}/resume`, {}); reload(); }}>Retry infrastructure failures</Button></div>}
       {data.error_message && <div className="mb-5 flex items-start gap-3"><div className="flex-1"><ErrorBox error={{ message: data.error_message }} title="Experiment incomplete — results below are partial and must not be read as a fair comparison" /></div>
-        {data.status === "FAILED" && <Button onClick={async () => { await api.post(`/experiments/${id}/resume`, {}); reload(); }}>Resume (keeps scored cases)</Button>}</div>}
+        {data.status === "FAILED" && <Button scope="operate" onClick={async () => { await api.post(`/experiments/${id}/resume`, {}); reload(); }}>Resume (keeps scored cases)</Button>}</div>}
 
       {c && data.mode === "agent" && (() => {
         const fail = c.cases.find((x) => x.classification === "regressed" && x.candidate?.trace_id) ?? c.cases.find((x) => x.candidate?.passed === false && x.candidate?.trace_id);

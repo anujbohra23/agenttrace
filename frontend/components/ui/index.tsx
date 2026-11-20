@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { AlertTriangle, Check, CheckCircle2, CircleDashed, Copy, Info, Loader2, XCircle, Clock } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { label } from "@/lib/format";
+import { useAuth, type Scope } from "@/lib/auth";
 
 export function Card({ className, children, ...rest }: { className?: string; children: ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("rounded-xl border border-line bg-panel", className)} {...rest}>{children}</div>;
@@ -85,10 +86,18 @@ export function SyntheticBadge({ fault }: { fault: string | null | undefined }) 
   return <Badge tone="violet" title="This run used a deterministic, synthetic failure injection">Synthetic · {label(fault)}</Badge>;
 }
 
-export function Button({ children, onClick, disabled, variant = "primary", size = "md", type = "button", className, title }: {
+/** `scope` (S1.3b): disable the button, with the reason as its tooltip, when the signed-in user's role lacks that scope.
+ *  Usability only: the API authorizes every action itself. */
+export function Button({ children, onClick, disabled, variant = "primary", size = "md", type = "button", className, title, scope }: {
   children: ReactNode; onClick?: () => void; disabled?: boolean; variant?: "primary" | "secondary" | "ghost" | "danger";
-  size?: "sm" | "md"; type?: "button" | "submit"; className?: string; title?: string;
+  size?: "sm" | "md"; type?: "button" | "submit"; className?: string; title?: string; scope?: Scope;
 }) {
+  const auth = useAuth();
+  const denied = scope ? auth.reason(scope) : undefined;
+  if (denied) {
+    disabled = true;
+    title = denied;
+  }
   const v = {
     primary: "bg-accent text-[#0b0d12] hover:bg-accent/90 border-transparent",
     secondary: "bg-panel-2 text-fg hover:bg-line border-line-2",
@@ -96,7 +105,8 @@ export function Button({ children, onClick, disabled, variant = "primary", size 
     danger: "bg-bad/15 text-bad hover:bg-bad/25 border-bad/30",
   }[variant];
   return (
-    <button type={type} onClick={onClick} disabled={disabled} title={title}
+    <button type={type} onClick={onClick} disabled={disabled} title={title} aria-disabled={disabled || undefined}
+      data-denied={denied ? "true" : undefined}
       className={cn("inline-flex items-center justify-center gap-1.5 rounded-lg border font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
         size === "sm" ? "h-7 px-2.5 text-xs" : "h-9 px-3.5 text-sm", v, className)}>
       {children}

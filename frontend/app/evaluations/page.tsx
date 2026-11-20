@@ -91,7 +91,7 @@ export default function EvaluationsPage() {
             <Select label="Cases" value={subset} onChange={setSubset} options={[
               { value: "all", label: `All ${ds?.case_count ?? ""} cases` }, ...(ds?.name === "kestrel-qa" ? [{ value: "smoke", label: `Smoke subset (${SMOKE_CASES.length} cases, one per type)` }] : [])]} />
             {mode === "agent" && <InfoNote tone="warn">Full-agent runs make ~3 local LLM calls per case (≈30 s each on a 7B model). The smoke subset takes ≈4 minutes; all cases ≈25 minutes.</InfoNote>}
-            <Button onClick={start} disabled={busy || !ds} className="w-full"><Beaker className="h-4 w-4" />{busy ? "Starting…" : "Start run"}</Button>
+            <Button scope="operate" onClick={start} disabled={busy || !ds} className="w-full"><Beaker className="h-4 w-4" />{busy ? "Starting…" : "Start run"}</Button>
             <ErrorBox error={err ? { message: err } : null} />
           </div>
         </Card>

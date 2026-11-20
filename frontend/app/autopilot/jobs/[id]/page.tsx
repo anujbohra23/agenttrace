@@ -67,8 +67,8 @@ function Review({ job, onDone }: { job: AutopilotJob; onDone: () => void }) {
         <b className="text-warn">Not promotable{prom.stale ? " (stale recommendation)" : ""}:</b> {prom.message} <span className="font-mono text-faint">[{prom.code}]</span></div>}
       <textarea value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Reason (optional, recorded in the audit log)" rows={2}
         className="w-full rounded-lg border border-line-2 bg-panel-2 px-3 py-2 text-sm outline-none focus:border-accent" />
-      <div className="flex gap-2"><Button onClick={() => act("approve")} disabled={busy || !active.data || !canApprove} title={canApprove ? undefined : prom?.message ?? "not promotable"}><CheckCircle2 className="h-4 w-4" />Approve and promote</Button>
-        <Button variant="danger" onClick={() => act("reject")} disabled={busy}><XCircle className="h-4 w-4" />Reject</Button></div>
+      <div className="flex gap-2"><Button scope="approve" onClick={() => act("approve")} disabled={busy || !active.data || !canApprove} title={canApprove ? undefined : prom?.message ?? "not promotable"}><CheckCircle2 className="h-4 w-4" />Approve and promote</Button>
+        <Button scope="operate" variant="danger" onClick={() => act("reject")} disabled={busy}><XCircle className="h-4 w-4" />Reject</Button></div>
       <ErrorBox error={err ? { message: err } : null} title="Action failed" />
     </div>
   );
@@ -101,7 +101,7 @@ export default function JobPage({ params }: { params: Promise<{ id: string }> })
           <ButtonLink href={`/runs/${j.source_trace_id}`} size="sm">Failed run <ExternalLink className="h-3 w-3" /></ButtonLink>
           {j.optimizer_trace_id && <ButtonLink href={`/runs/${j.optimizer_trace_id}`} size="sm"><ScrollText className="h-3.5 w-3.5" />Optimizer trace</ButtonLink>}</>} />
       {j.error_message && <div className="mb-4 flex items-center gap-3"><div className="flex-1"><ErrorBox error={{ message: j.error_message }} title="Job failed" /></div>
-        <Button onClick={async () => { await api.post(`/autopilot/jobs/${id}/resume`, {}); job.reload(); }}>Resume</Button></div>}
+        <Button scope="operate" onClick={async () => { await api.post(`/autopilot/jobs/${id}/resume`, {}); job.reload(); }}>Resume</Button></div>}
 
       <div className="grid gap-5 xl:grid-cols-[320px_1fr]">
         <div className="space-y-5">

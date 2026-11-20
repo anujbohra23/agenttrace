@@ -236,6 +236,29 @@ describe("browser-origin protections (the proxy holds a credential)", () => {
     expect(res.headers.get("access-control-allow-credentials")).toBeNull();
   });
 
+  it("lets only the OIDC callback navigation through cross-site (S1.3b), nothing else", async () => {
+    const nav = { host: "localhost:3000", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+    const { fetchMock } = upstream();
+    const ok = await proxyToApi(new Request("http://localhost:3000/api/auth/callback?code=c&state=s", { headers: nav }),
+      ["auth", "callback"], keyed(), fetchMock);
+    expect(ok.status).toBe(200);
+    const refused: [string, string, Record<string, string>][] = [
+      ["GET", "/api/auth/callback", { ...nav, "sec-fetch-mode": "cors" }],        // a script fetch, not a navigation
+      ["GET", "/api/auth/callback", { ...nav, "sec-fetch-dest": "iframe" }],      // framed
+      ["POST", "/api/auth/callback", nav],                                          // another method
+      ["GET", "/api/auth/login", nav],                                              // another auth endpoint
+      ["GET", "/api/traces", nav],                                                  // any other API path
+      ["GET", "/api/auth/callback/../../traces", nav],
+    ];
+    for (const [method, path, headers] of refused) {
+      const { fetchMock: f } = upstream();
+      const res = await proxyToApi(new Request(`http://localhost:3000${path}`, { method, headers }),
+        path.split("/").slice(2), keyed(), f);
+      expect([400, 403], `${method} ${path}`).toContain(res.status); // refused either way, never forwarded
+      expect(f).not.toHaveBeenCalled();
+    }
+  });
+
   it("refuses segments that decode to a slash, backslash or control character", async () => {
     for (const s of ["a/b", "..\\..", "a\u0000b", "a\nb", "a\u007fb"]) {
       const { fetchMock } = upstream();

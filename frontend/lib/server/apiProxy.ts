@@ -33,6 +33,11 @@ export function authCookieHeader(cookieHeader: string | null): string | null {
 }
 const DEFAULT_ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+// S1.3b: the one place a cross-site request is expected. The identity provider sends the browser back to the OIDC
+// callback with a top-level GET navigation, which browsers mark Sec-Fetch-Site: cross-site whenever the user clicked
+// "Sign in" (only a typed URL is "none"). The callback is protected by its single-use state, the nonce and the
+// browser-bound login cookie (login CSRF). Nothing else is reachable cross-site, and never with another method.
+const CROSS_SITE_NAVIGATION_ENTRYPOINTS = new Set(["/api/auth/callback"]);
 const BAD_SEGMENT = /[\/\\\u0000-\u001f\u007f]/;
 
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
@@ -68,7 +73,7 @@ export function originRefusal(req: Request, env: NodeJS.ProcessEnv = process.env
   const host = hostnameOf(req.headers.get("host") ?? new URL(req.url).host, false); // HTTP/1.1 always sends Host
   if (!host || !allowed.has(host)) return "host_not_allowed";
   const site = (req.headers.get("sec-fetch-site") ?? "").toLowerCase();
-  if (site === "cross-site") return "cross_site_request"; // any method: the UI never needs it
+  if (site === "cross-site" && !isCallbackNavigation(req)) return "cross_site_request"; // any method otherwise
   if (SAFE_METHODS.has(req.method.toUpperCase())) return null;
   if (site === "same-site") return "cross_site_request";
   const origin = req.headers.get("origin");
@@ -77,6 +82,18 @@ export function originRefusal(req: Request, env: NodeJS.ProcessEnv = process.env
     if (!o || !allowed.has(o)) return "cross_site_request";
   }
   return null;
+}
+
+function isCallbackNavigation(req: Request): boolean {
+  let path: string;
+  try {
+    path = new URL(req.url).pathname;
+  } catch {
+    return false;
+  }
+  return req.method.toUpperCase() === "GET" && CROSS_SITE_NAVIGATION_ENTRYPOINTS.has(path)
+    && (req.headers.get("sec-fetch-mode") ?? "").toLowerCase() === "navigate"
+    && ["document", ""].includes((req.headers.get("sec-fetch-dest") ?? "").toLowerCase());
 }
 
 export function apiBase(env: NodeJS.ProcessEnv = process.env): string {
