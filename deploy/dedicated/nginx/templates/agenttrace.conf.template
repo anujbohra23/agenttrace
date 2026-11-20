@@ -1,0 +1,45 @@
+# Rendered at start into /tmp (read-only root filesystem).
+server {
+  listen 8080 default_server;
+  server_name _;
+  location = /healthz { access_log off; return 200 "ok\n"; }
+  location / { return 301 ${AGENTTRACE_PUBLIC_URL}$request_uri; }
+}
+
+server {
+  listen 8443 ssl default_server;
+  http2 on;
+  server_name ${AGENTTRACE_PUBLIC_HOST};
+
+  ssl_certificate /run/secrets/tls_cert;
+  ssl_certificate_key /run/secrets/tls_key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_prefer_server_ciphers off;
+  ssl_session_cache shared:TLS:10m;
+  ssl_session_timeout 1d;
+  ssl_session_tickets off;
+
+  add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+  limit_conn perip 64;
+
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_read_timeout 60s;
+
+  # /api goes straight to the API: SDK clients send their key here, and browsers their session cookie.
+  location = /api/health { access_log off; proxy_pass http://api; }
+  # The OIDC callback's query string is a one-time authorization code and state. nginx's error log prints the raw
+  # request line (query included) for rate-limited or failed requests, so this one location logs no errors; the API
+  # still logs callback failures by error code. (The access log never records query strings.)
+  location = /api/auth/callback { error_log /dev/null; limit_req zone=auth burst=20 nodelay; proxy_pass http://api; }
+  location /api/auth/ { limit_req zone=auth burst=20 nodelay; proxy_pass http://api; }
+  location /api/admin/ { limit_req zone=admin burst=40 nodelay; proxy_pass http://api; }
+  location = /api/v3/ingest { limit_req zone=ingest burst=300 nodelay; proxy_pass http://api; }
+  location /api/ingest/ { limit_req zone=ingest burst=300 nodelay; proxy_pass http://api; }
+  location /api/ { limit_req zone=general burst=300 nodelay; proxy_pass http://api; }
+  location / { limit_req zone=general burst=300 nodelay; proxy_pass http://web; }
+}

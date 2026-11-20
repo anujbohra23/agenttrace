@@ -1,0 +1,147 @@
+# OIDC browser tests (S1.3 decision): sign-in, session, role-aware UI and administration in a real browser against an
+# oidc-mode stack with the fake provider (scripts/e2e_oidc.sh). Runs:
+#   * on pull requests and main pushes that touch authentication, the UI proxy or middleware, the UI, dependencies,
+#     configuration or deployment (the paths below);
+#   * weekly (schedule), so drift in browsers or dependencies is caught without a code change;
+#   * on demand (workflow_dispatch): run it before every customer release.
+name: E2E (OIDC browser)
+
+on:
+  pull_request:
+    paths:
+      - "frontend/**"
+      - "backend/app/auth/**"
+      - "backend/app/api/routes_auth.py"
+      - "backend/app/api/routes_admin.py"
+      - "backend/app/v3/auth.py"
+      - "backend/app/core/config.py"
+      - "backend/app/core/limits.py"
+      - "backend/app/main.py"
+      - "backend/pyproject.toml"
+      - "backend/constraints.txt"
+      - "backend/tests/oidc_fake.py"
+      - "backend/tests/oidc_fake_server.py"
+      - "deploy/**"
+      - "docker-compose.yml"
+      - "scripts/e2e_oidc.sh"
+      - ".github/workflows/**"
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - "backend/app/auth/**"
+      - "backend/app/api/routes_auth.py"
+      - "backend/app/api/routes_admin.py"
+      - "backend/app/v3/auth.py"
+      - "backend/app/core/config.py"
+      - "backend/app/core/limits.py"
+      - "backend/app/main.py"
+      - "backend/pyproject.toml"
+      - "backend/constraints.txt"
+      - "backend/tests/oidc_fake.py"
+      - "backend/tests/oidc_fake_server.py"
+      - "deploy/**"
+      - "docker-compose.yml"
+      - "scripts/e2e_oidc.sh"
+      - ".github/workflows/**"
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-oidc-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "24"
+  TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  e2e-oidc:
+    name: OIDC browser flows (sign-in, session, administration)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agenttrace
+          POSTGRES_PASSWORD: agenttrace_local
+          POSTGRES_DB: agenttrace_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agenttrace -d agenttrace_e2e"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            backend/constraints.txt
+            backend/pyproject.toml
+
+      - name: Install CPU-only PyTorch (version pinned in constraints)
+        run: |
+          TORCH_VERSION="$(grep -E '^torch==' backend/constraints.txt | cut -d= -f3)"
+          test -n "$TORCH_VERSION"
+          python -m pip install -c backend/constraints.txt \
+            --index-url "$TORCH_INDEX_URL" --extra-index-url https://pypi.org/simple \
+            "torch==${TORCH_VERSION}+cpu"
+
+      - name: Install backend (pinned by constraints)
+        run: python -m pip install -c backend/constraints.txt -e "backend[dev,external-agents]"
+
+      - name: Restore retrieval model cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-models-all-MiniLM-L6-v2-ms-marco-MiniLM-L-6-v2-v1
+
+      - name: Download retrieval models (no-op when cached)
+        run: >-
+          python -c "from sentence_transformers import SentenceTransformer, CrossEncoder;
+          SentenceTransformer('sentence-transformers/all-MiniLM-L6-v2');
+          CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2')"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build the production UI and install Chromium
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+
+      - name: OIDC browser flows
+        env:
+          E2E_DATABASE_URL: postgresql+psycopg://agenttrace:agenttrace_local@127.0.0.1:5432/agenttrace_e2e
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+        run: mkdir -p "$E2E_LOG_DIR" && ./scripts/e2e_oidc.sh
+
+      - name: Upload logs and Playwright traces
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-oidc-logs
+          path: |
+            ${{ runner.temp }}/e2e-logs
+            frontend/test-results
+          retention-days: 7

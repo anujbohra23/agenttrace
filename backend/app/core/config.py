@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, ValidationInfo, field_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -90,6 +91,25 @@ class Settings(BaseSettings):
     # creating/rotating API keys, changing roles, re-enabling users and inviting admins need a provider
     # authentication (ID token auth_time) at most this old; never more than 15 minutes
     admin_reauth_window_s: int = Field(default=900, ge=60, le=900)
+    # ---- S1.4 dedicated deployment ----
+    # "dedicated": a customer-facing single-tenant deployment. The API and worker refuse to start on any unsafe
+    # development setting (validate_deployment_settings). "development" changes nothing.
+    deployment_profile: Literal["development", "dedicated"] = "development"
+    database_url_file: Path | None = None  # the full database URL in a file (a Docker secret), instead of the env
+    # built-in demo agents (research, refund, finance, retrieval probe) on synthetic data; None = on except in oidc
+    demo_agents: bool | None = None
+    # request body limit (bytes); None = development default (no limit) or 8 MiB when dedicated
+    max_request_bytes: int | None = Field(default=None, ge=65_536, le=67_108_864)
+    # per-API-key ingestion quotas (events); None = development default (none) or the dedicated defaults below
+    ingest_events_per_minute: int | None = Field(default=None, ge=1)
+    ingest_events_per_day: int | None = Field(default=None, ge=1)
+    oidc_ca_file: Path | None = None  # extra CA bundle for the identity provider's TLS (private or test CAs)
+
+    @model_validator(mode="after")
+    def _database_url_from_file(self) -> Settings:
+        if self.database_url_file is not None:
+            self.database_url = self.database_url_file.read_text().strip()
+        return self
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
 
@@ -148,6 +168,60 @@ def validate_auth_settings(s: Settings) -> None:
         problems.append("session idle timeout cannot exceed the absolute lifetime")
     if problems:
         raise RuntimeError("oidc auth mode is misconfigured: " + "; ".join(problems))
+
+
+DEDICATED_MAX_REQUEST_BYTES = 8 * 1024 * 1024
+DEDICATED_EVENTS_PER_MINUTE = 6_000
+DEDICATED_EVENTS_PER_DAY = 2_000_000
+_DEV_DB_PASSWORDS = {"", "agenttrace", "agenttrace_local", "postgres", "password", "changeme", "secret"}
+
+
+def demo_agents_enabled(s: Settings) -> bool:
+    return s.demo_agents if s.demo_agents is not None else s.auth_mode != "oidc"
+
+
+def effective_max_request_bytes(s: Settings) -> int | None:
+    if s.max_request_bytes is not None:
+        return s.max_request_bytes
+    return DEDICATED_MAX_REQUEST_BYTES if s.deployment_profile == "dedicated" else None
+
+
+def effective_ingest_quotas(s: Settings) -> tuple[int | None, int | None]:
+    dedicated = s.deployment_profile == "dedicated"
+    per_min = s.ingest_events_per_minute or (DEDICATED_EVENTS_PER_MINUTE if dedicated else None)
+    per_day = s.ingest_events_per_day or (DEDICATED_EVENTS_PER_DAY if dedicated else None)
+    return per_min, per_day
+
+
+def validate_deployment_settings(s: Settings) -> None:
+    """S1.4: a ``dedicated`` deployment refuses to start with development settings. Raises RuntimeError naming every
+    problem at once. Nothing is checked for the development profile (unchanged behaviour)."""
+    if s.deployment_profile != "dedicated":
+        return
+    problems = []
+    if s.auth_mode != "oidc":
+        problems.append("AGENTTRACE_AUTH_MODE must be oidc (users sign in; machines use source-bound API keys)")
+    if s.oidc_allow_insecure_localhost:
+        problems.append("AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST must be false")
+    if urlparse(s.public_url or "").scheme != "https":
+        problems.append("AGENTTRACE_PUBLIC_URL must be the deployment's https origin")
+    if s.oidc_client_secret is not None or s.oidc_client_secret_file is None:
+        problems.append("the OIDC client secret must come from AGENTTRACE_OIDC_CLIENT_SECRET_FILE, not the environment")
+    if s.database_url_file is None:
+        problems.append("the database URL (with its password) must come from AGENTTRACE_DATABASE_URL_FILE")
+    db = urlparse(s.database_url.replace("postgresql+psycopg://", "postgresql://", 1))
+    if (db.password or "") in _DEV_DB_PASSWORDS or len(db.password or "") < 16:
+        problems.append("the database password is a development default or shorter than 16 characters")
+    if s.require_source_binding is False:
+        problems.append("AGENTTRACE_REQUIRE_SOURCE_BINDING cannot be disabled")
+    if demo_agents_enabled(s):
+        problems.append("built-in demo agents (synthetic data) cannot be enabled (AGENTTRACE_DEMO_AGENTS)")
+    if any(o == "*" or urlparse(o).scheme != "https" for o in s.cors_origins):
+        problems.append("AGENTTRACE_CORS_ORIGINS may list https origins only (normally empty: the UI is same-origin)")
+    if s.max_request_bytes is not None and s.max_request_bytes > 32 * 1024 * 1024:
+        problems.append("AGENTTRACE_MAX_REQUEST_BYTES above 32 MiB is not allowed")
+    if problems:
+        raise RuntimeError("dedicated deployment refused to start: " + "; ".join(problems))
 
 
 def source_binding_required(s: Settings) -> bool:

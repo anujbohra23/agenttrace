@@ -146,3 +146,12 @@ describe("security headers", () => {
     expect(atob(a)).toHaveLength(16);
   });
 });
+
+describe("S1.4 deployment messages", () => {
+  it("explains limits, quotas and disabled demo agents", () => {
+    expect(friendlyMessage(413, "payload_too_large", "x")).toMatch(/smaller batches/);
+    expect(friendlyMessage(429, "quota_exceeded", "at most 10 events per minute")).toMatch(/quota reached.*10 events/);
+    expect(friendlyMessage(429, undefined, undefined)).toMatch(/Too many requests/);
+    expect(friendlyMessage(403, "demo_disabled", "x")).toMatch(/demo agents are disabled/);
+  });
+});

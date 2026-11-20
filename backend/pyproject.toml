@@ -19,6 +19,7 @@ dependencies = [
   # (the HTTP client Authlib's integration uses).
   "authlib>=1.9",
   "httpx2>=2.16",
+  "certifi>=2024.2",  # S1.4: provider TLS with an extra CA bundle (already pinned via httpx)
 ]
 
 [project.optional-dependencies]

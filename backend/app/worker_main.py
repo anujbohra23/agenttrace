@@ -25,7 +25,7 @@ from app.db.session import check_database, get_engine, get_session_factory
 
 log = logging.getLogger("app.worker_main")
 
-EXIT_OK, EXIT_HUNG, EXIT_SCHEMA, EXIT_DATABASE, EXIT_FORCED = 0, 1, 2, 3, 130
+EXIT_OK, EXIT_HUNG, EXIT_SCHEMA, EXIT_DATABASE, EXIT_CONFIG, EXIT_FORCED = 0, 1, 2, 3, 4, 130
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -39,6 +39,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     settings = get_settings()
     configure_logging(settings.log_level)
+    from app.core.config import validate_auth_settings, validate_deployment_settings
+
+    try:  # the same startup guards as the API (S1.1, S1.4)
+        validate_auth_settings(settings)
+        validate_deployment_settings(settings)
+    except RuntimeError as exc:
+        log.error("refusing to start: %s", exc)
+        print(f"agenttrace worker refused to start: {exc}", file=sys.stderr, flush=True)
+        return EXIT_CONFIG
     lanes = tuple(x.strip() for x in args.lanes.split(",") if x.strip())
     engine = get_engine()
     try:

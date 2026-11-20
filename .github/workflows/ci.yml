@@ -5,7 +5,8 @@
 #             pytest -m "not ollama" (includes the runner's subprocess, timeout and safety tests)
 #   frontend: npm ci · npm run typecheck · npm run lint · npm test · npm run build
 #   compose:  docker build (backend, web) · image checks · scripts/compose_smoke.sh (M1 PR 3; isolated project,
-#             disposable volumes; no Ollama)
+#             disposable volumes; no Ollama) · scripts/dedicated_smoke.sh (S1.4: the deploy/dedicated stack behind
+#             TLS with a fake OIDC provider: exposure, sign-in, source-bound SDK, limits, startup guards)
 #
 # Not run here, by design (still manual, documented):
 #   * real-model tests (pytest -m ollama): they need a running Ollama server with qwen2.5:7b-instruct;
@@ -224,3 +225,6 @@ jobs:
 
       - name: Compose smoke test (isolated project, disposable volumes)
         run: NO_BUILD=1 ./scripts/compose_smoke.sh
+
+      - name: Dedicated TLS deployment smoke test (S1.4; isolated project, throwaway CA and fake OIDC provider)
+        run: ./scripts/dedicated_smoke.sh

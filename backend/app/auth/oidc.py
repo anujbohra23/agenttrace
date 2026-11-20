@@ -17,12 +17,14 @@ its claims. This module adds the checks the OIDC specification requires of a rel
 
 from __future__ import annotations
 
+import ssl
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+import certifi
 import httpx2
 from authlib.integrations.httpx_client import OAuth2Client
 from joserfc import jwt
@@ -62,8 +64,18 @@ class OIDCClient:
         assert self.settings.public_url
         return self.settings.public_url.rstrip("/") + "/api/auth/callback"
 
+    def _verify(self) -> ssl.SSLContext | bool:
+        """S1.4: the provider's TLS is verified against the public CAs plus AGENTTRACE_OIDC_CA_FILE if set (a private
+        enterprise CA, or the deployment smoke test's CA). Verification is never disabled."""
+        ca = self.settings.oidc_ca_file
+        if ca is None:
+            return True
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        ctx.load_verify_locations(cafile=str(ca))
+        return ctx
+
     def _http(self) -> httpx2.Client:
-        return httpx2.Client(transport=self._transport, timeout=10.0, follow_redirects=False)
+        return httpx2.Client(transport=self._transport, timeout=10.0, follow_redirects=False, verify=self._verify())
 
     def _check_url(self, url: str, what: str) -> str:
         p = urlparse(url)
@@ -112,7 +124,7 @@ class OIDCClient:
         return OAuth2Client(client_id=self.settings.oidc_client_id, client_secret=oidc_client_secret(self.settings),
                             scope=self.settings.oidc_scopes, redirect_uri=self.redirect_uri,
                             code_challenge_method="S256", token_endpoint_auth_method=self.settings.oidc_token_auth_method,
-                            transport=self._transport, timeout=10.0, follow_redirects=False)
+                            transport=self._transport, timeout=10.0, follow_redirects=False, verify=self._verify())
 
     def authorization_url(self, *, state: str, nonce: str, code_verifier: str, max_age: int | None = None) -> str:
         extra: dict[str, Any] = {}

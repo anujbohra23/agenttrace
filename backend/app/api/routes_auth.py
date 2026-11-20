@@ -198,6 +198,12 @@ def logout(request: Request) -> Any:
     return resp
 
 
+def _features(settings: Any) -> dict[str, bool]:
+    from app.core.config import demo_agents_enabled
+
+    return {"demo_agents": demo_agents_enabled(settings)}  # S1.4: what the UI should offer (the API enforces it)
+
+
 @router.get("/me")
 def me(request: Request) -> Any:
     """Who is signed in, and what the UI may offer them. ``scopes`` and ``can_admin`` are for display only: every
@@ -207,13 +213,15 @@ def me(request: Request) -> Any:
         local = settings.auth_mode == "local"
         return {"mode": settings.auth_mode, "authenticated": local, "user": None, "role": None,
                 "workspace_id": "default" if local else None,
-                "scopes": ["approve", "operate", "read"] if local else [], "can_admin": False, "session": None}
+                "scopes": ["approve", "operate", "read"] if local else [], "can_admin": False, "session": None,
+                "features": _features(settings)}
     with session_scope(request.app.state.session_factory) as s:
         r = resolve_session(s, settings, request.cookies.get(SESSION_COOKIE))
         n_ws = s.scalar(select(func.count()).select_from(Workspace)) or 0
     if r is None:
         return {"mode": "oidc", "authenticated": False, "bootstrapped": n_ws > 0, "user": None, "role": None,
-                "workspace_id": None, "scopes": [], "can_admin": False, "session": None}
+                "workspace_id": None, "scopes": [], "can_admin": False, "session": None,
+                "features": _features(settings)}
     if r.rotated_token:
         request.state.rotated_session_token = r.rotated_token
     window = settings.admin_reauth_window_s
@@ -223,4 +231,5 @@ def me(request: Request) -> Any:
             "scopes": sorted(ROLE_SCOPES.get(r.role, frozenset())), "can_admin": r.role == "admin",
             "session": {"expires_at": r.expires_at, "idle_expires_at": r.idle_expires_at, "auth_time": r.auth_time,
                         "fresh_until": fresh_until, "fresh": is_fresh(r.auth_time, window),
-                        "reauth_window_s": window, "reauth_url": "/api/auth/login?reauth=1"}}
+                        "reauth_window_s": window, "reauth_url": "/api/auth/login?reauth=1"},
+            "features": _features(settings)}

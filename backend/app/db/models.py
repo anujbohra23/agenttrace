@@ -1103,3 +1103,16 @@ class AdminDenialCount(Base):
     first_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     last_path: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class IngestQuotaUsage(Base):
+    """S1.4: events accepted per API key per fixed window (minute, day), for ingestion quotas. Rows older than two days
+    are deleted as new ones are written."""
+
+    __tablename__ = "ingest_quota_usage"
+    __table_args__ = (PrimaryKeyConstraint("key_id", "period", "window_start", name="pk_ingest_quota_usage"),)
+
+    key_id: Mapped[str] = mapped_column(String(32))
+    period: Mapped[str] = mapped_column(String(8))  # minute | day
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    events: Mapped[int] = mapped_column(Integer)

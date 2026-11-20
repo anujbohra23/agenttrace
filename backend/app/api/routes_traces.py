@@ -111,6 +111,9 @@ def ingest(batch: IngestBatch, request: Request, db: Session = Depends(get_db, s
             raise _forbidden("source_required", str(exc), 422) from exc
         if not binding.allows_agent(batch.agent_id):
             raise _forbidden("forbidden", f"this API key may not write agent {batch.agent_id!r}")
+    from app.v3 import quota
+
+    quota.enforce(request, len(batch.spans) + 1)  # S1.4: the trace header counts as one event
     existing = db.get(Trace, batch.trace_id)
     if existing is not None and existing.agent_id != batch.agent_id:
         raise HTTPException(409, detail={"code": "conflict", "message": "trace_id belongs to another agent"})
