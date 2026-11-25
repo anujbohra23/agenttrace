@@ -28,6 +28,10 @@ the server (E4 and E5).
 - **Server verification:** `verification`, `verification_reasons`, and the trace and telemetry status it was
   checked against.
 - **Uniqueness:** one row per slot, and one run per trace across all evaluations.
+- **What the server changes in a record:** only one thing. PostgreSQL JSON can't store U+0000, and agent output can
+  contain it (CI found this on Linux, where a probe agent returns a process command line). Each U+0000 is replaced
+  with U+FFFD and the count is written under the reserved key `reported._server`, which a runner may not send itself
+  (422). The record is never lost, and identical retries stay idempotent.
 
 **Triggers (append-only):**
 - an evaluation's identity columns never change, and a closed evaluation never changes at all;

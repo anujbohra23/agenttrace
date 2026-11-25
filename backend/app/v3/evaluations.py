@@ -138,6 +138,29 @@ def config_hash(c: ConfigIn) -> str:
     return canonical_hash({"name": c.name, "entrypoint": c.entrypoint, "settings": c.settings})
 
 
+SERVER_NOTES = "_server"  # reserved key in a stored run record: what the server changed, never sent by a runner
+
+
+def _strip_nul(value: Any) -> tuple[Any, int]:
+    """PostgreSQL JSON cannot store U+0000. Agent output can contain it (e.g. a process command line), so it is
+    replaced with U+FFFD, and the count is recorded, instead of the whole record being lost."""
+    if isinstance(value, str):
+        n = value.count("\x00")
+        return (value.replace("\x00", "\ufffd"), n) if n else (value, 0)
+    if isinstance(value, dict):
+        out, total = {}, 0
+        for k, v in value.items():
+            k2, nk = _strip_nul(k)
+            v2, nv = _strip_nul(v)
+            out[k2] = v2
+            total += nk + nv
+        return out, total
+    if isinstance(value, list):
+        items = [_strip_nul(v) for v in value]
+        return [v for v, _ in items], sum(n for _, n in items)
+    return value, 0
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
@@ -343,6 +366,12 @@ def record_run(s: Session, auth: dict[str, Any], evaluation_id: str, config_name
         raise EvaluationError("config_hash_mismatch", "the run's configuration hash differs from the evaluation's")
     if len(json.dumps(raw, default=str)) > MAX_RUN_PAYLOAD_BYTES:
         raise EvaluationError("too_large", f"a run record may hold at most {MAX_RUN_PAYLOAD_BYTES} bytes", status=413)
+    if SERVER_NOTES in raw:
+        raise EvaluationError("reserved_field", f"{SERVER_NOTES!r} is reserved for notes written by the server")
+    raw, nul = _strip_nul(raw)
+    if nul:
+        raw = {**raw, SERVER_NOTES: {"nul_characters_replaced": nul,
+                                     "note": "U+0000 replaced with U+FFFD (PostgreSQL JSON cannot store it)"}}
     trace: Trace | None = None
     if body.status == "refused":
         if body.trace_id is not None:

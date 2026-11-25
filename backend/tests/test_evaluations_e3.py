@@ -274,6 +274,21 @@ def test_slots_outside_the_evaluation_are_refused(env) -> None:
         assert put(env, ev_id, p).json()["error"]["code"] == code
 
 
+def test_nul_characters_in_agent_output_never_lose_the_record(env) -> None:
+    """Agent output is untrusted and may hold U+0000 (e.g. a process command line), which PostgreSQL JSON cannot
+    store: the record is kept with U+FFFD and a server note, and an identical retry is still idempotent."""
+    ev_id = create(env).json()["id"]
+    p = run(ev_id, trace_id=trace(env), output={"cmdline": "python\x00-m\x00agent", "k\x00ey": ["a\x00"]})
+    first = put(env, ev_id, p)
+    assert first.status_code == 201, first.text
+    rep = first.json()["reported"]
+    assert rep["output"] == {"cmdline": "python\ufffd-m\ufffdagent", "k\ufffdey": ["a\ufffd"]}
+    assert rep["_server"]["nul_characters_replaced"] == 4
+    assert put(env, ev_id, p).status_code == 200  # same sanitized content: no conflict, no second row
+    forged = put(env, ev_id, {**run(ev_id, "c2", trace_id=trace(env)), "_server": {"nul_characters_replaced": 0}})
+    assert forged.status_code == 422 and forged.json()["error"]["code"] == "reserved_field"
+
+
 # ---- append-only results ----------------------------------------------------------------------------------------
 
 def test_accepted_results_are_never_overwritten(env) -> None:
