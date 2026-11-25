@@ -42,7 +42,17 @@ from agenttrace_runner.isolation import (
     resolve_endpoint_addresses,
 )
 from agenttrace_runner.relay import TelemetryRelay
-from agenttrace_runner.remote import DatasetVersion, RemoteError, RemoteEvaluation, fetch_dataset, git_context
+from agenttrace_runner.remote import (
+    DatasetVersion,
+    RemoteError,
+    RemoteEvaluation,
+    fetch_dataset,
+    git_context,
+    parse_gate,
+    parse_side,
+    report_verdict,
+    request_verdict,
+)
 from agenttrace_runner.repeats import CaseAggregate, Manifest, aggregate, compare_repeated
 
 
@@ -242,8 +252,9 @@ def summary_markdown(manifest: Manifest, configs: list[RunConfig], aggregates: d
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Exit codes: 0 done, 1 aborted (the runner key was refused mid-run), 2 configuration or credential error
-    (nothing executed), 130 cancelled."""
+    """Exit codes: 0 done (with --gate: the verdict is PASS), 1 aborted (the runner key was refused mid-run),
+    2 configuration, credential or verdict-request error (nothing executed, or no verdict recorded), 3 gate FAIL,
+    4 gate INCONCLUSIVE, 130 cancelled."""
     from agenttrace_runner import credentials as cred
 
     ap = argparse.ArgumentParser(prog="agenttrace_runner", description="AgentTrace evaluation runner (development "
@@ -279,8 +290,24 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--ca-file", type=Path, default=None, help="extra CA certificate(s) for the endpoint's TLS")
     r.add_argument("--out", type=Path, default=None)
     r.add_argument("--keep-workdir", action="store_true", help="keep raw (unredacted) child logs")
+    r.add_argument("--gate", default=None, help="with --dataset and two configs: after the run, ask AgentTrace for "
+                                                "the gate verdict (first config = baseline, second = candidate); "
+                                                "exit 0 only for PASS (3 FAIL, 4 INCONCLUSIVE)")
+    g = sub.add_parser("verdict", help="get the gate verdict for a baseline and a candidate (exit 0 only for PASS)")
+    g.add_argument("--gate", required=True, help="'<gate id>' (latest version) or '<gate id>@<version>'")
+    g.add_argument("--baseline", required=True, help="'<evaluation id>:<configuration name>'")
+    g.add_argument("--candidate", required=True, help="'<evaluation id>:<configuration name>'")
+    g.add_argument("--endpoint", default="http://127.0.0.1:8000")
+    g.add_argument("--api-key-file", type=Path, default=None)
+    g.add_argument("--ca-file", type=Path, default=None)
+    g.add_argument("--out", type=Path, default=None, help="write the verdict JSON here")
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     a = ap.parse_args(argv)
+    if a.cmd == "verdict":
+        return verdict_main(a)
+    if a.gate and (not a.dataset or len(a.config) < 2):
+        print("error: --gate needs --dataset and two --config files (baseline, then candidate)", file=sys.stderr)
+        return 2
     try:
         endpoint = cred.validate_endpoint(a.endpoint)
         credential: cred.RunnerCredential | None
@@ -369,10 +396,48 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print(f"cancelled; partial results in {out}", file=sys.stderr)
             return 130
-    if res["comparison"] is not None:
-        print(f"advisory decision: {res['comparison']['decision']}")
-    print(f"wrote {out / 'summary.md'}")
-    return 1 if res["manifest"].status == "aborted" else 0
+        if res["comparison"] is not None:
+            print(f"advisory decision: {res['comparison']['decision']}")
+        print(f"wrote {out / 'summary.md'}")
+        if res["manifest"].status == "aborted":
+            return 1
+        if a.gate and remote is not None:
+            try:
+                v = request_verdict(http, endpoint, a.gate, {"evaluation_id": remote.evaluation_id,
+                                                             "config": configs[0].name},
+                                    {"evaluation_id": remote.evaluation_id, "config": configs[1].name})
+            except RemoteError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 2
+            (out / "verdict.json").write_text(json.dumps(v, indent=2, default=str))
+            return report_verdict(v)
+    return 0
+
+
+def verdict_main(a: argparse.Namespace) -> int:
+    """`verdict`: no agent runs here, so the key is only read (no re-exec); the verdict is decided by AgentTrace."""
+    from agenttrace_runner import credentials as cred
+
+    try:
+        endpoint = cred.validate_endpoint(a.endpoint)
+        credential = cred.load_credential(a.api_key_file)
+        cred.harden_process()
+        if credential is None and not endpoint.startswith("http://"):
+            raise cred.CredentialError(f"an https endpoint needs a runner key (--api-key-file or {cred.ENV_KEY})")
+        baseline, candidate = parse_side(a.baseline, "baseline"), parse_side(a.candidate, "candidate")
+        parse_gate(a.gate)
+    except (cred.CredentialError, RemoteError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    with cred.supervisor_client(endpoint, credential, ca_file=a.ca_file) as http:
+        try:
+            v = request_verdict(http, endpoint, a.gate, baseline, candidate)
+        except (RemoteError, httpx.HTTPError) as exc:
+            print(f"error: {exc if isinstance(exc, RemoteError) else type(exc).__name__}", file=sys.stderr)
+            return 2
+    if a.out is not None:
+        a.out.write_text(json.dumps(v, indent=2, default=str))
+    return report_verdict(v)
 
 
 def _cancel(signum: int, frame: object) -> None:

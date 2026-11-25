@@ -25,6 +25,7 @@ from app.db.models import (
     AgentEvaluation,
 )
 from app.v3 import evaluations as evals
+from app.v3 import gates
 from app.v3 import scoring as sc
 from app.v3.datasets import Reader
 
@@ -142,6 +143,7 @@ def definition_routes(kind: str, path: str, validate: Any) -> None:
 
 
 definition_routes("suite", "/suites", lambda db, d, spec: sc.validate_suite(spec))
+definition_routes("gate", "/gates", gates.validate_gate)  # E5: a gate pins one suite version
 
 
 # ---- scoring ----------------------------------------------------------------------------------------------------

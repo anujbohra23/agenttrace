@@ -103,6 +103,29 @@ python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --dataset <data
   results cover different cases (after a resume or an abort).
 - **Not with `--cases`:** local case files are never recorded on the server as an evaluation (unchanged behaviour).
 
+## Gate verdicts (E5)
+
+```bash
+python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --dataset <dataset id> \
+  --config baseline.json --config candidate.json --repeats 3 --gate <gate id>[@<version>] \
+  --endpoint https://agenttrace.example.com --api-key-file ~/.agenttrace/runner.key
+python -m agenttrace_runner verdict --gate <gate id> --baseline <evaluation>:<config> \
+  --candidate <evaluation>:<config> --endpoint https://agenttrace.example.com --api-key-file runner.key
+```
+
+AgentTrace decides the verdict server-side: it scores both sides with the gate's pinned suite version and applies
+the gate's thresholds. The runner prints the verdict and every reason, writes `verdict.json`, and **fails closed**:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | PASS |
+| 3 | FAIL |
+| 4 | INCONCLUSIVE |
+| 2 | no verdict was recorded (incomparable inputs, unknown gate or evaluation, unreachable) |
+
+The runner's local advisory comparison (`advisory decision: …`) is unchanged and never sets the exit code; only
+the server's `gate verdict: …` does.
+
   (nothing executed) · 130 cancelled (the in-flight case is stopped and its trace closed).
 
 See `docs/architecture/e1-authenticated-runner.md` for the trust boundary.

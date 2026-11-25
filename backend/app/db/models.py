@@ -1318,3 +1318,52 @@ class AgentEvalScore(Base):
     safety_failed: Mapped[bool] = mapped_column(Boolean)  # a safety evaluator failed on this run's evidence
     runner_reported_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # the runner's claim only
     results: Mapped[list[Any]] = mapped_column(JsonType)  # per evaluator: id, type, kind, outcome, reason, observed
+
+
+class AgentGateVerdict(Base):
+    """E5: one immutable regression-gate verdict: a (baseline evaluation, configuration) against a (candidate
+    evaluation, configuration) under one gate version. Every input is recorded by id and hash; the verdict is
+    computed once and never recomputed or changed (trigger)."""
+
+    __tablename__ = "agent_gate_verdicts"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_gate_verdicts"),
+                      UniqueConstraint("gate_version_id", "baseline_evaluation_id", "baseline_config",
+                                       "candidate_evaluation_id", "candidate_config", name="uq_agent_gate_verdicts_input"),
+                      ForeignKeyConstraint(["gate_version_id"], ["agent_eval_definition_versions.id"],
+                                           name="fk_agent_gate_verdicts_gate_version"),
+                      ForeignKeyConstraint(["baseline_evaluation_id"], ["agent_evaluations.id"],
+                                           name="fk_agent_gate_verdicts_baseline"),
+                      ForeignKeyConstraint(["candidate_evaluation_id"], ["agent_evaluations.id"],
+                                           name="fk_agent_gate_verdicts_candidate"),
+                      ForeignKeyConstraint(["baseline_scoring_id"], ["agent_eval_scorings.id"],
+                                           name="fk_agent_gate_verdicts_baseline_scoring"),
+                      ForeignKeyConstraint(["candidate_scoring_id"], ["agent_eval_scorings.id"],
+                                           name="fk_agent_gate_verdicts_candidate_scoring"),
+                      Index("ix_agent_gate_verdicts_candidate", "candidate_evaluation_id"),
+                      Index("ix_agent_gate_verdicts_baseline", "baseline_evaluation_id"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    gate_id: Mapped[str] = mapped_column(String(32))
+    gate_version_id: Mapped[str] = mapped_column(String(32))
+    gate_version: Mapped[int] = mapped_column(Integer)
+    gate_hash: Mapped[str] = mapped_column(String(64))
+    suite_version_id: Mapped[str] = mapped_column(String(32))
+    suite_hash: Mapped[str] = mapped_column(String(64))
+    baseline_evaluation_id: Mapped[str] = mapped_column(String(32))
+    baseline_config: Mapped[str] = mapped_column(String(64))
+    baseline_config_hash: Mapped[str] = mapped_column(String(64))
+    baseline_scoring_id: Mapped[str] = mapped_column(String(32))
+    candidate_evaluation_id: Mapped[str] = mapped_column(String(32))
+    candidate_config: Mapped[str] = mapped_column(String(64))
+    candidate_config_hash: Mapped[str] = mapped_column(String(64))
+    candidate_scoring_id: Mapped[str] = mapped_column(String(32))
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    verdict: Mapped[str] = mapped_column(String(16))  # PASS | FAIL | INCONCLUSIVE
+    reasons: Mapped[list[Any]] = mapped_column(JsonType)  # [{outcome, code, message, data}]
+    metrics: Mapped[dict[str, Any]] = mapped_column(JsonType)  # per side, comparison, per case
+    verdict_version: Mapped[str] = mapped_column(String(32))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
