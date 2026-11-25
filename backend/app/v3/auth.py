@@ -53,10 +53,13 @@ EVALUATE_READ_PATHS = (re.compile(r"^/api/v3/datasets$"), re.compile(r"^/api/v3/
                        re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/runs$"),
                        re.compile(r"^/api/v3/suites$"), re.compile(r"^/api/v3/suites/[0-9a-f]{32}$"),
                        re.compile(r"^/api/v3/suites/[0-9a-f]{32}/versions(?:/[0-9]{1,9})?$"),
-                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores(?:/[0-9a-f]{32})?$"))
+                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores(?:/[0-9a-f]{32})?$"),
+                       re.compile(r"^/api/v3/gates$"), re.compile(r"^/api/v3/gates/[0-9a-f]{32}$"),
+                       re.compile(r"^/api/v3/gates/[0-9a-f]{32}/versions(?:/[0-9]{1,9})?$"),
+                       re.compile(r"^/api/v3/verdicts$"), re.compile(r"^/api/v3/verdicts/[0-9a-f]{32}$"))
 # E4/E5: writes that need `evaluate` (runner keys) but that people and service keys with `operate` may also make:
 # computing scores and verdicts from evidence that already exists (never creating evaluations or uploading runs).
-OPERATE_ALSO_PATHS = (re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores$"),)
+OPERATE_ALSO_PATHS = (re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores$"), re.compile(r"^/api/v3/verdicts$"))
 _LAST_USED_EVERY = timedelta(seconds=60)
 # /api/auth/* handle their own authentication (login flow, logout, "who am I").
 PUBLIC = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/callback", "/api/auth/logout", "/api/auth/me"}
@@ -89,6 +92,8 @@ def required_scope(method: str, path: str) -> str | None:
     if (path == "/api/v3/evaluations" or path.startswith("/api/v3/evaluations/")) and method not in ("GET", "HEAD",
                                                                                                      "OPTIONS"):
         return "evaluate"  # E3: only runner keys create evaluations and upload runs (never a person or SDK key)
+    if path == "/api/v3/verdicts" and method not in ("GET", "HEAD", "OPTIONS"):
+        return "evaluate"  # E5: runner keys (for their own evaluations), or `operate` (OPERATE_ALSO_PATHS)
     if method in ("GET", "HEAD", "OPTIONS"):
         return "read"
     if path.startswith("/api/ingest") or path.startswith("/api/v3/ingest") or path == "/api/v3/agents/register":

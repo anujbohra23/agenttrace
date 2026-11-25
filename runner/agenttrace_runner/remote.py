@@ -190,3 +190,56 @@ def _send(http: httpx.Client, method: str, url: str, body: Any) -> httpx.Respons
         if attempt + 1 < RETRIES:
             time.sleep(min(4.0, 0.5 * 2 ** attempt))
     return last
+
+
+# ---- E5: gate verdicts ------------------------------------------------------------------------------------------
+
+# Fail closed for CI: only PASS exits 0. FAIL and INCONCLUSIVE are both non-zero (distinct from 1 aborted, 2 refused
+# or misconfigured, 130 cancelled), so a required check never passes on missing, unequal or insufficient evidence.
+VERDICT_EXIT = {"PASS": 0, "FAIL": 3, "INCONCLUSIVE": 4}
+_REF = re.compile(r"^([0-9a-f]{32})(?:@([1-9][0-9]{0,8}))?$")
+_SIDE = re.compile(r"^([0-9a-f]{32}):([a-z0-9][a-z0-9_-]{0,63})$")
+
+
+def parse_gate(spec: str) -> tuple[str, int | None]:
+    m = _REF.match(spec)
+    if not m:
+        raise RemoteError("--gate must be <32-hex gate id> or <id>@<version>")
+    return m.group(1), int(m.group(2)) if m.group(2) else None
+
+
+def parse_side(spec: str, what: str) -> dict[str, str]:
+    m = _SIDE.match(spec)
+    if not m:
+        raise RemoteError(f"--{what} must be <evaluation id>:<configuration name>")
+    return {"evaluation_id": m.group(1), "config": m.group(2)}
+
+
+def request_verdict(http: httpx.Client, endpoint: str, gate: str, baseline: dict[str, str],
+                    candidate: dict[str, str]) -> dict[str, Any]:
+    """Ask AgentTrace to decide (or return) the verdict. Raises RemoteError when no verdict was recorded."""
+    gid, gver = parse_gate(gate)
+    body: dict[str, Any] = {"gate_id": gid, "baseline": baseline, "candidate": candidate}
+    if gver is not None:
+        body["gate_version"] = gver
+    r = _send(http, "POST", f"{endpoint}/api/v3/verdicts", body)
+    if r is None:
+        raise RemoteError("AgentTrace could not be reached for the verdict")
+    if r.status_code not in (200, 201):
+        try:
+            details = r.json().get("error", {}).get("details")
+        except ValueError:
+            details = None
+        raise RemoteError(f"no verdict: {_error(r)}" + (f" ({'; '.join(map(str, details))})"
+                                                        if isinstance(details, list) else ""))
+    out: dict[str, Any] = r.json()
+    return out
+
+
+def report_verdict(v: dict[str, Any], log: Any = print) -> int:
+    log(f"gate verdict: {v['verdict']} (gate {v['gate']['id'][:12]} v{v['gate']['version']}, verdict {v['id']})")
+    for r in v["reasons"]:
+        log(f"  {r['outcome']:<12} {r['code']}: {r['message']}")
+    if not v["reasons"]:
+        log("  every gate condition was met")
+    return VERDICT_EXIT.get(v["verdict"], 4)  # anything unexpected fails closed
