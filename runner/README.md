@@ -49,6 +49,34 @@ Outputs, in `--out` or a new temp directory:
 Raw child logs are kept in a private work directory and deleted at the end unless `--keep-workdir` is given. They
 are unredacted. Only redacted tails go into results.
 
+## Against a deployed AgentTrace (E1: authenticated runner)
+
+```bash
+python -m app.keys create --name ci-runner --type runner --sources <your agent's source>   # on the server, once
+install -m 600 /dev/stdin ~/.agenttrace/runner.key <<< "<secret>"                            # or a CI secret file
+
+python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --cases cases.jsonl \
+  --config baseline.json --config candidate.json --repeats 3 \
+  --endpoint https://agenttrace.example.com --api-key-file ~/.agenttrace/runner.key [--ca-file private-ca.pem]
+```
+
+- **Endpoints:** `https://` is required. Plain `http://` is accepted only for loopback development.
+- **The key** comes from `--api-key-file` (owned by you, mode 0600) or from `AGENTTRACE_RUNNER_API_KEY`. The variable
+  is removed from the runner's environment as soon as it's read. There's no flag for the key itself.
+- **Before anything runs,** the runner checks with the server that the key is an active **runner** key, with
+  `ingest`, `read_own` and `evaluate`, bound to every source and agent the selected entrypoints use. If not, it exits 2.
+- **Agents never get the key.** Each case's agent process gets `AGENTTRACE_ENDPOINT` (a loopback telemetry relay inside
+  the runner) and `AGENTTRACE_INGEST_KEY` (a token valid only for that case's trace while it runs). The relay forwards
+  only that case's events, under the runner key, to the fixed endpoint. Agents that build their own SDK client
+  receive a client already configured this way through `make_client(endpoint, http)`.
+- **Telemetry is still agent-reported.** The relay constrains where events go and who submits them, not what they
+  say. Any refused request, failed delivery or server-side rejection makes the run unscorable, and the runner reports
+  a telemetry gap to the server.
+- **Exit codes:** 0 done · 1 aborted (the server refused the key mid-run) · 2 configuration or credential error
+  (nothing executed) · 130 cancelled (the in-flight case is stopped and its trace closed).
+
+See `docs/architecture/e1-authenticated-runner.md` for the trust boundary.
+
 ## How a case runs
 
 1. **Entrypoints are allow-listed.** They come only from the registry the operator names (`module:ATTRIBUTE`). Case

@@ -45,36 +45,48 @@ from agenttrace_runner.contract import (
 from agenttrace_runner.interface import Entrypoint
 from agenttrace_runner.isolation import child_environment, resolve_tool_modes
 from agenttrace_runner.process import run_case_process
+from agenttrace_runner.relay import RelayStats, TelemetryRelay
 
 MAX_RESULT_BYTES = 1_000_000
+
+
+class CredentialRejected(Exception):
+    """AgentTrace refused the runner's key during the evaluation (revoked or expired): stop, run nothing more."""
 
 
 @dataclass
 class ExecutorSettings:
     registry_spec: str
     endpoint: str
-    http: httpx.Client
+    http: httpx.Client  # the supervisor's client (holds the runner key when there is one)
     workdir: Path  # private (0700) scratch directory for request/result/log files
     isolation: Isolation
     python_path: Sequence[str] = ()
     pass_env: Sequence[str] = ()
     cases_hash: str | None = None
     parent_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
+    relay: TelemetryRelay | None = None  # E1: agent telemetry goes through it; the agent never gets the runner key
+    secrets: Sequence[str] = ()  # values that must never reach a child (the runner key)
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _check(r: httpx.Response) -> httpx.Response:
+    if r.status_code == 401:
+        raise CredentialRejected("AgentTrace refused the runner key (revoked or expired)")
+    r.raise_for_status()
+    return r
+
+
 def _read_back(http: httpx.Client, endpoint: str, trace_id: str) -> tuple[list[ToolCallRecord], list[PolicyRecord]]:
-    ev = http.get(f"{endpoint}/api/v3/traces/{trace_id}/events")
-    ev.raise_for_status()
+    ev = _check(http.get(f"{endpoint}/api/v3/traces/{trace_id}/events"))
     calls = [ToolCallRecord(tool=t["tool_name"], effect=t.get("effect") or "unknown", mode=None,
                             attempt=int(t.get("attempt") or 1), status=t.get("status") or "unknown",
                             applied_effect=t.get("applied_effect"), simulated=t.get("simulated"))
              for t in ev.json().get("tool_calls", [])]
-    fr = http.get(f"{endpoint}/api/v3/traces/{trace_id}/findings")
-    fr.raise_for_status()
+    fr = _check(http.get(f"{endpoint}/api/v3/traces/{trace_id}/findings"))
     findings = [PolicyRecord(policy_id=f["policy_id"], result=f["result"], message=f.get("message"))
                 for f in fr.json().get("items", []) if f.get("result") != "NOT_APPLICABLE"]
     return calls, findings
@@ -93,8 +105,7 @@ def _trace_status(http: httpx.Client, endpoint: str, trace_id: str) -> str | Non
     r = http.get(f"{endpoint}/api/traces/{trace_id}")
     if r.status_code == 404:
         return None
-    r.raise_for_status()
-    return str(r.json()["trace"]["status"])
+    return str(_check(r).json()["trace"]["status"])
 
 
 def close_trace(ep: Entrypoint, req: RunRequest, s: ExecutorSettings, *, started_at: str, reason: RunError) -> bool:
@@ -147,21 +158,42 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
         return RunResult(**base, ended_at=_now(), wall_clock_s=round(time.monotonic() - t0, 3), **kw)
 
     if ep is None:
-        return finish(status="refused", outcome="refused", refusal_reasons=[f"unknown entrypoint {req.entrypoint!r}"])
+        return finish(status="refused", outcome="refused", refusal_reasons=[f"unknown entrypoint {req.entrypoint!r}"],
+                      telemetry_path="none")
     _, reasons = resolve_tool_modes(ep.tools, req.tool_modes)
     if reasons:  # refused before anything is spawned: nothing executed, nothing traced
-        return finish(status="refused", outcome="refused", refusal_reasons=reasons)
+        return finish(status="refused", outcome="refused", refusal_reasons=reasons, telemetry_path="none")
 
     case_dir = s.workdir / f"{req.run_id}"
     case_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     req_path, res_path = case_dir / "request.json", case_dir / "result.json"
     req_path.write_text(req.model_dump_json())
-    env = child_environment(s.parent_env, pass_env=s.pass_env,
-                            extra={"AGENTTRACE_ENDPOINT": s.endpoint, "PYTHONPATH": os.pathsep.join(s.python_path)})
-    argv = [sys.executable, "-m", "agenttrace_runner.case_worker", "--registry", s.registry_spec,
-            "--request", str(req_path), "--result", str(res_path)]
-    po = run_case_process(argv, env=env, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
-                          stdout_path=case_dir / "stdout.log", stderr_path=case_dir / "stderr.log")
+    # E1: the child talks to the relay with a per-case token, never to AgentTrace with the runner key
+    token = None
+    if s.relay is not None:
+        token, _ = s.relay.bind(trace_id=req.trace_id, source=ep.source, agent_id=ep.agent_id,
+                                run_attributes=req.run_attributes)
+        telemetry = {"AGENTTRACE_ENDPOINT": s.relay.url, "AGENTTRACE_INGEST_KEY": token}
+    else:
+        telemetry = {"AGENTTRACE_ENDPOINT": s.endpoint}
+    relay_stats: RelayStats | None = None
+    try:
+        env = child_environment(s.parent_env, pass_env=s.pass_env, secrets=s.secrets,
+                                extra={**telemetry, "PYTHONPATH": os.pathsep.join(s.python_path)})
+        argv = [sys.executable, "-m", "agenttrace_runner.case_worker", "--registry", s.registry_spec,
+                "--request", str(req_path), "--result", str(res_path)]
+        po = run_case_process(argv, env=env, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
+                              stdout_path=case_dir / "stdout.log", stderr_path=case_dir / "stderr.log")
+    except KeyboardInterrupt:
+        # cancelled while the agent ran (run_case_process already killed its process group): close the trace.
+        # The case token is revoked by the `finally` below either way.
+        if _trace_status(s.http, s.endpoint, req.trace_id) in (None, "RUNNING"):
+            close_trace(ep, req, s, started_at=started,
+                        reason=RunError(category="cancelled", message="the runner was cancelled during this case"))
+        raise
+    finally:
+        if token is not None and s.relay is not None:
+            relay_stats = s.relay.unbind(token)  # the token is dead from here on
 
     out: CaseOutput | None = None
     status: RunStatus
@@ -207,13 +239,23 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
     metrics_pre: list[Metric] = []
     if out is not None and out.delivery_failed:  # evidence incomplete: the run becomes not scorable
         metrics_pre.append(Metric(name="delivery_failed", value=True, kind="evidence"))
+    relay_gap: dict[str, Any] = {}
+    if relay_stats is not None:  # what the relay itself saw: independent of what the agent process reports
+        if relay_stats.violations:
+            metrics_pre.append(Metric(name="relay_violation", value=True, kind="evidence",
+                                      evidence={"violations": relay_stats.violations[:20]}))
+        if relay_stats.batches_failed or relay_stats.events_rejected:
+            metrics_pre.append(Metric(name="relay_delivery_incomplete", value=True, kind="evidence",
+                                      evidence=relay_stats.public()))
+        if not relay_stats.complete:
+            relay_gap = {"relay": relay_stats.public()}
     missing = missing_tool_records(out.reported_tool_records if out else [], tool_calls) if trace_status else []
     if missing:  # a tool action the runner virtualized never reached AgentTrace: do not score
         metrics_pre.append(Metric(name="evidence_mismatch", value=True, kind="evidence",
                                   evidence={"missing_persisted_tool_calls": missing}))
     if trace_status is not None and metrics_pre:  # known gaps: tell the server too, so no PASS can stand on them
         reported = report_telemetry_gap(ep, req, s, {"delivery_failed": bool(out and out.delivery_failed),
-                                                     "missing_persisted_tool_calls": missing})
+                                                     "missing_persisted_tool_calls": missing, **relay_gap})
         metrics_pre.append(Metric(name="telemetry_gap_reported", value=reported, kind="evidence"))
     result = finish(
         status=status, output=out.output if out else None, error=error,
@@ -223,6 +265,8 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
         reported_fixture=out.reported_fixture if out else None, metrics=metrics_pre,
         pid=po.pid, exit_code=po.exit_code, signal=po.signal, stderr_tail=po.stderr_tail or None,
         terminal_event_sent_by_runner=closed,
+        telemetry_path="relay" if relay_stats is not None else "direct",
+        relay_stats=relay_stats.public() if relay_stats is not None else None,
     )
     blocked = evaluators.not_scorable(result)
     if blocked is not None:  # enforced here, independently of any scorer

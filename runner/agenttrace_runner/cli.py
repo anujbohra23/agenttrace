@@ -19,6 +19,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import sys
 import tempfile
 import uuid
@@ -26,16 +27,21 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 from agenttrace_sdk.v3 import SDK_VERSION
 
 from agenttrace_runner import RUNNER_VERSION
 from agenttrace_runner.contract import Case, Isolation, RunConfig, RunRequest, RunResult, canonical_hash, config_hash
-from agenttrace_runner.executor import ExecutorSettings, execute
+from agenttrace_runner.executor import CredentialRejected, ExecutorSettings, execute
 from agenttrace_runner.interface import Entrypoint, load_registry
-from agenttrace_runner.isolation import ISOLATION_NOTICE, install_egress_guard, isolation_for
+from agenttrace_runner.isolation import (
+    ISOLATION_NOTICE,
+    install_egress_guard,
+    isolation_for,
+    resolve_endpoint_addresses,
+)
+from agenttrace_runner.relay import TelemetryRelay
 from agenttrace_runner.repeats import CaseAggregate, Manifest, aggregate, compare_repeated
 
 
@@ -76,7 +82,10 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                    configs: list[RunConfig], repeats: int, deadline_s: float, grace_s: float, endpoint: str,
                    http: httpx.Client, out: Path, isolation: Isolation, python_path: Sequence[str] = (),
                    pass_env: Sequence[str] = (), cases_path: str = "-", keep_workdir: bool = False,
-                   log: Callable[[str], None] = print) -> dict[str, Any]:
+                   log: Callable[[str], None] = print, use_relay: bool = True, secrets: Sequence[str] = (),
+                   identity: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run every case under every config. With ``use_relay`` (the default) agent telemetry goes through the
+    supervisor's loopback relay under ``http``'s credential; the agent processes never receive it."""
     evaluation_id = uuid.uuid4().hex
     chash = cases_hash(cases)
     manifest = Manifest(
@@ -88,13 +97,18 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
         repeats=repeats, deadline_s=deadline_s, grace_s=grace_s, isolation=isolation,
         started_at=datetime.now(UTC).isoformat(),
         notes=["Comparison decisions are advisory only.",
-               "Effects and tool records reported by agent processes are claims, not verified enforcement evidence."],
+               "Effects and tool records reported by agent processes are claims, not verified enforcement evidence.",
+               "Agent telemetry is agent-reported; the relay constrained its trace, source, agent and event types and "
+               "submitted it under the runner key (it did not verify its content)." if use_relay else
+               "Agent telemetry was sent directly by the agent processes (no relay)."],
+        endpoint=endpoint, telemetry_path="relay" if use_relay else "direct", runner_identity=identity,
     )
     out.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix="agenttrace-runner-work-"))  # created 0700
+    relay = TelemetryRelay(http, endpoint).__enter__() if use_relay else None
     settings = ExecutorSettings(registry_spec=registry_spec, endpoint=endpoint, http=http, workdir=workdir,
                                 isolation=isolation, python_path=list(python_path), pass_env=list(pass_env),
-                                cases_hash=chash)
+                                cases_hash=chash, relay=relay, secrets=list(secrets))
     results: dict[str, list[RunResult]] = {}
     try:
         for cfg in configs:
@@ -118,7 +132,19 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                     results[cfg.name].append(res)
                     log(f"  [{cfg.name}] {case.id} r{k}: status={res.status} passed={res.passed} "
                         f"outcome={res.outcome} trace={res.trace_id} ({res.wall_clock_s:.1f}s)")
+                    if res.relay_stats and res.relay_stats.get("auth_rejected"):
+                        raise CredentialRejected("AgentTrace refused the runner key during the evaluation")
+    except CredentialRejected as exc:
+        manifest.status = "aborted"
+        manifest.notes.append(f"aborted: {exc}; no further cases were run")
+        log(f"aborted: {exc}")
+    except KeyboardInterrupt:
+        manifest.status = "cancelled"
+        manifest.notes.append("cancelled by the operator (SIGINT/SIGTERM); the in-flight case was stopped and closed")
+        log("cancelled")
     finally:
+        if relay is not None:
+            relay.close()  # listener gone, every case token dead
         if not keep_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
     manifest.ended_at = datetime.now(UTC).isoformat()
@@ -131,6 +157,8 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
     if comparison is not None:
         (out / "comparison.json").write_text(json.dumps(comparison, indent=2))
     (out / "summary.md").write_text(summary_markdown(manifest, configs, aggregates, comparison))
+    if manifest.status == "cancelled":
+        raise KeyboardInterrupt  # the caller (CLI) exits 130 after the partial outputs were written
     return {"manifest": manifest, "results": results, "aggregates": aggregates, "comparison": comparison}
 
 
@@ -168,12 +196,11 @@ def summary_markdown(manifest: Manifest, configs: list[RunConfig], aggregates: d
     return "\n".join(lines) + "\n"
 
 
-def _require_loopback(url: str, what: str) -> None:
-    if urlparse(url).hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise SystemExit(f"{what} must be on loopback for this development runner: {url}")
-
-
 def main(argv: list[str] | None = None) -> int:
+    """Exit codes: 0 done, 1 aborted (the runner key was refused mid-run), 2 configuration or credential error
+    (nothing executed), 130 cancelled."""
+    from agenttrace_runner import credentials as cred
+
     ap = argparse.ArgumentParser(prog="agenttrace_runner", description="AgentTrace evaluation runner (development "
                                  "isolation only; not production-grade sandboxing)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -187,12 +214,37 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--pass-env", action="append", default=[], help="extra environment variable to forward to agents")
     r.add_argument("--isolation-declared", choices=["container"], default=None,
                    help="record (unverified) that this runner runs inside a container")
-    r.add_argument("--endpoint", default="http://127.0.0.1:8000")
+    r.add_argument("--endpoint", default="http://127.0.0.1:8000",
+                   help="AgentTrace origin: https://… (plain http only for loopback development)")
+    r.add_argument("--api-key-file", type=Path, default=None,
+                   help=f"runner API key file (mode 0600). Or set {cred.ENV_KEY}. There is no flag for the key itself")
+    r.add_argument("--delete-api-key-file", action="store_true",
+                   help="delete the key file once it has been read (an ephemeral CI secret file)")
+    r.add_argument("--api-key-fd", type=int, default=None, help=argparse.SUPPRESS)  # internal: see credentials.py
+    r.add_argument("--ca-file", type=Path, default=None, help="extra CA certificate(s) for the endpoint's TLS")
     r.add_argument("--out", type=Path, default=None)
     r.add_argument("--keep-workdir", action="store_true", help="keep raw (unredacted) child logs")
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     a = ap.parse_args(argv)
-    _require_loopback(a.endpoint, "AgentTrace endpoint")
-    install_egress_guard()
+    try:
+        endpoint = cred.validate_endpoint(a.endpoint)
+        credential: cred.RunnerCredential | None
+        if a.api_key_fd is not None:  # the re-executed supervisor: the key arrives through the pipe only
+            credential = cred.read_credential_fd(a.api_key_fd)
+        else:
+            credential = cred.load_credential(a.api_key_file)  # also removes the key variable from this environment
+            if credential is not None and a.delete_api_key_file and a.api_key_file is not None:
+                a.api_key_file.unlink()
+            if credential is not None and argv is None and os.name == "posix":
+                cred.reexec_without_credential(credential, raw_argv)  # does not return
+        cred.harden_process()
+        if credential is None and not endpoint.startswith("http://"):
+            raise cred.CredentialError(f"an https endpoint needs a runner key (--api-key-file or {cred.ENV_KEY})")
+    except cred.CredentialError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    # the supervisor may reach the endpoint and loopback; agent processes only loopback (the relay, fixtures)
+    install_egress_guard(allowed_hosts=resolve_endpoint_addresses(endpoint) if endpoint.startswith("https") else ())
     registry = load_registry(a.registry)
     configs = [load_config(p) for p in a.config]
     unknown = [c.entrypoint for c in configs if c.entrypoint not in registry]
@@ -201,23 +253,49 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     cases = load_cases(a.cases)
     out = a.out or Path(tempfile.mkdtemp(prefix="agenttrace-runner-"))
-    with httpx.Client(timeout=30.0) as http:
+    signal.signal(signal.SIGTERM, _cancel)
+    signal.signal(signal.SIGINT, _cancel)
+    with cred.supervisor_client(endpoint, credential, ca_file=a.ca_file) as http:
+        identity = None
         try:
-            http.get(f"{a.endpoint}/api/health").raise_for_status()
-        except httpx.HTTPError as exc:
-            print(f"AgentTrace API not reachable at {a.endpoint}: {exc}", file=sys.stderr)
+            http.get(f"{endpoint}/api/health").raise_for_status()
+            if credential is not None:
+                eps = [registry[c.entrypoint] for c in configs]
+                identity = cred.preflight(http, sources={e.source for e in eps}, agents={e.agent_id for e in eps})
+                print(f"authenticated as runner key {identity.name} ({identity.prefix}…), sources {list(identity.sources)}")
+        except (httpx.HTTPError, cred.CredentialError) as exc:
+            print(f"error: {exc if isinstance(exc, cred.CredentialError) else f'AgentTrace not reachable at {endpoint}: {type(exc).__name__}'}",
+                  file=sys.stderr)
             return 2
         for name in sorted({c.entrypoint for c in configs}):
             ep = registry[name]
             if ep.prepare is not None:
-                ep.prepare(http, a.endpoint, [c for c in configs if c.entrypoint == name])
+                ep.prepare(http, endpoint, [c for c in configs if c.entrypoint == name])
         print(f"cases={len(cases)} configs={[c.name for c in configs]} repeats={a.repeats} out={out}")
-        res = run_evaluation(registry_spec=a.registry, registry=registry, cases=cases, configs=configs,
-                             repeats=a.repeats, deadline_s=a.deadline_s, grace_s=a.grace_s, endpoint=a.endpoint,
-                             http=http, out=out, isolation=isolation_for(a.isolation_declared),
-                             python_path=default_python_path(a.registry), pass_env=a.pass_env,
-                             cases_path=str(a.cases), keep_workdir=a.keep_workdir)
+        try:
+            res = run_evaluation(registry_spec=a.registry, registry=registry, cases=cases, configs=configs,
+                                 repeats=a.repeats, deadline_s=a.deadline_s, grace_s=a.grace_s, endpoint=endpoint,
+                                 http=http, out=out, isolation=isolation_for(a.isolation_declared),
+                                 python_path=default_python_path(a.registry), pass_env=a.pass_env,
+                                 cases_path=str(a.cases), keep_workdir=a.keep_workdir,
+                                 secrets=[credential.reveal()] if credential else [],
+                                 identity=identity.public() if identity else None)
+        except KeyboardInterrupt:
+            print(f"cancelled; partial results in {out}", file=sys.stderr)
+            return 130
     if res["comparison"] is not None:
         print(f"advisory decision: {res['comparison']['decision']}")
     print(f"wrote {out / 'summary.md'}")
-    return 0
+    return 1 if res["manifest"].status == "aborted" else 0
+
+
+def _cancel(signum: int, frame: object) -> None:
+    """One-shot: the first SIGTERM/SIGINT cancels (the in-flight case is stopped and its trace closed, the relay shut
+    down, partial results written); further signals are ignored so they cannot interrupt that cleanup."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    sys.exit(main())

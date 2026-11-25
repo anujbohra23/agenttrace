@@ -49,7 +49,14 @@ def main(argv: list[str] | None = None) -> int:
     if reasons:
         _write(a.result, CaseOutput(error=RunError(category="refused", message="; ".join(reasons))).model_dump_json())
         return 3
-    client = default_client(ep, os.environ["AGENTTRACE_ENDPOINT"], None)
+    # E1: AGENTTRACE_ENDPOINT is the supervisor's loopback relay and AGENTTRACE_INGEST_KEY this case's relay token
+    # (never the runner's AgentTrace key). Agents that build their own SDK client get the same pre-configured client.
+    import httpx
+
+    token = os.environ.get("AGENTTRACE_INGEST_KEY")
+    http = httpx.Client(timeout=15.0, trust_env=False,
+                        headers={"Authorization": f"Bearer {token}"} if token else {})
+    client = default_client(ep, os.environ["AGENTTRACE_ENDPOINT"], http)
     tools = ToolSet(ep.tools, modes, fixtures=req.case.fixtures, client=client, config_hash=req.config_hash,
                     trace_id=req.trace_id, run_attributes=req.run_attributes)
     try:
