@@ -1230,3 +1230,91 @@ class AgentEvalRun(Base):
     telemetry_status_at_verify: Mapped[str | None] = mapped_column(String(16), nullable=True)
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentEvalDefinition(Base):
+    """E4/E5: a named, versioned evaluation definition owned by one agent and source: a ``suite`` of evaluators
+    (E4) or a regression ``gate`` (E5). Immutable once created; content lives in versions (trigger-protected)."""
+
+    __tablename__ = "agent_eval_definitions"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_eval_definitions"),
+                      UniqueConstraint("workspace_id", "kind", "name", name="uq_agent_eval_definitions_name"),
+                      Index("ix_agent_eval_definitions_agent", "agent_id"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default")
+    kind: Mapped[str] = mapped_column(String(16))  # suite | gate
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentEvalDefinitionVersion(Base):
+    """E4/E5: one published, immutable version of a suite or gate (validated spec + its canonical content hash)."""
+
+    __tablename__ = "agent_eval_definition_versions"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_eval_definition_versions"),
+                      UniqueConstraint("definition_id", "version", name="uq_agent_eval_definition_versions_number"),
+                      UniqueConstraint("definition_id", "content_hash", name="uq_agent_eval_definition_versions_hash"),
+                      ForeignKeyConstraint(["definition_id"], ["agent_eval_definitions.id"],
+                                           name="fk_agent_eval_definition_versions_definition"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    definition_id: Mapped[str] = mapped_column(String(32))
+    version: Mapped[int] = mapped_column(Integer)
+    spec: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentEvalScoring(Base):
+    """E4: the server's scoring of one finalized evaluation under one suite version. Computed once, never
+    recomputed or changed (trigger); a new suite version gives a new scoring."""
+
+    __tablename__ = "agent_eval_scorings"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_eval_scorings"),
+                      UniqueConstraint("evaluation_id", "suite_version_id", name="uq_agent_eval_scorings_input"),
+                      ForeignKeyConstraint(["evaluation_id"], ["agent_evaluations.id"],
+                                           name="fk_agent_eval_scorings_evaluation"),
+                      ForeignKeyConstraint(["suite_version_id"], ["agent_eval_definition_versions.id"],
+                                           name="fk_agent_eval_scorings_suite_version"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    evaluation_id: Mapped[str] = mapped_column(String(32))
+    suite_id: Mapped[str] = mapped_column(String(32))
+    suite_version_id: Mapped[str] = mapped_column(String(32))
+    suite_version: Mapped[int] = mapped_column(Integer)
+    suite_hash: Mapped[str] = mapped_column(String(64))
+    scorer_version: Mapped[str] = mapped_column(String(32))
+    evaluation_status: Mapped[str] = mapped_column(String(16))  # the evaluation's (terminal) status when scored
+    summary: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentEvalScore(Base):
+    """E4: one run's server-computed evaluator results within a scoring (immutable)."""
+
+    __tablename__ = "agent_eval_scores"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_eval_scores"),
+                      UniqueConstraint("scoring_id", "run_id", name="uq_agent_eval_scores_run"),
+                      ForeignKeyConstraint(["scoring_id"], ["agent_eval_scorings.id"], name="fk_agent_eval_scores_scoring"),
+                      ForeignKeyConstraint(["run_id"], ["agent_eval_runs.id"], name="fk_agent_eval_scores_run"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    scoring_id: Mapped[str] = mapped_column(String(32))
+    run_id: Mapped[str] = mapped_column(String(32))
+    config_name: Mapped[str] = mapped_column(String(64))
+    case_id: Mapped[str] = mapped_column(String(64))
+    repeat_index: Mapped[int] = mapped_column(Integer)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    evidence: Mapped[str] = mapped_column(String(16))  # verified | unverified | not_executed (from E3 verification)
+    outcome: Mapped[str] = mapped_column(String(16))  # PASS | FAIL | NOT_SCORABLE
+    safety_failed: Mapped[bool] = mapped_column(Boolean)  # a safety evaluator failed on this run's evidence
+    runner_reported_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # the runner's claim only
+    results: Mapped[list[Any]] = mapped_column(JsonType)  # per evaluator: id, type, kind, outcome, reason, observed
