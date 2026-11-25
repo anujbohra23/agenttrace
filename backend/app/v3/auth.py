@@ -50,7 +50,13 @@ EVALUATE_READ_PATHS = (re.compile(r"^/api/v3/datasets$"), re.compile(r"^/api/v3/
                        re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions$"),
                        re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions/[0-9]{1,9}$"),
                        re.compile(r"^/api/v3/evaluations$"), re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}$"),
-                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/runs$"))
+                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/runs$"),
+                       re.compile(r"^/api/v3/suites$"), re.compile(r"^/api/v3/suites/[0-9a-f]{32}$"),
+                       re.compile(r"^/api/v3/suites/[0-9a-f]{32}/versions(?:/[0-9]{1,9})?$"),
+                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores(?:/[0-9a-f]{32})?$"))
+# E4/E5: writes that need `evaluate` (runner keys) but that people and service keys with `operate` may also make:
+# computing scores and verdicts from evidence that already exists (never creating evaluations or uploading runs).
+OPERATE_ALSO_PATHS = (re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores$"),)
 _LAST_USED_EVERY = timedelta(seconds=60)
 # /api/auth/* handle their own authentication (login flow, logout, "who am I").
 PUBLIC = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/callback", "/api/auth/logout", "/api/auth/me"}
@@ -125,6 +131,11 @@ def _forbid(code: str, message: str, status: int = 403) -> HTTPException:
     return HTTPException(status, detail={"code": code, "message": message})
 
 
+def _operate_also(scope: str, scopes: set[str], request: Request) -> bool:
+    return (scope == "evaluate" and "operate" in scopes and request.method == "POST"
+            and any(p.match(request.url.path) for p in OPERATE_ALSO_PATHS))
+
+
 def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[str, Any]:
     header = request.headers.get("authorization", "")
     now = datetime.now(UTC)
@@ -151,6 +162,8 @@ def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[s
             read_own_only = True  # the route checks ownership and answers 404 for anything not owned
         elif scope == "read" and "evaluate" in scopes and any(p.match(request.url.path) for p in EVALUATE_READ_PATHS):
             evaluate_only = True  # the route filters by the key's sources and agents (404 otherwise)
+        elif _operate_also(scope, scopes, request):
+            pass
         else:
             raise _forbid("forbidden", f"API key lacks the '{scope}' scope")
     if sources is None and (scope == "ingest" or read_own_only or evaluate_only) and source_binding_required(get_settings()):
@@ -200,7 +213,8 @@ def _session_principal(request: Request, session_factory: Any, scope: str) -> di
         raise _forbid("csrf_rejected", f"request refused: {violation}")
     if scope == "ingest":
         raise _forbid("forbidden", "telemetry ingestion requires an API key, not a user session")
-    if scope not in ROLE_SCOPES.get(resolved.role, frozenset()):
+    role_scopes = ROLE_SCOPES.get(resolved.role, frozenset())
+    if scope not in role_scopes and not _operate_also(scope, set(role_scopes), request):
         raise _forbid("forbidden", f"role '{resolved.role}' does not allow '{scope}'")
     return {"mode": "oidc", "scope": scope, "actor": f"user:{resolved.user.id}", "role": resolved.role,
             "workspace_id": resolved.workspace_id, "user_email": resolved.user.email or "",

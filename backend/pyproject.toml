@@ -20,6 +20,7 @@ dependencies = [
   "authlib>=1.9",
   "httpx2>=2.16",
   "certifi>=2024.2",  # S1.4: provider TLS with an extra CA bundle (already pinned via httpx)
+  "regex>=2024.11",  # E4: regular-expression evaluators with a per-match timeout (already pinned via transformers)
 ]
 
 [project.optional-dependencies]
