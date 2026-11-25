@@ -73,6 +73,8 @@ class Manifest(BaseModel):
     runner_identity: dict[str, Any] | None = None  # the key's id, name, prefix, type, scopes, bindings: never secret
     advisory_only: bool = True
     notes: list[str] = Field(default_factory=list)
+    # E3: the durable evaluation on the server (id, dataset version, upload counts, final server status), if any
+    server_evaluation: dict[str, Any] | None = None
 
 
 def aggregate(results: list[RunResult]) -> dict[str, CaseAggregate]:

@@ -42,6 +42,7 @@ from agenttrace_runner.isolation import (
     resolve_endpoint_addresses,
 )
 from agenttrace_runner.relay import TelemetryRelay
+from agenttrace_runner.remote import DatasetVersion, RemoteError, RemoteEvaluation, fetch_dataset, git_context
 from agenttrace_runner.repeats import CaseAggregate, Manifest, aggregate, compare_repeated
 
 
@@ -83,10 +84,14 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                    http: httpx.Client, out: Path, isolation: Isolation, python_path: Sequence[str] = (),
                    pass_env: Sequence[str] = (), cases_path: str = "-", keep_workdir: bool = False,
                    log: Callable[[str], None] = print, use_relay: bool = True, secrets: Sequence[str] = (),
-                   identity: dict[str, Any] | None = None) -> dict[str, Any]:
+                   identity: dict[str, Any] | None = None, remote: RemoteEvaluation | None = None,
+                   dataset: DatasetVersion | None = None) -> dict[str, Any]:
     """Run every case under every config. With ``use_relay`` (the default) agent telemetry goes through the
-    supervisor's loopback relay under ``http``'s credential; the agent processes never receive it."""
-    evaluation_id = uuid.uuid4().hex
+    supervisor's loopback relay under ``http``'s credential; the agent processes never receive it.
+
+    With ``remote`` (E3) the evaluation id is the server's, runs the server already accepted are skipped (a resume),
+    each result is uploaded as soon as it exists, and the evaluation is finalized at the end, whatever happened."""
+    evaluation_id = remote.evaluation_id if remote is not None else uuid.uuid4().hex
     chash = cases_hash(cases)
     manifest = Manifest(
         evaluation_id=evaluation_id, runner_version=RUNNER_VERSION, sdk_version=SDK_VERSION,
@@ -103,6 +108,12 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                "Agent telemetry was sent directly by the agent processes (no relay)."],
         endpoint=endpoint, telemetry_path="relay" if use_relay else "direct", runner_identity=identity,
     )
+    if remote is not None and dataset is not None:
+        manifest.server_evaluation = {"id": remote.evaluation_id, "resumed": not remote.created,
+                                      "dataset_id": dataset.dataset_id, "dataset_name": dataset.name,
+                                      "dataset_version": dataset.version}
+        manifest.cases_path = f"dataset:{dataset.dataset_id}@{dataset.version}"
+        remote.start_heartbeat()
     out.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix="agenttrace-runner-work-"))  # created 0700
     relay = TelemetryRelay(http, endpoint).__enter__() if use_relay else None
@@ -110,12 +121,16 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                                 isolation=isolation, python_path=list(python_path), pass_env=list(pass_env),
                                 cases_hash=chash, relay=relay, secrets=list(secrets))
     results: dict[str, list[RunResult]] = {}
+    loop_done = False
     try:
         for cfg in configs:
             ch = config_hash(cfg)
             results[cfg.name] = []
             for case in cases:
                 for k in range(repeats):
+                    if remote is not None and (cfg.name, case.id, k) in remote.recorded:
+                        log(f"  [{cfg.name}] {case.id} r{k}: already recorded on the server; skipped (resume)")
+                        continue
                     attrs = {"agenttrace.runner.evaluation_id": evaluation_id, "agenttrace.runner.case_id": case.id,
                              "agenttrace.runner.repeat": k, "agenttrace.runner.config_name": cfg.name,
                              "agenttrace.runner.config_hash": ch, "agenttrace.runner.version": RUNNER_VERSION,
@@ -130,10 +145,12 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                     target.mkdir(parents=True, exist_ok=True)
                     (target / f"r{k}.json").write_text(res.model_dump_json(indent=2))
                     results[cfg.name].append(res)
+                    uploaded = f" upload={remote.upload(res)}" if remote is not None else ""
                     log(f"  [{cfg.name}] {case.id} r{k}: status={res.status} passed={res.passed} "
-                        f"outcome={res.outcome} trace={res.trace_id} ({res.wall_clock_s:.1f}s)")
+                        f"outcome={res.outcome} trace={res.trace_id} ({res.wall_clock_s:.1f}s){uploaded}")
                     if res.relay_stats and res.relay_stats.get("auth_rejected"):
                         raise CredentialRejected("AgentTrace refused the runner key during the evaluation")
+        loop_done = True
     except CredentialRejected as exc:
         manifest.status = "aborted"
         manifest.notes.append(f"aborted: {exc}; no further cases were run")
@@ -147,10 +164,20 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
             relay.close()  # listener gone, every case token dead
         if not keep_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
+        if remote is not None:  # an unexpected error is reported as aborted, never as completed
+            _finalize(remote, manifest, log,
+                      runner_status=manifest.status if loop_done or manifest.status != "completed" else "aborted")
     manifest.ended_at = datetime.now(UTC).isoformat()
     aggregates = {name: aggregate(rs) for name, rs in results.items()}
-    comparison = (compare_repeated(aggregates[configs[0].name], aggregates[configs[1].name])
-                  if len(configs) >= 2 else None)
+    comparison = None
+    if len(configs) >= 2:
+        base, cand = aggregates[configs[0].name], aggregates[configs[1].name]
+        if base and set(base) == set(cand):
+            comparison = compare_repeated(base, cand)
+        else:  # e.g. a resumed evaluation: this invocation ran only what the server had not recorded yet
+            manifest.notes.append("no local comparison: the configurations' local results cover different cases"
+                                  + (" (resumed: the complete record is the server evaluation)"
+                                     if remote is not None and not remote.created else ""))
     (out / "manifest.json").write_text(manifest.model_dump_json(indent=2))
     (out / "aggregate.json").write_text(json.dumps(
         {n: {c: a.model_dump() for c, a in ag.items()} for n, ag in aggregates.items()}, indent=2))
@@ -160,6 +187,24 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
     if manifest.status == "cancelled":
         raise KeyboardInterrupt  # the caller (CLI) exits 130 after the partial outputs were written
     return {"manifest": manifest, "results": results, "aggregates": aggregates, "comparison": comparison}
+
+
+def _finalize(remote: RemoteEvaluation, manifest: Manifest, log: Callable[[str], None], *, runner_status: str) -> None:
+    """Close the server evaluation with what the runner observed. The server decides completed vs incomplete from the
+    runs it accepted and verified, not from this report."""
+    notes = [f"upload failed: {f}" for f in remote.failed] + [f"upload conflict: {c}" for c in remote.conflicts]
+    final = remote.finalize(runner_status, notes)
+    info = manifest.server_evaluation if manifest.server_evaluation is not None else {}
+    info.update({"uploaded": remote.uploaded, "duplicates": remote.duplicates, "upload_failures": remote.failed,
+                 "upload_conflicts": remote.conflicts,
+                 "server_status": final["status"] if final else "unknown (finalize did not reach the server)",
+                 "server_status_reason": final.get("status_reason") if final else None})
+    manifest.server_evaluation = info
+    if remote.failed or remote.conflicts:
+        manifest.notes.append(f"{len(remote.failed)} run(s) not uploaded and {len(remote.conflicts)} refused by the "
+                              "server; their results exist only in this directory")
+    log(f"server evaluation {remote.evaluation_id}: {info['server_status']}"
+        + (f" ({info['server_status_reason']})" if info.get("server_status_reason") else ""))
 
 
 def _rate(a: CaseAggregate) -> str:
@@ -206,7 +251,17 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run cases under one or more configurations")
     r.add_argument("--registry", required=True, help="entrypoint registry 'package.module:ATTRIBUTE'")
-    r.add_argument("--cases", required=True, type=Path)
+    src = r.add_mutually_exclusive_group(required=True)
+    src.add_argument("--cases", type=Path, help="local cases JSONL (nothing is recorded on the server)")
+    src.add_argument("--dataset", help="server dataset '<id>' (latest version) or '<id>@<version>': runs it as a "
+                                       "durable evaluation (E3) under the runner key")
+    r.add_argument("--idempotency-key", default=None,
+                   help="with --dataset: identifies this evaluation; rerun with the same key to resume after a crash")
+    r.add_argument("--git-repository", default=None)
+    r.add_argument("--git-sha", default=None)
+    r.add_argument("--git-ref", default=None)
+    r.add_argument("--git-base-sha", default=None)
+    r.add_argument("--pull-request", type=int, default=None)
     r.add_argument("--config", action="append", required=True, type=Path, help="config JSON (give two to compare)")
     r.add_argument("--repeats", type=int, default=1, choices=range(1, 11), metavar="1-10")
     r.add_argument("--deadline-s", type=float, default=120.0)
@@ -251,7 +306,13 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         print(f"config refers to entrypoint(s) not in the registry: {unknown}", file=sys.stderr)
         return 2
-    cases = load_cases(a.cases)
+    if a.dataset and credential is None:
+        print("error: --dataset needs a runner key (--api-key-file or the key variable)", file=sys.stderr)
+        return 2
+    if a.idempotency_key is not None and not a.dataset:
+        print("error: --idempotency-key applies only to --dataset", file=sys.stderr)
+        return 2
+    cases = load_cases(a.cases) if a.cases else []
     out = a.out or Path(tempfile.mkdtemp(prefix="agenttrace-runner-"))
     signal.signal(signal.SIGTERM, _cancel)
     signal.signal(signal.SIGINT, _cancel)
@@ -267,6 +328,31 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc if isinstance(exc, cred.CredentialError) else f'AgentTrace not reachable at {endpoint}: {type(exc).__name__}'}",
                   file=sys.stderr)
             return 2
+        dataset: DatasetVersion | None = None
+        remote: RemoteEvaluation | None = None
+        if a.dataset:
+            try:
+                dataset = fetch_dataset(http, endpoint, a.dataset)
+                agents = {registry[c.entrypoint].agent_id for c in configs}
+                if agents != {dataset.agent_id}:
+                    raise RemoteError(f"dataset {dataset.name!r} is for agent {dataset.agent_id!r}; the "
+                                      f"configurations run {sorted(agents)}")
+                cases = dataset.cases
+                key = a.idempotency_key or uuid.uuid4().hex
+                iso = isolation_for(a.isolation_declared)
+                remote = RemoteEvaluation.create(
+                    http, endpoint, dataset=dataset, configs=configs, repeats=a.repeats, idempotency_key=key,
+                    runner={"version": RUNNER_VERSION, "sdk_version": SDK_VERSION,
+                            "python_version": platform.python_version(),
+                            "platform": f"{sys.platform}/{platform.machine()}", "isolation": iso.model_dump()},
+                    git=git_context(repository=a.git_repository, sha=a.git_sha, ref=a.git_ref,
+                                    base_sha=a.git_base_sha, pull_request=a.pull_request))
+            except (RemoteError, httpx.HTTPError) as exc:
+                print(f"error: {exc if isinstance(exc, RemoteError) else type(exc).__name__}", file=sys.stderr)
+                return 2
+            print(f"dataset {dataset.name} v{dataset.version} ({len(cases)} cases, {dataset.content_hash[:12]}); "
+                  f"evaluation {remote.evaluation_id} {'created' if remote.created else 'resumed'} "
+                  f"(idempotency key {key}; rerun with --idempotency-key {key} to resume)")
         for name in sorted({c.entrypoint for c in configs}):
             ep = registry[name]
             if ep.prepare is not None:
@@ -277,9 +363,9 @@ def main(argv: list[str] | None = None) -> int:
                                  repeats=a.repeats, deadline_s=a.deadline_s, grace_s=a.grace_s, endpoint=endpoint,
                                  http=http, out=out, isolation=isolation_for(a.isolation_declared),
                                  python_path=default_python_path(a.registry), pass_env=a.pass_env,
-                                 cases_path=str(a.cases), keep_workdir=a.keep_workdir,
+                                 cases_path=str(a.cases or f"dataset:{a.dataset}"), keep_workdir=a.keep_workdir,
                                  secrets=[credential.reveal()] if credential else [],
-                                 identity=identity.public() if identity else None)
+                                 identity=identity.public() if identity else None, remote=remote, dataset=dataset)
         except KeyboardInterrupt:
             print(f"cancelled; partial results in {out}", file=sys.stderr)
             return 130

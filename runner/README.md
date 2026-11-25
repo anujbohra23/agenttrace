@@ -73,6 +73,36 @@ python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --cases cases.j
   say. Any refused request, failed delivery or server-side rejection makes the run unscorable, and the runner reports
   a telemetry gap to the server.
 - **Exit codes:** 0 done · 1 aborted (the server refused the key mid-run) · 2 configuration or credential error
+
+## Durable evaluations of a server dataset (E2 + E3)
+
+```bash
+python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --dataset <dataset id>[@<version>] \
+  --config baseline.json --config candidate.json --repeats 3 --idempotency-key "ci-$GITHUB_RUN_ID" \
+  --endpoint https://agenttrace.example.com --api-key-file ~/.agenttrace/runner.key
+```
+
+- **The dataset** is a versioned case list on the server (`/datasets` in the UI, or `POST /api/v3/datasets`; created
+  by an operator). The runner key must be bound to the dataset's source (and agent, if the key is agent-restricted),
+  and every configuration must run the dataset's agent. The runner checks the cases it receives against the
+  version's content hash before running anything.
+- **The evaluation** is created on the server under the runner key, with the dataset version, the configuration
+  hashes, the runner's versions and the Git context (`--git-sha`, `--git-ref`, `--git-repository`,
+  `--git-base-sha`, `--pull-request`, or GitHub Actions' `GITHUB_*` variables; recorded as runner-reported).
+- **Each result is uploaded as soon as it exists,** with bounded retries on network errors, 429 and 5xx. The server
+  accepts it only if its trace was recorded by this runner key for this agent; it never overwrites an accepted
+  result. A result that can't be uploaded stays in `--out` and is listed in `manifest.json`.
+- **Resume after a crash:** rerun with the same `--idempotency-key`. Runs the server already accepted are skipped.
+  An evaluation whose lease expired (no upload or heartbeat for 10 minutes) is `abandoned` and can't be resumed:
+  start a new one with a new key.
+- **At the end** the runner finalizes. The server decides `completed` (every expected run has a record) or
+  `incomplete`. Separately, `summary.evidence` says how many runs have verified evidence (a terminal trace owned by
+  the key, with complete telemetry): only those are scorable later. The server computes no score or verdict; the
+  runner's own pass/fail fields are stored as runner-reported claims.
+- **The local advisory comparison** is skipped, with the reason in `manifest.json`, when the configurations' local
+  results cover different cases (after a resume or an abort).
+- **Not with `--cases`:** local case files are never recorded on the server as an evaluation (unchanged behaviour).
+
   (nothing executed) · 130 cancelled (the in-flight case is stopped and its trace closed).
 
 See `docs/architecture/e1-authenticated-runner.md` for the trust boundary.
