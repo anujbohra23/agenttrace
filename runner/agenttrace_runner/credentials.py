@@ -90,17 +90,8 @@ def read_credential_fd(fd: int) -> RunnerCredential:
     return RunnerCredential(b"".join(chunks).decode().strip())
 
 
-def reexec_without_credential(credential: RunnerCredential, argv: list[str]) -> None:
-    """Replace this process with a copy whose argv and environment hold neither the key nor its file path.
-
-    A process's *initial* environment and argv stay readable by other processes of the same user (Linux
-    ``/proc/<pid>/environ`` and ``/proc/<pid>/cmdline``, macOS ``ps -E``) even after ``os.environ`` is changed, and
-    agent processes are children of this one. After ``execve`` the original blocks are gone; the key travels only
-    through an anonymous pipe, read once by the new image. Never returns."""
-    r, w = os.pipe()
-    os.write(w, credential.reveal().encode())
-    os.close(w)
-    os.set_inheritable(r, True)
+def strip_credential_args(argv: list[str]) -> list[str]:
+    """argv without anything that names or carries the credential (the key file path, a credential fd)."""
     rest, skip = [], False
     for i, arg in enumerate(argv):
         if skip:
@@ -112,8 +103,35 @@ def reexec_without_credential(credential: RunnerCredential, argv: list[str]) -> 
         if arg.startswith(("--api-key-file=", "--api-key-fd=")) or arg == "--delete-api-key-file":
             continue
         rest.append(arg)
+    return rest
+
+
+def reexec_without_credential(credential: RunnerCredential, argv: list[str]) -> None:
+    """Replace this process with a copy whose argv and environment hold neither the key nor its file path.
+
+    A process's *initial* environment and argv stay readable by other processes of the same user (Linux
+    ``/proc/<pid>/environ`` and ``/proc/<pid>/cmdline``, macOS ``ps -E``) even after ``os.environ`` is changed, and
+    agent processes are children of this one. After ``execve`` the original blocks are gone; the key travels only
+    through an anonymous pipe, read once by the new image. Never returns."""
+    rest = strip_credential_args(argv)
+    r, w = os.pipe()
+    os.write(w, credential.reveal().encode())
+    os.close(w)
+    os.set_inheritable(r, True)
     env = {k: v for k, v in os.environ.items() if k != ENV_KEY}
-    os.execve(sys.executable, [sys.executable, "-m", "agenttrace_runner", *rest, "--api-key-fd", str(r)], env)
+    # keep the interpreter's own flags (-I, -X …) from the original command line; never anything after them
+    orig = list(getattr(sys, "orig_argv", []))
+    flags = []
+    for arg in orig[1:]:
+        if arg in ("-m", "-c") or not arg.startswith("-"):
+            break
+        flags.append(arg)
+    try:
+        os.execve(sys.executable, [sys.executable, *flags, "-m", "agenttrace_runner", *rest, "--api-key-fd", str(r)],
+                  env)
+    except OSError as exc:  # nothing has run yet: fail closed, never continue with the key in the environment
+        os.close(r)
+        raise CredentialError(f"could not restart the runner without its credential: {exc.strerror}") from exc
 
 
 def harden_process() -> bool:
@@ -148,7 +166,20 @@ def validate_endpoint(url: str) -> str:
         raise CredentialError("the AgentTrace endpoint must be a bare origin (no credentials, path, query or fragment)")
     if p.scheme == "http" and not _loopback(p.hostname):
         raise CredentialError("plaintext http is only allowed for a loopback endpoint (development); use https://")
+    if p.scheme == "http" and p.hostname == "localhost" and not _resolves_to_loopback_only(p.hostname, p.port or 80):
+        # a hosts file or DNS search domain could point "localhost" elsewhere: never send a key in plaintext there
+        raise CredentialError("'localhost' does not resolve to loopback addresses only; use 127.0.0.1 or https://")
     return f"{p.scheme}://{p.netloc}"
+
+
+def _resolves_to_loopback_only(host: str, port: int) -> bool:
+    import socket
+
+    try:
+        addrs = {ai[4][0] for ai in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+    except OSError:
+        return False
+    return bool(addrs) and all(_loopback(str(a).split("%")[0]) for a in addrs)
 
 
 def tls_context(ca_file: Path | None) -> ssl.SSLContext:

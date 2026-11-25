@@ -95,6 +95,7 @@ class TelemetryRelay:
         self._endpoint = endpoint.rstrip("/")  # the destination is fixed too: never taken from a request
         self._bindings: dict[str, Binding] = {}
         self._lock = threading.Lock()
+        self._key_rejected = False  # set on the first 401 from AgentTrace: nothing more is sent with that key
         relay = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -234,6 +235,12 @@ class TelemetryRelay:
         return events
 
     def _post_upstream(self, b: Binding, path: str, payload: dict[str, Any]) -> tuple[int, bytes]:
+        if self._key_rejected:  # revoked or expired: stop at once, for every case, instead of retrying a dead key
+            with b.lock:  # counted as a failed batch by the caller (a non-2xx answer)
+                b.stats.auth_rejected = True
+                b.stats.upstream_status["not_sent"] = b.stats.upstream_status.get("not_sent", 0) + 1
+            return 401, json.dumps({"error": {"code": "relay_key_rejected", "message": "AgentTrace refused the "
+                                              "runner key; nothing more is forwarded"}}).encode()
         try:
             r = self._upstream.post(f"{self._endpoint}{path}", json=payload)  # nothing here comes from the child
         except httpx.TimeoutException:
@@ -252,6 +259,7 @@ class TelemetryRelay:
             b.stats.upstream_status[key] = b.stats.upstream_status.get(key, 0) + 1
             if r.status_code == 401:
                 b.stats.auth_rejected = True
+                self._key_rejected = True
         return r.status_code, r.content[:MAX_BODY_BYTES]
 
     def _forward_ingest(self, h: BaseHTTPRequestHandler, b: Binding, body: Any) -> None:

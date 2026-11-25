@@ -229,9 +229,19 @@ guards (`isolation.verified` stays false). They are not a security sandbox for h
 
 ## 7. Remaining limitations
 
-- **Same OS user.** An agent that knows or guesses the key file's path can read it, unless the file was deleted after
-  reading. On macOS, a same-user process with debugging rights could read the supervisor's memory. A separate OS user,
+- **Same OS user, on any platform.** An agent that knows or guesses the key file's path can read it, unless the file
+  was deleted after reading (`--delete-api-key-file`) or the key came from an environment variable. A separate OS user,
   or the customer's container or job, is the real boundary.
+- **macOS specifics.** There's no `PR_SET_DUMPABLE` equivalent.
+  - **Protected by re-exec:** `ps -E` (`KERN_PROCARGS2`) shows a same-user process's initial environment and
+    arguments, which hold neither the key nor its path after re-exec (tested).
+  - **Not protected:** `lsof -p` can list the supervisor's open files and sockets (the key file is open only for a
+    moment, and the credential pipe only until it's read). Reading another process's memory (`task_for_pid`) needs
+    root or a debugger-entitled tool (for example `lldb` with developer-tools authorization). Plain agent code can't,
+    but a user who installs such tools can.
+- **Linux specifics.** The supervisor is non-dumpable, so its `/proc/<pid>/environ`, `mem` and `fd` are denied to
+  same-user processes (tested). `/proc/<pid>/cmdline` stays world-readable, which is why the re-exec removes the key
+  file path from it. Root or `CAP_SYS_PTRACE` overrides all of this.
 - **Content is unverified.** Telemetry is agent-reported. The relay constrains where it goes and who submits it, not
   what it says.
 - **Local DoS.** Another local process can hold relay connections open (local denial of service only; there's a
@@ -242,3 +252,21 @@ guards (`isolation.verified` stays false). They are not a security sandbox for h
   refused.
 - **No central storage yet.** Results stay local (manifest, results, comparison). Durable server-side evaluations are
   E3, datasets E2, the gate E5.
+
+## 8. Pre-push security review (2026-11-25): findings and fixes
+
+| # | Finding | Fix | Test |
+|---|---|---|---|
+| R1 | Plaintext `http://localhost` was accepted by name; a hosts file or DNS search domain could point it elsewhere | `localhost` must resolve to loopback addresses only, otherwise use 127.0.0.1 or https | `test_plaintext_localhost_must_really_be_loopback` |
+| R2 | A failed `execve` would have surfaced as a raw traceback with the pipe left open; interpreter flags were dropped | Close the pipe and fail closed with a clear error; keep the interpreter's own flags; credential-argument stripping is a tested function | `test_credential_arguments_are_stripped_before_re_execution` |
+| R3 | After AgentTrace answered 401, the relay kept forwarding later batches with the dead key (the server refused them) | The first 401 marks the key rejected relay-wide: nothing more is sent, for any case | `test_a_rejected_key_stops_every_further_upload_at_once` |
+| R4 | A second SIGTERM, or a SIGINT, during cleanup could interrupt closing the trace and the relay | Cancellation is one-shot for SIGTERM and SIGINT; further signals are ignored during cleanup | `test_repeated_cancellation_signals_cannot_interrupt_cleanup` |
+
+**Also verified, no change needed:**
+- **Agents inherit no descriptors:** no pipe and no listening socket (the case worker is spawned with `close_fds`).
+- **Linux `/proc` closed to agents:** the supervisor's `mem`, `fd` and `environ` are denied.
+- **TLS:** verification ignores `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and proxy variables (`trust_env=False`);
+  redirects are never followed by the supervisor or the relay; a redirect from AgentTrace counts as a failed delivery.
+- **Case tokens:** 500 tokens were all distinct and at least 43 characters (256 bits). They're stored only as
+  SHA-256 hashes, valid for one trace, and revoked on every exit path.
+- **AD-16 and S1.2:** suites unchanged and passing.

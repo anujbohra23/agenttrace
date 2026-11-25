@@ -254,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     cases = load_cases(a.cases)
     out = a.out or Path(tempfile.mkdtemp(prefix="agenttrace-runner-"))
     signal.signal(signal.SIGTERM, _cancel)
+    signal.signal(signal.SIGINT, _cancel)
     with cred.supervisor_client(endpoint, credential, ca_file=a.ca_file) as http:
         identity = None
         try:
@@ -289,7 +290,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _cancel(signum: int, frame: object) -> None:
-    raise KeyboardInterrupt  # handled like Ctrl-C: the in-flight case is stopped and closed, partial results kept
+    """One-shot: the first SIGTERM/SIGINT cancels (the in-flight case is stopped and its trace closed, the relay shut
+    down, partial results written); further signals are ignored so they cannot interrupt that cleanup."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":

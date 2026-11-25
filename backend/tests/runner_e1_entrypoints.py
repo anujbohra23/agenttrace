@@ -62,8 +62,40 @@ def _leak_probe(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -
     except (OSError, subprocess.SubprocessError):
         pass
     print("probe: " + json.dumps(dict(os.environ)))  # into the child's own logs, which the runner keeps redacted
+    # every file descriptor this process holds, and what it is (an inherited credential pipe or relay socket would show)
+    import stat as st
+
+    fds: list[dict[str, Any]] = []
+    fd_dir = "/proc/self/fd" if Path("/proc/self/fd").exists() else "/dev/fd"
+    for name in os.listdir(fd_dir):
+        try:
+            fd = int(name)
+            mode = os.fstat(fd).st_mode
+        except (ValueError, OSError):
+            continue
+        kind = "fifo" if st.S_ISFIFO(mode) else "socket" if st.S_ISSOCK(mode) else "file" if st.S_ISREG(mode) else "other"
+        entry: dict[str, Any] = {"fd": fd, "kind": kind}
+        if kind == "socket":
+            try:
+                s = socket.socket(fileno=os.dup(fd))
+                entry["listening"] = bool(s.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN))
+                s.close()
+            except OSError:
+                entry["listening"] = None
+        fds.append(entry)
+    proc_denied: dict[str, str] = {}
+    for what in ("mem", "fd", "environ"):  # Linux: what a non-dumpable parent refuses to its children
+        try:
+            p = Path(f"/proc/{ppid}/{what}")
+            (os.listdir(p) if what == "fd" else p.open("rb").read(16))
+            proc_denied[what] = "readable"
+        except PermissionError:
+            proc_denied[what] = "denied"
+        except OSError as exc:
+            proc_denied[what] = type(exc).__name__
     return AgentOutput(output={"env": dict(os.environ), "argv": sys.argv, "files": files, "parent_env": parent_env,
-                               "parent_cmdline": parent_cmdline, "parent_ps": parent_ps})
+                               "parent_cmdline": parent_cmdline, "parent_ps": parent_ps, "fds": fds,
+                               "proc": proc_denied})
 
 
 def _forge(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:

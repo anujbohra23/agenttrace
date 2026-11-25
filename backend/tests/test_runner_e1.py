@@ -513,6 +513,12 @@ def test_cli_over_tls_authenticates_and_the_agent_never_sees_the_key(api, factor
     seen = "".join(child.get(k) or "" for k in ("parent_env", "parent_cmdline", "parent_ps"))
     assert seen, "the probe could not see its parent at all on this platform"
     assert secret not in seen and "runner.key" not in seen and "--api-key-file" not in seen
+    # no inherited descriptor: no pipe (the credential pipe) and no listening socket (the relay's)
+    assert [f for f in child["fds"] if f["kind"] == "fifo"] == []
+    assert [f for f in child["fds"] if f.get("listening")] == []
+    if sys.platform.startswith("linux"):  # the supervisor is non-dumpable: its /proc entries are closed to agents
+        assert child["proc"] == {"mem": "denied", "fd": "denied", "environ": "denied"}, child["proc"]
+        assert child["parent_env"] is None
     manifest = json.loads((out / "manifest.json").read_text())
     assert manifest["runner_identity"]["key_id"] == kid and manifest["endpoint"] == api["https"]
     # nowhere: child env/argv/files, results, manifest, kept work directory with raw logs, CLI output
@@ -655,3 +661,94 @@ def test_refused_runs_send_nothing_and_say_so(api, factory, tmp_path) -> None:
                              python_path=default_python_path(TESTS, EXTRA_PATH), log=lambda *_: None, secrets=[secret])
     r = res["results"]["w"][0]
     assert r.status == "refused" and r.telemetry_path == "none" and r.relay_stats is None and r.trace_id is None
+
+
+
+# ---- 6. pre-push security review --------------------------------------------------------------------------------------
+
+def test_credential_arguments_are_stripped_before_re_execution() -> None:
+    argv = ["run", "--registry", "m:E", "--api-key-file", "/secret/runner.key", "--endpoint", "https://x",
+            "--api-key-file=/other.key", "--delete-api-key-file", "--api-key-fd", "9", "--api-key-fd=7", "--out", "o"]
+    assert cred.strip_credential_args(argv) == ["run", "--registry", "m:E", "--endpoint", "https://x", "--out", "o"]
+
+
+def test_plaintext_localhost_must_really_be_loopback(monkeypatch) -> None:
+    real = socket.getaddrinfo
+
+    def fake(host: str, *a: Any, **k: Any) -> Any:
+        if host == "localhost":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", 8000))]
+        return real(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+    with pytest.raises(cred.CredentialError, match="does not resolve to loopback"):
+        cred.validate_endpoint("http://localhost:8000")
+    assert cred.validate_endpoint("http://127.0.0.1:8000") == "http://127.0.0.1:8000"
+
+
+def test_tls_ignores_proxy_and_certificate_environment_and_never_follows_redirects(api, monkeypatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # a proxy that would fail every request
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("SSL_CERT_FILE", str(api["ca"]))  # trusting the test CA through the environment: ignored
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(api["ca"]))
+    with cred.supervisor_client(api["https"], None) as c, pytest.raises(httpx.ConnectError):
+        c.get("/api/health")  # the environment cannot add a CA: verification fails without --ca-file
+    with cred.supervisor_client(api["https"], None, ca_file=api["ca"]) as c:
+        assert c.get("/api/health").status_code == 200  # the proxy variables were ignored
+        assert c.follow_redirects is False
+
+
+def test_the_relay_never_follows_or_rewrites_redirects() -> None:
+    up = Upstream(lambda req: httpx.Response(307, headers={"Location": "http://evil.example/api/v3/ingest"}))
+    tid = "a" * 32
+    with TelemetryRelay(up.client, "https://agenttrace.example.com") as relay:
+        token, _ = relay.bind(trace_id=tid, source="src-a", agent_id="agent-a", run_attributes={})
+        r = post(relay, token, batch(tid))
+        stats = relay.unbind(token)
+    assert r.status_code == 307 and len(up.requests) == 1  # passed back, not followed by the relay
+    assert stats.batches_failed == 1 and not stats.complete
+
+
+def test_case_tokens_are_unpredictable_single_case_and_stored_only_as_hashes() -> None:
+    up = Upstream()
+    with TelemetryRelay(up.client, "https://agenttrace.example.com") as relay:
+        tokens = [relay.bind(trace_id=f"{i:032x}", source="s", agent_id="a", run_attributes={})[0] for i in range(500)]
+        assert len(set(tokens)) == 500 and all(len(t) >= 43 for t in tokens)  # 256-bit urlsafe tokens
+        stored = list(relay._bindings)
+        assert not set(tokens) & set(stored) and all(len(h) == 64 for h in stored)  # SHA-256 only
+        assert post(relay, tokens[0], batch(f"{1:032x}")).status_code == 403  # token 0 is only for trace 0
+        for t in tokens:
+            relay.unbind(t)
+        assert relay.active_bindings == 0
+
+
+def test_a_rejected_key_stops_every_further_upload_at_once() -> None:
+    up = Upstream(lambda req: httpx.Response(401, json={"error": {"code": "unauthenticated"}}))
+    with TelemetryRelay(up.client, "https://agenttrace.example.com") as relay:
+        ta, _ = relay.bind(trace_id="a" * 32, source="s", agent_id="a", run_attributes={})
+        tb, _ = relay.bind(trace_id="b" * 32, source="s", agent_id="a", run_attributes={})
+        codes = [post(relay, ta, batch("a" * 32, source="s", agent_id="a")).status_code for _ in range(3)]
+        codes += [post(relay, tb, batch("b" * 32, source="s", agent_id="a")).status_code for _ in range(3)]
+        sa, sb = relay.unbind(ta), relay.unbind(tb)
+    assert codes == [401] * 6 and len(up.requests) == 1  # only the first request ever carried the dead key
+    assert sa.auth_rejected and sb.auth_rejected and not sa.complete and not sb.complete
+
+
+def test_repeated_cancellation_signals_cannot_interrupt_cleanup(api, factory, tmp_path) -> None:
+    secret, _ = runner_key(factory)
+    out, pid_file = tmp_path / "out", tmp_path / "agent.pid"
+    proc = cli(["--registry", E1, "--cases", str(cases(tmp_path / "c.jsonl", [{"id": "c1", "input": {}}])),
+                "--config", str(config(tmp_path / "cfg.json", "pid_sleep")), "--endpoint", api["https"],
+                "--ca-file", str(api["ca"]), "--api-key-file", str(key_file(tmp_path, secret)), "--out", str(out),
+                "--pass-env", "E1_PID_FILE"], tmp=tmp_path, popen=True, env_extra={"E1_PID_FILE": str(pid_file)})
+    end = time.monotonic() + 60
+    while not pid_file.exists() and time.monotonic() < end:
+        time.sleep(0.1)
+    agent_pid = int(pid_file.read_text())
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGTERM):  # an impatient operator or a CI timeout
+        proc.send_signal(sig)
+        time.sleep(0.05)
+    assert proc.wait(timeout=60) == 130
+    assert pid_gone(agent_pid)
+    assert json.loads((out / "manifest.json").read_text())["status"] == "cancelled"
+    with session_scope(factory) as s:
+        assert all(t.status != "RUNNING" for t in s.query(Trace).filter(Trace.source == "agenttrace-runner-e1"))
