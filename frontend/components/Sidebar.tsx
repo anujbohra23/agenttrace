@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, Bot, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
+import { Activity, Beaker, Bot, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
@@ -17,6 +17,7 @@ const NAV = [
   { href: "/optimize", label: "Optimize", icon: Sparkles, hint: "Generic optimizer for adapter-backed agents" },
   { href: "/playground", label: "Playground", icon: Play, hint: "Run the research agent" },
   { href: "/runs", label: "Run explorer", icon: ListTree, hint: "Every recorded trace" },
+  { href: "/datasets", label: "Datasets", icon: Database, hint: "Versioned evaluation cases for external agents" },
   { href: "/evaluations", label: "Evaluations", icon: Beaker, hint: "Score runs on a frozen dataset" },
   { href: "/experiments", label: "Experiments", icon: FlaskConical, hint: "A/B compare configurations" },
   { href: "/diagnoses", label: "Diagnoses", icon: Stethoscope, hint: "Why did a run fail?" },

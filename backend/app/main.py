@@ -177,7 +177,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
     from fastapi import Depends
 
-    from app.api import routes_admin, routes_auth, routes_v3, routes_v3_policy, routes_v3_reliability
+    from app.api import routes_admin, routes_auth, routes_datasets, routes_v3, routes_v3_policy, routes_v3_reliability
     from app.core.config import demo_agents_enabled
     from app.core.limits import is_demo_route
     from app.v3.auth import authorize
@@ -203,7 +203,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
 
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
               routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth,
-              routes_admin):
+              routes_admin, routes_datasets):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 
