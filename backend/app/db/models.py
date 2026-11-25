@@ -20,6 +20,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     PrimaryKeyConstraint,
@@ -1159,3 +1160,73 @@ class AgentDatasetVersion(Base):
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentEvaluation(Base):
+    """E3: one durable evaluation, created and owned by one runner key. Identity columns (dataset version, configs,
+    runner key, idempotency key) never change (trigger); only the lifecycle columns move, and only out of
+    ``running``. No score or verdict is stored here (E4/E5)."""
+
+    __tablename__ = "agent_evaluations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_evaluations"),
+                      UniqueConstraint("runner_key_id", "idempotency_key", name="uq_agent_evaluations_idempotency"),
+                      ForeignKeyConstraint(["dataset_version_id"], ["agent_dataset_versions.id"],
+                                           name="fk_agent_evaluations_dataset_version"),
+                      Index("ix_agent_evaluations_dataset", "dataset_id", "created_at"),
+                      Index("ix_agent_evaluations_status", "status", "lease_expires_at"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    dataset_id: Mapped[str] = mapped_column(String(32))
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_version: Mapped[int] = mapped_column(Integer)
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    runner_key_id: Mapped[str] = mapped_column(String(32))  # server-verified: the authenticated key
+    runner_key_name: Mapped[str] = mapped_column(String(120))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    configs: Mapped[list[Any]] = mapped_column(JsonType)  # name, entrypoint, settings, config_hash (recomputed)
+    repeats: Mapped[int] = mapped_column(Integer)
+    case_count: Mapped[int] = mapped_column(Integer)
+    expected_runs: Mapped[int] = mapped_column(Integer)
+    runner: Mapped[dict[str, Any]] = mapped_column(JsonType)  # runner-reported: versions, platform, isolation
+    git: Mapped[dict[str, Any]] = mapped_column(JsonType)  # runner-reported Git context
+    status: Mapped[str] = mapped_column(String(16))  # running | completed | incomplete | abandoned
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    runner_reported_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # counts frozen at finalization
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finalized_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentEvalRun(Base):
+    """E3: one (configuration, case, repeat) of an evaluation. ``reported`` is the runner's RunResult as uploaded
+    (runner- and agent-reported claims, never overwritten: a trigger refuses changing it or deleting the row);
+    ``verification`` and the ``*_at_verify`` columns are the server's own check of the trace evidence."""
+
+    __tablename__ = "agent_eval_runs"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_eval_runs"),
+                      UniqueConstraint("evaluation_id", "config_name", "case_id", "repeat_index",
+                                       name="uq_agent_eval_runs_slot"),
+                      UniqueConstraint("trace_id", name="uq_agent_eval_runs_trace"),
+                      ForeignKeyConstraint(["evaluation_id"], ["agent_evaluations.id"],
+                                           name="fk_agent_eval_runs_evaluation"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    evaluation_id: Mapped[str] = mapped_column(String(32))
+    config_name: Mapped[str] = mapped_column(String(64))
+    case_id: Mapped[str] = mapped_column(String(64))
+    repeat_index: Mapped[int] = mapped_column(Integer)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    payload_digest: Mapped[str] = mapped_column(String(64))
+    runner_status: Mapped[str] = mapped_column(String(16))  # runner-reported: completed | failed | timeout | refused
+    reported: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    verification: Mapped[str] = mapped_column(String(24))  # verified_complete | evidence_incomplete | not_executed
+    verification_reasons: Mapped[list[Any]] = mapped_column(JsonType)
+    trace_status_at_verify: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    telemetry_status_at_verify: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -32,6 +32,7 @@ ACTIONS = frozenset({
     "member.role_changed", "user.disabled", "user.enabled",
     "admin.access_denied",  # an authenticated non-admin (or a key) reached an admin endpoint
     "dataset.created", "dataset.version_created",  # E2
+    "evaluation.created", "evaluation.finalized", "evaluation.abandoned", "evaluation.upload_refused",  # E3
 })
 DENIAL_WINDOW_S = 600
 DENIALS_IN_FULL = 10

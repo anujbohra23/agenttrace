@@ -48,7 +48,9 @@ READ_OWN_PATHS = (re.compile(r"^/api/traces/[0-9a-f]{32}$"), re.compile(r"^/api/
 # agents (the routes answer 404 for anything else, exactly like a dataset that does not exist).
 EVALUATE_READ_PATHS = (re.compile(r"^/api/v3/datasets$"), re.compile(r"^/api/v3/datasets/[0-9a-f]{32}$"),
                        re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions$"),
-                       re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions/[0-9]{1,9}$"))
+                       re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions/[0-9]{1,9}$"),
+                       re.compile(r"^/api/v3/evaluations$"), re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}$"),
+                       re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/runs$"))
 _LAST_USED_EVERY = timedelta(seconds=60)
 # /api/auth/* handle their own authentication (login flow, logout, "who am I").
 PUBLIC = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/callback", "/api/auth/logout", "/api/auth/me"}
@@ -78,6 +80,9 @@ def required_scope(method: str, path: str) -> str | None:
         return "admin"  # S1.3a: every method, reads included
     if path == "/api/v3/runner/identity":
         return "evaluate"  # E1: a runner key introspecting itself (never a session, never another key type)
+    if (path == "/api/v3/evaluations" or path.startswith("/api/v3/evaluations/")) and method not in ("GET", "HEAD",
+                                                                                                     "OPTIONS"):
+        return "evaluate"  # E3: only runner keys create evaluations and upload runs (never a person or SDK key)
     if method in ("GET", "HEAD", "OPTIONS"):
         return "read"
     if path.startswith("/api/ingest") or path.startswith("/api/v3/ingest") or path == "/api/v3/agents/register":
