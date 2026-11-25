@@ -1116,3 +1116,46 @@ class IngestQuotaUsage(Base):
     period: Mapped[str] = mapped_column(String(8))  # minute | day
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     events: Mapped[int] = mapped_column(Integer)
+
+
+class AgentDataset(Base):
+    """E2: an evaluation dataset for one (usually external) agent, owned by one source. Immutable once created: its
+    content lives in versions; there is no update path (a trigger refuses UPDATE and DELETE)."""
+
+    __tablename__ = "agent_datasets"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_datasets"),
+                      UniqueConstraint("workspace_id", "name", name="uq_agent_datasets_name"),
+                      Index("ix_agent_datasets_agent", "agent_id"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default")
+    name: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))  # the only source whose runner keys may read it
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentDatasetVersion(Base):
+    """E2: one immutable version of a dataset's cases. ``content_hash`` is the runner's ``cases_hash`` (sha256 of the
+    canonical JSON of the normalized cases, in order). Uploading identical content returns the existing version; a
+    trigger refuses UPDATE and DELETE, so an accepted version can never change."""
+
+    __tablename__ = "agent_dataset_versions"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_dataset_versions"),
+                      UniqueConstraint("dataset_id", "version", name="uq_agent_dataset_versions_number"),
+                      UniqueConstraint("dataset_id", "content_hash", name="uq_agent_dataset_versions_hash"))
+
+    id: Mapped[str] = mapped_column(String(32))
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("agent_datasets.id", name="fk_agent_dataset_versions_dataset"))
+    version: Mapped[int] = mapped_column(Integer)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    schema_version: Mapped[str] = mapped_column(String(32), default="agenttrace.cases/v1")
+    case_count: Mapped[int] = mapped_column(Integer)
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    case_ids: Mapped[list[Any]] = mapped_column(JsonType)
+    cases: Mapped[list[Any]] = mapped_column(JsonType)  # normalized cases, in upload order
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

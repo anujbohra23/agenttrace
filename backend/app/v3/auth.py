@@ -44,6 +44,11 @@ KEY_TYPE_SCOPES: dict[str, frozenset[str]] = {
 # not owned by the key's sources is answered exactly like a trace that does not exist (404).
 READ_OWN_PATHS = (re.compile(r"^/api/traces/[0-9a-f]{32}$"), re.compile(r"^/api/v3/traces/[0-9a-f]{32}/events$"),
                   re.compile(r"^/api/v3/traces/[0-9a-f]{32}/findings$"))
+# E2/E3: what a runner key (scope `evaluate`) may read without `read`: datasets and versions bound to its sources and
+# agents (the routes answer 404 for anything else, exactly like a dataset that does not exist).
+EVALUATE_READ_PATHS = (re.compile(r"^/api/v3/datasets$"), re.compile(r"^/api/v3/datasets/[0-9a-f]{32}$"),
+                       re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions$"),
+                       re.compile(r"^/api/v3/datasets/[0-9a-f]{32}/versions/[0-9]{1,9}$"))
 _LAST_USED_EVERY = timedelta(seconds=60)
 # /api/auth/* handle their own authentication (login flow, logout, "who am I").
 PUBLIC = {"/api/health", "/api/ready", "/api/auth/login", "/api/auth/callback", "/api/auth/logout", "/api/auth/me"}
@@ -133,20 +138,23 @@ def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[s
         sources = list(key.allowed_sources) if key.allowed_sources is not None else None
         agents = list(key.allowed_agents) if key.allowed_agents is not None else None
         key_id, key_name = key.id, key.name
-    read_own_only = False
+    read_own_only = evaluate_only = False
     if scope == "admin":
         raise _forbid("forbidden", "administration requires a signed-in administrator; API keys cannot administer")
     if scope not in scopes:
         if scope == "read" and "read_own" in scopes and any(p.match(request.url.path) for p in READ_OWN_PATHS):
             read_own_only = True  # the route checks ownership and answers 404 for anything not owned
+        elif scope == "read" and "evaluate" in scopes and any(p.match(request.url.path) for p in EVALUATE_READ_PATHS):
+            evaluate_only = True  # the route filters by the key's sources and agents (404 otherwise)
         else:
             raise _forbid("forbidden", f"API key lacks the '{scope}' scope")
-    if sources is None and (scope == "ingest" or read_own_only) and source_binding_required(get_settings()):
+    if sources is None and (scope == "ingest" or read_own_only or evaluate_only) and source_binding_required(get_settings()):
         raise _forbid("forbidden", "this API key is not bound to any source; create a source-bound key "
                                    "(python -m app.keys create --type sdk --sources ...)")
     return {"mode": "token", "scope": scope, "actor": f"key:{key_name}", "scopes": " ".join(sorted(scopes)),
             "key_name": key_name, "key_id": key_id, "key_type": key_type, "allowed_sources": sources,
-            "allowed_agents": agents, "read_own_only": read_own_only}
+            "allowed_agents": agents, "read_own_only": read_own_only,
+            "evaluate_only": evaluate_only}
 
 
 def same_origin_violation(request: Request, public_url: str | None) -> str | None:
