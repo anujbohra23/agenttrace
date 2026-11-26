@@ -212,3 +212,34 @@ python -m app.keys create --name ci-runner --type runner --sources <entrypoint s
 
 The key is shown once; store it as a CI secret. It can ingest and read back its own traces only (`read_own`), expires
 after 90 days by default, and is rotated with `python -m app.keys rotate --key ci-runner`.
+
+## Container isolation and GitHub Agent CI (E6)
+
+```bash
+docker build -t agenttrace-agent:local runner/container      # the pinned agent base image (Linux hosts)
+python -m agenttrace_runner run --registry my_agents:ENTRYPOINTS --dataset <id>@<version> \
+  --config baseline.json --repeats 3 --max-runs 120 --isolation container --container-image agenttrace-agent:local \
+  --endpoint https://agenttrace.example.com --api-key-file runner.key
+```
+
+`--isolation container` runs each case's agent code in its own container:
+- **No network**, a **non-root** user, **no capabilities**, `no-new-privileges`, and a **read-only root**;
+- a small `/tmp`, and only the case's own directory is writable;
+- memory, CPU, process and time limits (`--container-memory`, `--container-cpus`, `--container-pids`, the case
+  deadline);
+- telemetry only through the relay's Unix socket, with the per-case token.
+
+The supervisor keeps the key and **never imports agent code**: the registry is described inside a container, no agent
+scorer runs on the host (the server scores the runs), and `prepare` hooks are refused. Containers are force-removed
+on completion, failure, timeout and cancellation. `--max-runs` refuses an over-budget evaluation before anything
+runs.
+
+**Limits:**
+- Linux hosts only. Docker Desktop on macOS and Windows can't share the relay's socket reliably.
+- No network means agents that call remote models or APIs can't run in this mode.
+- It is a container, not a VM, and AgentTrace doesn't verify it (`verified: false`).
+
+**GitHub:** the composite action `.github/actions/agenttrace-ci` (modes `policy`, `run`, `gate`, `decide`) and the
+template `docs/examples/agenttrace-agent-ci.yml` (three jobs on fresh VMs, fails closed). The trust model, which
+covers trusted same-repository PRs with an explicit label and is not a sandbox for hostile code, is in
+`docs/architecture/e6-agent-ci.md`.

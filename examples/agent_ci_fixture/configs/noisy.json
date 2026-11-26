@@ -1,0 +1,1 @@
+{"name": "noisy", "entrypoint": "triage", "settings": {"noise": true}}

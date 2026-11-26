@@ -1,0 +1,165 @@
+# AgentTrace Agent CI demonstration for this repository (E6): the deterministic fixture agent
+# (examples/agent_ci_fixture) evaluated on every trusted pull request: the PR's base commit as the baseline, its head
+# as the candidate, scored and gated by an AgentTrace started inside this job (there is no shared deployment).
+#
+# Differences from the three-job template for agent repositories (docs/examples/agenttrace-agent-ci.yml): one job and
+# one VM (the AgentTrace under test runs here), and it uses this pull request's own copy of the action, because the
+# action itself is what this repository develops. Consumers pin the action by a reviewed commit SHA. The trust model
+# (docs/architecture/e6-agent-ci.md) still applies: same-repository PRs only, a trusted author and the
+# `agenttrace:trusted` label; the agent runs only in the runner's locked-down containers.
+name: Agent CI (fixture)
+on:
+  pull_request:
+    paths:
+      - "examples/agent_ci_fixture/**"
+      - "runner/**"
+      - "sdk/**"
+      - ".github/actions/agenttrace-ci/**"
+      - ".github/workflows/agent-ci.yml"
+      - "scripts/agent_ci_seed.py"
+      - "backend/app/v3/evaluations.py"
+      - "backend/app/v3/scoring.py"
+      - "backend/app/v3/gates.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: agent-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  TORCH_INDEX_URL: https://download.pytorch.org/whl/cpu
+  AGENTTRACE_DATABASE_URL: postgresql+psycopg://agenttrace:agenttrace_local@127.0.0.1:5432/agenttrace
+  AGENTTRACE_AUTH_MODE: token
+  AGENTTRACE_WORKER_ENABLED: "false"
+
+jobs:
+  agent-ci:
+    name: Agent CI (fixture)
+    # forks never run this job at all (not even the policy step, which comes from the PR's tree here)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: agenttrace
+          POSTGRES_PASSWORD: agenttrace_local
+          POSTGRES_DB: agenttrace
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agenttrace -d agenttrace"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    steps:
+      - name: Check out the base (baseline) and the head (candidate) separately
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: base
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: head
+          persist-credentials: false
+
+      - id: policy
+        uses: ./head/.github/actions/agenttrace-ci
+        with:
+          mode: policy
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.policy.outputs.trusted == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: head/backend/constraints.txt
+      - name: Install the AgentTrace server under test (CPU-only PyTorch, pinned by constraints)
+        if: steps.policy.outputs.trusted == 'true'
+        working-directory: head
+        run: |
+          set -euo pipefail
+          TORCH_VERSION="$(grep -E '^torch==' backend/constraints.txt | cut -d= -f3)"
+          python -m pip install -q -c backend/constraints.txt --index-url "$TORCH_INDEX_URL" \
+            --extra-index-url https://pypi.org/simple "torch==${TORCH_VERSION}+cpu"
+          python -m pip install -q -c backend/constraints.txt -e backend -e ./runner -e ./sdk
+      - name: Start AgentTrace (token mode, loopback)
+        if: steps.policy.outputs.trusted == 'true'
+        working-directory: head/backend
+        env:
+          PYTHONPATH: .:../examples
+        run: |
+          set -euo pipefail
+          alembic upgrade head
+          nohup uvicorn app.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/agenttrace-api.log" 2>&1 &
+          for _ in $(seq 1 90); do curl -sf http://127.0.0.1:8000/api/health >/dev/null && exit 0; sleep 1; done
+          tail -50 "$RUNNER_TEMP/agenttrace-api.log"; exit 1
+      - id: seed
+        if: steps.policy.outputs.trusted == 'true'
+        name: Seed the fixture dataset, suite and gate (pinned versions) and a source-bound runner key
+        working-directory: head/backend
+        env:
+          PYTHONPATH: .:../examples
+        run: python ../scripts/agent_ci_seed.py http://127.0.0.1:8000
+
+      - id: baseline
+        if: steps.policy.outputs.trusted == 'true'
+        uses: ./head/.github/actions/agenttrace-ci
+        with:
+          mode: run
+          side: baseline
+          endpoint: http://127.0.0.1:8000
+          runner-key: ${{ steps.seed.outputs.runner-key }}
+          dataset: ${{ steps.seed.outputs.dataset }}
+          registry: agent_ci_fixture.agent:ENTRYPOINTS
+          agent-path: base/examples
+          config: base/examples/agent_ci_fixture/configs/baseline.json
+          repeats: "3"
+          max-runs: "36"
+          deadline-s: "60"
+      - id: candidate
+        if: steps.policy.outputs.trusted == 'true'
+        uses: ./head/.github/actions/agenttrace-ci
+        with:
+          mode: run
+          side: candidate
+          endpoint: http://127.0.0.1:8000
+          runner-key: ${{ steps.seed.outputs.runner-key }}
+          dataset: ${{ steps.seed.outputs.dataset }}
+          registry: agent_ci_fixture.agent:ENTRYPOINTS
+          agent-path: head/examples
+          config: head/examples/agent_ci_fixture/configs/candidate.json
+          repeats: "3"
+          max-runs: "36"
+          deadline-s: "60"
+      - id: gate
+        if: steps.policy.outputs.trusted == 'true'
+        uses: ./head/.github/actions/agenttrace-ci
+        with:
+          mode: gate
+          endpoint: http://127.0.0.1:8000
+          runner-key: ${{ steps.seed.outputs.runner-key }}
+          gate: ${{ steps.seed.outputs.gate }}
+          baseline-evaluation: ${{ steps.baseline.outputs.evaluation-id }}
+          baseline-config: ${{ steps.baseline.outputs.config }}
+          candidate-evaluation: ${{ steps.candidate.outputs.evaluation-id }}
+          candidate-config: ${{ steps.candidate.outputs.config }}
+      - name: Upload the sanitized verdict and summary
+        if: always() && steps.policy.outputs.trusted == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agenttrace-verdict
+          path: ${{ runner.temp }}/agenttrace-gate
+          if-no-files-found: warn
+      - name: Required check (fails closed)
+        if: always()
+        uses: ./head/.github/actions/agenttrace-ci
+        with:
+          mode: decide
+          trusted: ${{ steps.policy.outputs.trusted }}
+          reason: ${{ steps.policy.outputs.reason }}
+          gate-result: ${{ steps.gate.outcome }}
+          verdict: ${{ steps.gate.outputs.verdict }}

@@ -32,6 +32,10 @@ import httpx
 from agenttrace_sdk.v3 import SDK_VERSION
 
 from agenttrace_runner import RUNNER_VERSION
+from agenttrace_runner.container import ContainerError, ContainerSpec, describe_registry
+from agenttrace_runner.container import available as container_available
+from agenttrace_runner.container import isolation as container_isolation
+from agenttrace_runner.container import supported as container_supported
 from agenttrace_runner.contract import Case, Isolation, RunConfig, RunRequest, RunResult, canonical_hash, config_hash
 from agenttrace_runner.executor import CredentialRejected, ExecutorSettings, execute
 from agenttrace_runner.interface import Entrypoint, load_registry
@@ -95,7 +99,7 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                    pass_env: Sequence[str] = (), cases_path: str = "-", keep_workdir: bool = False,
                    log: Callable[[str], None] = print, use_relay: bool = True, secrets: Sequence[str] = (),
                    identity: dict[str, Any] | None = None, remote: RemoteEvaluation | None = None,
-                   dataset: DatasetVersion | None = None) -> dict[str, Any]:
+                   dataset: DatasetVersion | None = None, container: ContainerSpec | None = None) -> dict[str, Any]:
     """Run every case under every config. With ``use_relay`` (the default) agent telemetry goes through the
     supervisor's loopback relay under ``http``'s credential; the agent processes never receive it.
 
@@ -126,10 +130,14 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
         remote.start_heartbeat()
     out.mkdir(parents=True, exist_ok=True)
     workdir = Path(tempfile.mkdtemp(prefix="agenttrace-runner-work-"))  # created 0700
-    relay = TelemetryRelay(http, endpoint).__enter__() if use_relay else None
+    if container is not None and not use_relay:
+        raise ValueError("container isolation needs the telemetry relay")
+    sock_dir = socket_dir(workdir) if container else None
+    relay = TelemetryRelay(http, endpoint, unix_socket=sock_dir / "relay.sock" if sock_dir else None
+                           ).__enter__() if use_relay else None
     settings = ExecutorSettings(registry_spec=registry_spec, endpoint=endpoint, http=http, workdir=workdir,
                                 isolation=isolation, python_path=list(python_path), pass_env=list(pass_env),
-                                cases_hash=chash, relay=relay, secrets=list(secrets))
+                                cases_hash=chash, relay=relay, secrets=list(secrets), container=container)
     results: dict[str, list[RunResult]] = {}
     loop_done = False
     try:
@@ -174,13 +182,18 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
             relay.close()  # listener gone, every case token dead
         if not keep_workdir:
             shutil.rmtree(workdir, ignore_errors=True)
+        if sock_dir is not None and sock_dir != workdir:
+            shutil.rmtree(sock_dir, ignore_errors=True)
         if remote is not None:  # an unexpected error is reported as aborted, never as completed
             _finalize(remote, manifest, log,
                       runner_status=manifest.status if loop_done or manifest.status != "completed" else "aborted")
     manifest.ended_at = datetime.now(UTC).isoformat()
     aggregates = {name: aggregate(rs) for name, rs in results.items()}
     comparison = None
-    if len(configs) >= 2:
+    if container is not None and len(configs) >= 2:
+        manifest.notes.append("no local comparison: in container mode no agent scorer runs in the supervisor; the "
+                              "server scores the runs (E4) and decides the gate (E5)")
+    elif len(configs) >= 2:
         base, cand = aggregates[configs[0].name], aggregates[configs[1].name]
         if base and set(base) == set(cand):
             comparison = compare_repeated(base, cand)
@@ -197,6 +210,15 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
     if manifest.status == "cancelled":
         raise KeyboardInterrupt  # the caller (CLI) exits 130 after the partial outputs were written
     return {"manifest": manifest, "results": results, "aggregates": aggregates, "comparison": comparison}
+
+
+def socket_dir(workdir: Path) -> Path:
+    """Where the relay's Unix socket lives (E6). Socket paths are limited to ~104-108 bytes, so a long work directory
+    (a deep TMPDIR) gets a separate private 0700 directory under /tmp instead; it is removed at the end."""
+    if len(str(workdir / "relay.sock")) <= 100:
+        return workdir
+    base = os.environ.get("AGENTTRACE_RUNNER_SOCKET_DIR") or "/tmp"  # read by the supervisor only
+    return Path(tempfile.mkdtemp(prefix="at-relay-", dir=base))
 
 
 def _finalize(remote: RemoteEvaluation, manifest: Manifest, log: Callable[[str], None], *, runner_status: str) -> None:
@@ -278,6 +300,16 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--deadline-s", type=float, default=120.0)
     r.add_argument("--grace-s", type=float, default=5.0)
     r.add_argument("--pass-env", action="append", default=[], help="extra environment variable to forward to agents")
+    r.add_argument("--isolation", choices=["process", "container"], default="process",
+                   help="process: one subprocess per case (development guards); container: one locked-down container "
+                        "per case (no network, non-root, no capabilities, read-only root, limits; E6)")
+    r.add_argument("--container-image", default=None, help="with --isolation container: the agent image "
+                                                           "(the runner and SDK are mounted read-only from this host)")
+    r.add_argument("--container-memory", default="512m")
+    r.add_argument("--container-cpus", default="1")
+    r.add_argument("--container-pids", type=int, default=128)
+    r.add_argument("--max-runs", type=int, default=None,
+                   help="refuse, before anything runs, if cases x repeats x configs exceeds this budget")
     r.add_argument("--isolation-declared", choices=["container"], default=None,
                    help="record (unverified) that this runner runs inside a container")
     r.add_argument("--endpoint", default="http://127.0.0.1:8000",
@@ -301,7 +333,12 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--api-key-file", type=Path, default=None)
     g.add_argument("--ca-file", type=Path, default=None)
     g.add_argument("--out", type=Path, default=None, help="write the verdict JSON here")
+    sub.add_parser("ci", help="GitHub Agent CI steps (E6): policy | run-side | gate | decide", add_help=False)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv[:1] == ["ci"]:
+        from agenttrace_runner.ci import main as ci_main
+
+        return ci_main(raw_argv[1:])
     a = ap.parse_args(argv)
     if a.cmd == "verdict":
         return verdict_main(a)
@@ -327,7 +364,28 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     # the supervisor may reach the endpoint and loopback; agent processes only loopback (the relay, fixtures)
     install_egress_guard(allowed_hosts=resolve_endpoint_addresses(endpoint) if endpoint.startswith("https") else ())
-    registry = load_registry(a.registry)
+    spec: ContainerSpec | None = None
+    registry: Mapping[str, Entrypoint] = {}
+    if a.isolation == "container":
+        try:
+            if not a.container_image:
+                raise ContainerError("--isolation container needs --container-image")
+            spec = ContainerSpec(image=a.container_image, memory=a.container_memory, cpus=a.container_cpus,
+                                 pids=a.container_pids)
+            if (why := container_supported()) is not None:
+                raise ContainerError(why)
+            if not container_available():
+                raise ContainerError("the Docker daemon is not reachable")
+            # E6: the supervisor holds the key; it never imports agent code. The registry is described inside a
+            # locked-down container and represented by inert stubs (no fn, no scorer, no prepare on the host).
+            with tempfile.TemporaryDirectory(prefix="agenttrace-describe-") as d:
+                registry = describe_registry(spec, registry=a.registry, code_paths=default_python_path(a.registry),
+                                             workdir=Path(d))
+        except ContainerError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+    if spec is None:
+        registry = load_registry(a.registry)
     configs = [load_config(p) for p in a.config]
     unknown = [c.entrypoint for c in configs if c.entrypoint not in registry]
     if unknown:
@@ -339,7 +397,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.idempotency_key is not None and not a.dataset:
         print("error: --idempotency-key applies only to --dataset", file=sys.stderr)
         return 2
+    isolation_label = container_isolation(spec) if spec else isolation_for(a.isolation_declared)
     cases = load_cases(a.cases) if a.cases else []
+    if a.cases and a.max_runs is not None and len(cases) * a.repeats * len(configs) > a.max_runs:
+        print(f"error: {len(cases)} cases x {a.repeats} repeats x {len(configs)} configs exceeds --max-runs "
+              f"{a.max_runs}; nothing was run", file=sys.stderr)
+        return 2
     out = a.out or Path(tempfile.mkdtemp(prefix="agenttrace-runner-"))
     signal.signal(signal.SIGTERM, _cancel)
     signal.signal(signal.SIGINT, _cancel)
@@ -365,8 +428,11 @@ def main(argv: list[str] | None = None) -> int:
                     raise RemoteError(f"dataset {dataset.name!r} is for agent {dataset.agent_id!r}; the "
                                       f"configurations run {sorted(agents)}")
                 cases = dataset.cases
+                if a.max_runs is not None and len(cases) * a.repeats * len(configs) > a.max_runs:
+                    raise RemoteError(f"{len(cases)} cases x {a.repeats} repeats x {len(configs)} configs exceeds "
+                                      f"--max-runs {a.max_runs}; nothing was run")
                 key = a.idempotency_key or uuid.uuid4().hex
-                iso = isolation_for(a.isolation_declared)
+                iso = isolation_label
                 remote = RemoteEvaluation.create(
                     http, endpoint, dataset=dataset, configs=configs, repeats=a.repeats, idempotency_key=key,
                     runner={"version": RUNNER_VERSION, "sdk_version": SDK_VERSION,
@@ -380,6 +446,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"dataset {dataset.name} v{dataset.version} ({len(cases)} cases, {dataset.content_hash[:12]}); "
                   f"evaluation {remote.evaluation_id} {'created' if remote.created else 'resumed'} "
                   f"(idempotency key {key}; rerun with --idempotency-key {key} to resume)")
+        if spec is not None and any(registry[c.entrypoint].prepare is not None for c in configs):
+            print("error: an entrypoint has a parent-side prepare hook, which would run agent code in the supervisor "
+                  "(it holds the key): not allowed with --isolation container", file=sys.stderr)
+            return 2
         for name in sorted({c.entrypoint for c in configs}):
             ep = registry[name]
             if ep.prepare is not None:
@@ -388,11 +458,12 @@ def main(argv: list[str] | None = None) -> int:
         try:
             res = run_evaluation(registry_spec=a.registry, registry=registry, cases=cases, configs=configs,
                                  repeats=a.repeats, deadline_s=a.deadline_s, grace_s=a.grace_s, endpoint=endpoint,
-                                 http=http, out=out, isolation=isolation_for(a.isolation_declared),
+                                 http=http, out=out, isolation=isolation_label,
                                  python_path=default_python_path(a.registry), pass_env=a.pass_env,
                                  cases_path=str(a.cases or f"dataset:{a.dataset}"), keep_workdir=a.keep_workdir,
                                  secrets=[credential.reveal()] if credential else [],
-                                 identity=identity.public() if identity else None, remote=remote, dataset=dataset)
+                                 identity=identity.public() if identity else None, remote=remote, dataset=dataset,
+                                 container=spec)
         except KeyboardInterrupt:
             print(f"cancelled; partial results in {out}", file=sys.stderr)
             return 130

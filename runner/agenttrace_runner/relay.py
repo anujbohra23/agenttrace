@@ -22,11 +22,14 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import socketserver
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -90,7 +93,11 @@ class TelemetryRelay:
     """Start with ``with TelemetryRelay(http, endpoint) as relay:``; the listener and every binding are gone
     afterwards."""
 
-    def __init__(self, upstream: httpx.Client, endpoint: str, *, host: str = "127.0.0.1") -> None:
+    def __init__(self, upstream: httpx.Client, endpoint: str, *, host: str = "127.0.0.1",
+                 unix_socket: Path | None = None) -> None:
+        """``unix_socket`` (E6, container mode): also serve on this Unix socket (mode 0666, inside the runner's private
+        0700 work directory). Containers without any network reach the relay only through it; requests are checked
+        exactly as on TCP (the same per-case tokens, Host and path rules)."""
         self._upstream = upstream  # the supervisor's client: the runner key is fixed at construction
         self._endpoint = endpoint.rstrip("/")  # the destination is fixed too: never taken from a request
         self._bindings: dict[str, Binding] = {}
@@ -119,10 +126,21 @@ class TelemetryRelay:
         self.port = int(self._server.server_address[1])
         self.url = f"http://127.0.0.1:{self.port}"
         self._thread = threading.Thread(target=self._server.serve_forever, name="agenttrace-relay", daemon=True)
+        self.unix_socket = unix_socket
+        self._uds: socketserver.ThreadingUnixStreamServer | None = None
+        self._uds_thread: threading.Thread | None = None
+        if unix_socket is not None:
+            self._uds = socketserver.ThreadingUnixStreamServer(str(unix_socket), Handler)
+            self._uds.daemon_threads = True
+            os.chmod(unix_socket, 0o666)  # the container's user (nobody) must connect; the token authenticates
+            self._uds_thread = threading.Thread(target=self._uds.serve_forever, name="agenttrace-relay-uds",
+                                                daemon=True)
 
     # ---- lifecycle ------------------------------------------------------------------------------------------------
     def __enter__(self) -> TelemetryRelay:
         self._thread.start()
+        if self._uds_thread is not None:
+            self._uds_thread.start()
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -133,6 +151,11 @@ class TelemetryRelay:
             self._bindings.clear()
         self._server.shutdown()
         self._server.server_close()
+        if self._uds is not None:
+            self._uds.shutdown()
+            self._uds.server_close()
+            if self.unix_socket is not None:
+                self.unix_socket.unlink(missing_ok=True)
         self._thread.join(timeout=5)
 
     def bind(self, *, trace_id: str, source: str, agent_id: str, run_attributes: Mapping[str, Any]) -> tuple[str, Binding]:

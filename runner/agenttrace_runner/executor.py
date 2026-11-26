@@ -31,6 +31,8 @@ from agenttrace_sdk.v3 import SDK_VERSION
 from pydantic import ValidationError
 
 from agenttrace_runner import RUNNER_VERSION, evaluators
+from agenttrace_runner import container as ctr
+from agenttrace_runner.container import ContainerSpec
 from agenttrace_runner.contract import (
     CaseOutput,
     Isolation,
@@ -67,6 +69,7 @@ class ExecutorSettings:
     parent_env: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
     relay: TelemetryRelay | None = None  # E1: agent telemetry goes through it; the agent never gets the runner key
     secrets: Sequence[str] = ()  # values that must never reach a child (the runner key)
+    container: ContainerSpec | None = None  # E6: run each case in a locked-down container (needs the relay's socket)
 
 
 def _now() -> str:
@@ -166,6 +169,8 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
 
     case_dir = s.workdir / f"{req.run_id}"
     case_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if s.container is not None:  # the container's user (nobody) writes its result here; the work dir stays 0700
+        case_dir.chmod(0o777)
     req_path, res_path = case_dir / "request.json", case_dir / "result.json"
     req_path.write_text(req.model_dump_json())
     # E1: the child talks to the relay with a per-case token, never to AgentTrace with the runner key
@@ -177,13 +182,33 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
     else:
         telemetry = {"AGENTTRACE_ENDPOINT": s.endpoint}
     relay_stats: RelayStats | None = None
+    name: str | None = None
     try:
         env = child_environment(s.parent_env, pass_env=s.pass_env, secrets=s.secrets,
                                 extra={**telemetry, "PYTHONPATH": os.pathsep.join(s.python_path)})
-        argv = [sys.executable, "-m", "agenttrace_runner.case_worker", "--registry", s.registry_spec,
-                "--request", str(req_path), "--result", str(res_path)]
-        po = run_case_process(argv, env=env, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
-                              stdout_path=case_dir / "stdout.log", stderr_path=case_dir / "stderr.log")
+        if s.container is not None:
+            if s.relay is None or s.relay.unix_socket is None:
+                raise ValueError("container isolation needs the relay's Unix socket")
+            name = ctr.container_name(req.run_id)
+            env_file = s.workdir / f"{req.run_id}.env"  # outside the mounted case directory
+            argv, code_path = ctr.argv(s.container, name=name, case_dir=case_dir, relay_socket=s.relay.unix_socket,
+                                       code_paths=s.python_path, env_file=env_file, registry=s.registry_spec)
+            inner = {k: v for k, v in env.items() if k in set(s.pass_env) or k in (
+                "AGENTTRACE_ENDPOINT", "AGENTTRACE_INGEST_KEY", "LANG", "LC_ALL")}  # no host paths or HOME
+            ctr.write_env_file(env_file, {**inner, "AGENTTRACE_RELAY_SOCKET": ctr.SOCKET, "AGENTTRACE_CODE_PATH": code_path,
+                                          "HOME": "/tmp", "TMPDIR": "/tmp", "PYTHONDONTWRITEBYTECODE": "1",
+                                          "PYTHONUNBUFFERED": "1"})
+            # the docker CLI is trusted host code: the supervisor's own environment (Docker context, DOCKER_HOST,
+            # DOCKER_CONFIG), minus anything carrying the runner key (it was removed from the environment on load)
+            outer = {k: v for k, v in s.parent_env.items() if not any(x and x in v for x in s.secrets)}
+            po = run_case_process(argv, env=outer, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
+                                  stdout_path=s.workdir / f"{req.run_id}.stdout.log",
+                                  stderr_path=s.workdir / f"{req.run_id}.stderr.log")
+        else:
+            argv = [sys.executable, "-m", "agenttrace_runner.case_worker", "--registry", s.registry_spec,
+                    "--request", str(req_path), "--result", str(res_path)]
+            po = run_case_process(argv, env=env, cwd=case_dir, deadline_s=req.deadline_s, grace_s=req.grace_s,
+                                  stdout_path=case_dir / "stdout.log", stderr_path=case_dir / "stderr.log")
     except KeyboardInterrupt:
         # cancelled while the agent ran (run_case_process already killed its process group): close the trace.
         # The case token is revoked by the `finally` below either way.
@@ -192,6 +217,8 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
                         reason=RunError(category="cancelled", message="the runner was cancelled during this case"))
         raise
     finally:
+        if name is not None:
+            ctr.remove(name)  # completion, failure, timeout or cancellation: the container never outlives its case
         if token is not None and s.relay is not None:
             relay_stats = s.relay.unbind(token)  # the token is dead from here on
 
