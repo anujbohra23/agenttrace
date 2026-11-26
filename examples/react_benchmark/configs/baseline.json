@@ -1,0 +1,1 @@
+{"name": "baseline", "entrypoint": "react_agent", "settings": {"model": "ollama/qwen2.5:7b-instruct", "recursion_limit": 12}}

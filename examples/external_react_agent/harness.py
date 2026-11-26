@@ -91,11 +91,13 @@ def make_client(endpoint: str, http_client: httpx.Client | None = None) -> V3Cli
 def run(question: str = DEFAULT_QUESTION, *, mode: Mode = "ok", endpoint: str = "http://127.0.0.1:8000",
         model: str = DEFAULT_MODEL, recursion_limit: int = 12, client: V3Client | None = None,
         context_overrides: dict[str, Any] | None = None, config_version: str | None = None,
-        trace_id: str | None = None, run_attributes: dict[str, Any] | None = None) -> RunReport:
+        trace_id: str | None = None, run_attributes: dict[str, Any] | None = None,
+        documents: list[dict[str, Any]] | None = None) -> RunReport:
     """Run the upstream graph once. ``context_overrides`` (optional) sets other upstream ``Context`` fields
     (only those in ``CONTEXT_OVERRIDES``); ``config_version`` (optional) is recorded on the run; ``trace_id``
     (optional) is a pre-allocated trace id (e.g. from an evaluation runner); ``run_attributes`` (optional) are
-    recorded on the root span. With all of them left as ``None`` the behaviour is exactly the original one."""
+    recorded on the root span; ``documents`` (optional) replaces the static fixture index with a case's own
+    synthetic search documents. With all of them left as ``None`` the behaviour is exactly the original one."""
     from react_agent import graph  # the upstream compiled graph, unmodified
     from react_agent.context import Context
 
@@ -106,7 +108,7 @@ def run(question: str = DEFAULT_QUESTION, *, mode: Mode = "ok", endpoint: str = 
     client = client or make_client(endpoint)
     fault = FAULTS[mode]
     answer, error, n_messages = None, None, 0
-    with (FixtureSearchServer(mode) as fixture, tavily_pointed_at(fixture.url),
+    with (FixtureSearchServer(mode, documents=documents) as fixture, tavily_pointed_at(fixture.url),
           trace_run(client, "react_agent", input={"question": question}, environment="sandbox",
                     agent_version=AGENT_VERSION, synthetic_fault=fault, config_version=config_version,
                     trace_id=trace_id, attributes=run_attributes) as root):

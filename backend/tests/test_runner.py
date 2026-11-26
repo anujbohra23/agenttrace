@@ -278,7 +278,10 @@ def test_runner_real_model(tmp_path) -> None:
     cases = [c for c in load_cases(EXAMPLES / "cases" / "react.jsonl") if c.id in ("r01-founded-year", "r07-founded-year-http-500")]
     configs = [load_config(EXAMPLES / "configs" / n) for n in ("react_baseline.json", "react_candidate.json")]
     with httpx.Client(timeout=30) as http:
+        from external_react_agent import policies
+
         reg = load_registry(registry)
+        policies.register(http, endpoint)  # the operator's step (a runner key never holds `operate`)
         reg["react_agent"].prepare(http, endpoint, configs)  # type: ignore[misc]
         res = run_evaluation(registry_spec=registry, registry=reg, cases=cases, configs=configs, repeats=2,
                              deadline_s=180, grace_s=5, endpoint=endpoint, http=http, out=tmp_path / "out",

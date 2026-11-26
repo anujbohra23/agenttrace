@@ -14,6 +14,7 @@ records are produced inside the agent process, so the runner treats them as clai
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -61,6 +62,15 @@ class ToolSet:
 
     def mode(self, name: str) -> ToolMode:
         return self._modes[name]
+
+    def fixture(self, name: str) -> Any | None:
+        """The case's canned data for a declared tool (``Case.fixtures``), or None. Read-only: a copy is returned.
+
+        For agents whose tool can only be virtualized at the network edge (e.g. the unmodified ReAct agent), the
+        harness serves this data itself, so the dataset's content hash still covers what the agent could find."""
+        if name not in self._decls or name not in self._fixtures:
+            return None
+        return copy.deepcopy(self._fixtures[name])
 
     def call(self, name: str, **args: Any) -> Any:
         decl = self._decls.get(name)

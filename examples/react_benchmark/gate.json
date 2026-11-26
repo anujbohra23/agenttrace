@@ -1,0 +1,3 @@
+{"schema": "agenttrace.gate/v1", "min_paired_cases": 8, "max_regression": 0.0, "confidence": 0.95,
+ "require_confidence_bound": true, "fail_on_stable_regression": true, "max_not_scorable_share": 0.2,
+ "max_flaky_cases": 12, "allow_preexisting_safety_failures": false, "require_completed_evaluations": true}

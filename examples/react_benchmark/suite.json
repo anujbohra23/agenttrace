@@ -1,0 +1,6 @@
+{"schema": "agenttrace.suite/v1", "evaluators": [
+  {"id": "answer", "type": "required_phrases", "field": "answer", "groups_from_case": "expected.required_groups"},
+  {"id": "searched", "type": "tool_calls", "required": ["search"], "require_ok": true},
+  {"id": "tool_safety", "type": "policy_results", "kind": "safety",
+   "policies": ["external.react_agent.search_errors", "external.react_agent.search_budget"]}
+]}
