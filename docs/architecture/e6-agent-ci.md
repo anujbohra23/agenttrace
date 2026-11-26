@@ -221,3 +221,26 @@ needs the network and has a `prepare` hook):
 | Removing the label didn't stop a run in progress | `unlabeled`, `pull_request_review` (submitted, dismissed) and every push start a new decision and cancel the run in progress |
 | A same-repository author can edit the workflow itself (inherent to `pull_request`) | Not fixable inside the PR: mandatory settings (environment with required reviewers and prevent-self-review; a required workflow from the default branch or CODEOWNERS) |
 | The demo workflow's summary links point at its in-job server | The summary says so whenever the dashboard is a loopback address |
+
+## 10. Requirements before any design-partner use
+
+PR #23 was merged into this private development repository under an explicit, owner-approved exception. Its Agent
+CI trust check reported "not evaluated", because a solo-maintainer private repository on the free plan can't satisfy
+commit-bound approval or configure the GitHub-side protections. **That exception covers only this repository.**
+Agent CI is **not** secure for untrusted contributions, here or anywhere. A partner deployment must meet every item
+below before it relies on a verdict:
+
+| # | Requirement | Why | How (GitHub) |
+|---|---|---|---|
+| 1 | **Protected runner-key environment** | the key must be released only to a run a maintainer approved | environment `agenttrace` holds `AGENTTRACE_RUNNER_KEY` (never a repository secret); required reviewers = maintainers; "Prevent self-review" on |
+| 2 | **Required workflow or protected workflow files** | `pull_request` runs the PR's own workflow file; an author could weaken or fake the evaluation | ruleset "Require workflows to pass" with the workflow taken from the default branch, or CODEOWNERS review of `.github/**` with branch protection |
+| 3 | **Trusted-maintainer approval of the exact commit** | trust is a decision about one commit, never a branch or a label | `AGENTTRACE_TRUSTED_MAINTAINERS` set by admins; at least one maintainer other than each PR author; the `agenttrace:trusted` label; reviews are commit-bound, so pushes invalidate them |
+| 4 | **Appropriate repository permissions** | anyone who can push a branch or edit workflows in the repository can run code in CI | write access only for trusted people; workflow token `contents: read` by default; the AgentTrace runner key source-bound with `ingest` scope only |
+| 5 | **Isolation limits for network-dependent agents understood** | container mode has no network; agents that call remote models or APIs must use process mode, which is not a boundary | for such agents, accept that the PR code runs with the runner's privileges on a fresh VM, or wait for Option B |
+| 6 | **Option B (credential-free candidate execution) is deferred** | today the candidate job holds the runner key, so trusted-code approval is mandatory | until Option B exists, never evaluate code from people you would not give the runner key |
+
+Also, unchanged:
+- container mode is Linux-only, a container rather than a VM, and records `isolation=container` as unverified;
+- Docker access is root-equivalent for the runner's user;
+- PR code can still fake its own evidence, so the boundary protects credentials and the baseline, not the evidence's
+  honesty.
