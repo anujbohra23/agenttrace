@@ -1,0 +1,167 @@
+# AgentTrace Agent CI (E6): evaluate an agent on a pinned dataset version, decide a regression gate server-side, and
+# fail the pull-request check unless the verdict is PASS. Trust model: docs/architecture/e6-agent-ci.md. This is for
+# TRUSTED pull-request code; it is not a sandbox for hostile code.
+#
+# Reference it pinned by commit SHA (the runner and SDK are installed from this action's own checkout, never from the
+# pull request):   uses: <owner>/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+#
+# Every input reaches the steps as an environment variable and is validated by `python -m agenttrace_runner ci`;
+# nothing is interpolated into a shell.
+name: AgentTrace Agent CI
+description: Evaluate an agent with AgentTrace and gate the pull request on the server-side verdict (fail closed).
+inputs:
+  mode:
+    description: "policy | run | gate | decide"
+    required: true
+  endpoint:
+    description: AgentTrace origin (https://...; plain http only for loopback)
+    default: ""
+  runner-key:
+    description: A source-bound AgentTrace runner key (pass a secret). Empty = not evaluated (fails closed).
+    default: ""
+  ca-file:
+    description: Extra CA certificate for the endpoint's TLS (path relative to the workspace)
+    default: ""
+  # policy
+  trusted-maintainers:
+    description: >-
+      Comma-separated GitHub logins whose decisions authorize evaluating PR code: pass a repository variable that only
+      admins can change (vars.AGENTTRACE_TRUSTED_MAINTAINERS), never a value from the pull request. Empty = nobody.
+    default: ""
+  require-label:
+    description: Label that must be on the PR (in addition to a maintainer's approval of the exact head commit)
+    default: agenttrace:trusted
+  github-token:
+    description: Read-only token used by the policy step to read the PR's reviews (pull-requests read)
+    default: ${{ github.token }}
+  # run
+  side:
+    description: "baseline | candidate"
+    default: ""
+  dataset:
+    description: Pinned dataset version, <dataset id>@<version>
+    default: ""
+  registry:
+    description: The agent's entrypoint registry, package.module:ATTRIBUTE
+    default: ""
+  agent-path:
+    description: Workspace-relative directory put on the import path for the agent's code
+    default: ""
+  config:
+    description: Workspace-relative configuration JSON for this side
+    default: ""
+  repeats:
+    description: Repeats per case (1-10)
+    default: "3"
+  max-runs:
+    description: Budget, cases x repeats (refused before anything runs when exceeded)
+    default: "200"
+  deadline-s:
+    description: Per-case deadline in seconds (1-900)
+    default: "120"
+  agent-image:
+    description: A trusted, prebuilt agent image (FROM the AgentTrace agent base image); default builds the base image
+    default: ""
+  # gate
+  gate:
+    description: Pinned gate version, <gate id>@<version>
+    default: ""
+  baseline-evaluation:
+    default: ""
+  baseline-config:
+    default: ""
+  candidate-evaluation:
+    default: ""
+  candidate-config:
+    default: ""
+  dashboard-url:
+    description: AgentTrace dashboard origin for the summary links (default the endpoint)
+    default: ""
+  # decide
+  trusted:
+    default: ""
+  reason:
+    default: ""
+  gate-result:
+    default: ""
+  verdict:
+    default: ""
+outputs:
+  trusted:
+    value: ${{ steps.policy.outputs.trusted }}
+  reason:
+    value: ${{ steps.policy.outputs.reason }}
+  sha:
+    description: The commit the trust decision covers (check out exactly this commit for the candidate)
+    value: ${{ steps.policy.outputs.sha }}
+  evaluation-id:
+    value: ${{ steps.run.outputs.evaluation-id }}
+  config:
+    value: ${{ steps.run.outputs.config }}
+  verdict:
+    value: ${{ steps.gate.outputs.verdict }}
+  verdict-id:
+    value: ${{ steps.gate.outputs.verdict-id }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - name: Install the pinned AgentTrace runner and SDK (from this action's own ref)
+      shell: bash
+      env:
+        AT_ROOT: ${{ github.action_path }}/../../..
+      run: |
+        set -euo pipefail
+        python -m pip install --disable-pip-version-check -q -c "$AT_ROOT/backend/constraints.txt" \
+          "$AT_ROOT/sdk" "$AT_ROOT/runner"
+    - id: policy
+      if: inputs.mode == 'policy'
+      shell: bash
+      env:
+        AT_TRUSTED_MAINTAINERS: ${{ inputs.trusted-maintainers }}
+        AT_REQUIRE_LABEL: ${{ inputs.require-label }}
+        AT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: python -m agenttrace_runner ci policy
+    - id: run
+      if: inputs.mode == 'run'
+      shell: bash
+      env:
+        AT_SIDE: ${{ inputs.side }}
+        AT_ENDPOINT: ${{ inputs.endpoint }}
+        AT_RUNNER_KEY: ${{ inputs.runner-key }}
+        AT_CA_FILE: ${{ inputs.ca-file }}
+        AT_DATASET: ${{ inputs.dataset }}
+        AT_REGISTRY: ${{ inputs.registry }}
+        AT_AGENT_PATH: ${{ inputs.agent-path }}
+        AT_CONFIG: ${{ inputs.config }}
+        AT_REPEATS: ${{ inputs.repeats }}
+        AT_MAX_RUNS: ${{ inputs.max-runs }}
+        AT_DEADLINE_S: ${{ inputs.deadline-s }}
+        AT_AGENT_IMAGE: ${{ inputs.agent-image }}
+        AT_CONTAINER_CONTEXT: ${{ github.action_path }}/../../../runner/container
+      run: python -m agenttrace_runner ci run-side
+    - id: gate
+      if: inputs.mode == 'gate'
+      shell: bash
+      env:
+        AT_ENDPOINT: ${{ inputs.endpoint }}
+        AT_RUNNER_KEY: ${{ inputs.runner-key }}
+        AT_CA_FILE: ${{ inputs.ca-file }}
+        AT_GATE: ${{ inputs.gate }}
+        AT_BASELINE_EVALUATION: ${{ inputs.baseline-evaluation }}
+        AT_BASELINE_CONFIG: ${{ inputs.baseline-config }}
+        AT_CANDIDATE_EVALUATION: ${{ inputs.candidate-evaluation }}
+        AT_CANDIDATE_CONFIG: ${{ inputs.candidate-config }}
+        AT_DASHBOARD_URL: ${{ inputs.dashboard-url }}
+      run: python -m agenttrace_runner ci gate
+    - id: decide
+      if: inputs.mode == 'decide'
+      shell: bash
+      env:
+        AT_TRUSTED: ${{ inputs.trusted }}
+        AT_REASON: ${{ inputs.reason }}
+        AT_GATE_RESULT: ${{ inputs.gate-result }}
+        AT_VERDICT: ${{ inputs.verdict }}
+      run: python -m agenttrace_runner ci decide

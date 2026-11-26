@@ -54,7 +54,9 @@ def main(argv: list[str] | None = None) -> int:
     import httpx
 
     token = os.environ.get("AGENTTRACE_INGEST_KEY")
+    sock = os.environ.get("AGENTTRACE_RELAY_SOCKET")  # E6 container mode: no network, the relay's Unix socket only
     http = httpx.Client(timeout=15.0, trust_env=False,
+                        transport=httpx.HTTPTransport(uds=sock) if sock else None,
                         headers={"Authorization": f"Bearer {token}"} if token else {})
     client = default_client(ep, os.environ["AGENTTRACE_ENDPOINT"], http)
     tools = ToolSet(ep.tools, modes, fixtures=req.case.fixtures, client=client, config_hash=req.config_hash,

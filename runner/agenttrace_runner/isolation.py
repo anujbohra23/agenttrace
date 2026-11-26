@@ -54,6 +54,7 @@ VIRTUALIZATION_MODES: dict[str, set[str]] = {
 CHILD_ENV_ALLOWLIST = frozenset({
     "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "PYTHONPATH", "VIRTUAL_ENV", "OLLAMA_HOST",
     "AGENTTRACE_ENDPOINT", "AGENTTRACE_INGEST_KEY",  # E1: always the relay's URL and a per-case relay token
+    "AGENTTRACE_RELAY_SOCKET", "AGENTTRACE_CODE_PATH",  # E6 container mode: the relay's socket, the mounted code
 })
 # Never forwarded to agent code, even if asked: credentials that belong to the runner itself (e.g. a future
 # results-upload token). The agent process only ever gets an ingest key.

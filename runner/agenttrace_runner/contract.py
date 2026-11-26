@@ -21,7 +21,7 @@ ToolMode = Literal["fixture", "fixture_http_500", "sandbox", "deny", "live"]
 Virtualization = Literal["injected", "network_fixture", "none"]
 RunStatus = Literal["completed", "failed", "timeout", "refused"]
 MetricKind = Literal["quality", "safety", "evidence"]
-IsolationLevel = Literal["dev_guard", "declared_container", "hosted_sandbox"]
+IsolationLevel = Literal["dev_guard", "declared_container", "container", "hosted_sandbox"]
 TRACE_ID = r"^[0-9a-f]{32}$"
 
 

@@ -1,0 +1,146 @@
+# AgentTrace Agent CI: template for an agent repository (E6). Copy to .github/workflows/agenttrace.yml and make the
+# `agenttrace` job a required check. Trust model and limits: docs/architecture/e6-agent-ci.md (trusted PR code only).
+#
+# MANDATORY repository settings (a pull request can edit this file, so these GitHub-side controls are what actually
+# enforce the trust policy; see docs/architecture/e6-agent-ci.md section 2):
+#   1. Environment "agenttrace": the AGENTTRACE_RUNNER_KEY secret lives ONLY here (never as a repository secret);
+#      protection rules: required reviewers = the maintainers, "Prevent self-review" on. Every run that would execute
+#      PR code with the key waits for a maintainer's approval of that run, i.e. of that commit.
+#   2. A ruleset on the default branch: "Require workflows to pass" with THIS workflow taken from the default branch
+#      (or CODEOWNERS review on .github/**), so a pull request cannot weaken or replace the evaluation it is judged by,
+#      and the required check is the `agenttrace` job of that workflow.
+#   3. Variables: AGENTTRACE_TRUSTED_MAINTAINERS (comma-separated logins; admins only), AGENTTRACE_URL,
+#      AGENTTRACE_DATASET (<id>@<version>), AGENTTRACE_GATE (<id>@<version>).
+name: AgentTrace
+on:
+  pull_request:            # never pull_request_target: forks get no secrets and are not evaluated
+    # every event starts a new policy decision for the PR's CURRENT head commit (and cancels a run in progress):
+    # a push makes earlier approvals stale; removing the label stops further evaluations
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  pull_request_review:     # a maintainer approving (or dismissing) the exact head commit
+    types: [submitted, dismissed]
+  workflow_dispatch:       # a listed maintainer evaluating the commit they chose (e.g. a solo maintainer's own PR)
+    inputs:
+      base:
+        description: Baseline ref (branch, tag or commit)
+        default: main
+permissions:
+  contents: read           # nothing else, in every job
+concurrency:
+  group: agenttrace-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true # a superseded run is cancelled: its evaluation ends incomplete and never passes
+# Pin the action (and so the runner it installs) by commit SHA: replace every "<commit sha>" below.
+
+jobs:
+  policy:                  # runs no PR code
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read  # to read the PR's reviews (the approval must be of the exact head commit)
+    outputs:
+      trusted: ${{ steps.p.outputs.trusted }}
+      reason: ${{ steps.p.outputs.reason }}
+      sha: ${{ steps.p.outputs.sha }}
+    steps:
+      - id: p
+        uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+        with:
+          mode: policy
+          trusted-maintainers: ${{ vars.AGENTTRACE_TRUSTED_MAINTAINERS }}
+
+  baseline:                # the reviewed base commit
+    needs: policy
+    if: needs.policy.outputs.trusted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: agenttrace
+    outputs:
+      evaluation-id: ${{ steps.r.outputs.evaluation-id }}
+      config: ${{ steps.r.outputs.config }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
+          persist-credentials: false
+      - id: r
+        uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+        with:
+          mode: run
+          side: baseline
+          endpoint: ${{ vars.AGENTTRACE_URL }}
+          runner-key: ${{ secrets.AGENTTRACE_RUNNER_KEY }}
+          dataset: ${{ vars.AGENTTRACE_DATASET }}
+          registry: my_agent.entrypoints:ENTRYPOINTS
+          agent-path: src
+          config: agenttrace/baseline.json
+          repeats: "3"
+          max-runs: "120"
+          deadline-s: "120"
+
+  candidate:               # the trusted head commit; starts only after the baseline is finalized (immutable)
+    needs: [policy, baseline]
+    if: needs.policy.outputs.trusted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: agenttrace
+    outputs:
+      evaluation-id: ${{ steps.r.outputs.evaluation-id }}
+      config: ${{ steps.r.outputs.config }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.policy.outputs.sha }}   # exactly the commit the maintainer's decision covers
+          persist-credentials: false
+      - id: r
+        uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+        with:
+          mode: run
+          side: candidate
+          endpoint: ${{ vars.AGENTTRACE_URL }}
+          runner-key: ${{ secrets.AGENTTRACE_RUNNER_KEY }}
+          dataset: ${{ vars.AGENTTRACE_DATASET }}
+          registry: my_agent.entrypoints:ENTRYPOINTS
+          agent-path: src
+          config: agenttrace/candidate.json
+          repeats: "3"
+          max-runs: "120"
+          deadline-s: "120"
+
+  gate:                    # runs no PR code: no checkout at all
+    needs: [policy, baseline, candidate]
+    if: needs.policy.outputs.trusted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: agenttrace
+    outputs:
+      verdict: ${{ steps.g.outputs.verdict }}
+    steps:
+      - id: g
+        uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+        with:
+          mode: gate
+          endpoint: ${{ vars.AGENTTRACE_URL }}
+          runner-key: ${{ secrets.AGENTTRACE_RUNNER_KEY }}
+          gate: ${{ vars.AGENTTRACE_GATE }}
+          baseline-evaluation: ${{ needs.baseline.outputs.evaluation-id }}   # from the baseline job, never the candidate
+          baseline-config: ${{ needs.baseline.outputs.config }}
+          candidate-evaluation: ${{ needs.candidate.outputs.evaluation-id }}
+          candidate-config: ${{ needs.candidate.outputs.config }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agenttrace-verdict
+          path: ${{ runner.temp }}/agenttrace-gate   # verdict.json + summary.md only (sanitized)
+
+  agenttrace:              # the required check: passes only for a trusted PR with a PASS verdict
+    needs: [policy, baseline, candidate, gate]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
+        with:
+          mode: decide
+          trusted: ${{ needs.policy.outputs.trusted }}
+          reason: ${{ needs.policy.outputs.reason }}
+          gate-result: ${{ needs.gate.result }}
+          verdict: ${{ needs.gate.outputs.verdict }}
