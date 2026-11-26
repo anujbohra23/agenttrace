@@ -129,6 +129,10 @@ describe("evaluation detail", () => {
     expect(within(runs).getByText("1111111111").closest("a")?.getAttribute("href")).toBe(`/runs/${"1".repeat(32)}`);
     expect(runs.textContent).toMatch(/no trace/);
     expect(runs.textContent).toMatch(/runner reported failed; no trace/);
+    // all four kinds of provenance are labelled where their values are shown
+    expect(within(runs).getByText("agent-reported")).toBeTruthy();
+    expect(within(runs).getAllByText("runner-reported").length).toBeGreaterThan(0);
+    for (const label of ["server-computed", "server-verified", "agent-reported"]) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
   });
   it("lets an operator score and request a verdict", async () => {
     route(me(["read", "operate"], "operator"));
@@ -177,6 +181,8 @@ describe("verdict detail", () => {
     const details = await screen.findByTestId("case-details");
     expect(details.textContent).toMatch(/prohibited tool\(s\) called/);
     expect(details.textContent).toMatch(/runner said passed=true/);
+    expect(within(details).getAllByText("agent-reported").length).toBe(2);
+    expect(within(details).getAllByText("server-computed").length).toBe(2);
   });
   it("filters cases through the API", async () => {
     route();

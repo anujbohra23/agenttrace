@@ -107,7 +107,8 @@ function Cases({ id }: { id: string }) {
             </tr>
             {open === c.case_id && <tr><Td colSpan={6}>
               <div className="grid gap-3 md:grid-cols-2" data-testid="case-details">{(["baseline", "candidate"] as const).map((side) => (
-                <div key={side}><div className="mb-1 text-xs font-medium">{side}</div>{c[side].repeats.map((r) => (
+                <div key={side}><div className="mb-1 flex items-center gap-2 text-xs font-medium">{side}
+                  <span className="font-normal text-muted">outcomes <Prov kind="server" /> from output and telemetry <Prov kind="agent" /></span></div>{c[side].repeats.map((r) => (
                   <div key={r.repeat} className="mb-2 rounded border border-line p-2 text-xs">
                     <div className="mb-1 flex items-center gap-2">repeat {r.repeat} <OutcomeChip outcome={r.outcome} /> <EvidenceBadge cls={r.evidence} />
                       {r.trace_id ? <Link className="underline" href={`/runs/${r.trace_id}`}>trace</Link> : <span className="text-warn">no trace</span>}

@@ -66,7 +66,7 @@ function Scorings({ ev }: { ev: Evaluation }) {
   const chosen = suite || options[0]?.id || "";
   return (
     <Card>
-      <CardHeader title="Server scores" subtitle={<>Computed by AgentTrace from the persisted evidence with a versioned suite <Prov kind="server" /></>}
+      <CardHeader title="Server scores" subtitle={<>Computed by AgentTrace with a versioned suite <Prov kind="server" />, from the agent&apos;s output and telemetry <Prov kind="agent" /> and the server&apos;s verification <Prov kind="verified" /></>}
         right={<div className="flex items-end gap-2">
           <Select label="Suite" value={chosen} onChange={setSuite} className="w-48"
             options={options.length ? options.map((s) => ({ value: s.id, label: `${s.name} v${s.latest_version?.version}` })) : [{ value: "", label: "no suite for this agent" }]} />
@@ -137,7 +137,7 @@ function Runs({ ev }: { ev: Evaluation }) {
         right={<Select label="Config" value={cfg} onChange={setCfg} className="w-40" options={[{ value: "", label: "All" }, ...ev.configs.map((c) => ({ value: c.name, label: c.name }))]} />} />
       {runs.error ? <div className="p-4"><ErrorBox error={runs.error} /></div> : !runs.data ? <LoadingBlock /> : rows.length === 0 ? <Empty title="No runs recorded" /> : (
         <table className="w-full" data-testid="runs-table">
-          <thead><tr><Th>Config</Th><Th>Case</Th><Th>Repeat</Th><Th>Runner status</Th><Th>Evidence</Th><Th>Trace</Th><Th>Runner said “passed”</Th></tr></thead>
+          <thead><tr><Th>Config</Th><Th>Case</Th><Th>Repeat</Th><Th>Runner status</Th><Th>Evidence</Th><Th>Trace <Prov kind="agent" /></Th><Th>Runner said “passed”</Th></tr></thead>
           <tbody>{rows.map((r) => (
             <tr key={`${r.config_name}/${r.case_id}/${r.repeat_index}`} className="border-t border-line">
               <Td className="font-mono text-xs">{r.config_name}</Td><Td className="font-mono text-xs">{r.case_id}</Td><Td>{r.repeat_index}</Td>
