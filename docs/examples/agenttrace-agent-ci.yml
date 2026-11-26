@@ -7,6 +7,9 @@
 name: AgentTrace
 on:
   pull_request:            # never pull_request_target: forks get no secrets and are not evaluated
+    # `labeled`: the trust label is read from the event payload, so applying it must start a new evaluation (a
+    # re-run would reuse the old payload); a new push re-evaluates while the label stays on the PR
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:       # a maintainer's re-run on an explicit commit
 permissions:
   contents: read           # nothing else, in every job

@@ -10,6 +10,8 @@
 name: Agent CI (fixture)
 on:
   pull_request:
+    # `labeled`: the trust label is read from the event, so applying it must start a new evaluation
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "examples/agent_ci_fixture/**"
       - "runner/**"
