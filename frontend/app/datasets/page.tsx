@@ -3,6 +3,7 @@
 // E2: versioned evaluation datasets. Operators create datasets and upload JSONL versions; everyone with read access
 // can browse them. A version never changes: identical content returns the existing version, anything else is new.
 
+import Link from "next/link";
 import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Database, Upload } from "lucide-react";
@@ -85,7 +86,8 @@ function DatasetDetail({ id }: { id: string }) {
     <div className="space-y-4">
       <Card>
         <CardHeader title={d.data.name} subtitle={d.data.description ?? undefined}
-                    right={<span className="text-xs text-muted">agent <code>{d.data.agent_id}</code> · source <code>{d.data.source}</code></span>} />
+                    right={<span className="flex items-center gap-3 text-xs text-muted">agent <code>{d.data.agent_id}</code> · source <code>{d.data.source}</code>
+                      <Link className="underline" href={`/agent-evaluations?dataset=${d.data.id}`} data-testid="dataset-evaluations">Evaluations</Link></span>} />
         <div className="px-4 pb-4">
           {!versions.data ? <Skeleton className="h-16" /> : versions.data.items.length === 0 ? <p className="text-sm text-muted">No versions yet.</p> : (
             <table className="w-full text-sm" data-testid="versions-table">

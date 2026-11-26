@@ -64,7 +64,8 @@ def create(body: evals.EvaluationIn, request: Request, response: Response,
 
 @router.get("")
 def list_evaluations(request: Request, dataset_id: str | None = None, agent_id: str | None = None,
-                     status: str | None = None, limit: int = 50,
+                     status: str | None = None, git_sha: str | None = None, pull_request: int | None = None,
+                     limit: int = 50,
                      db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     evals.sweep(_factory(request))
     auth = _auth(request)
@@ -77,6 +78,10 @@ def list_evaluations(request: Request, dataset_id: str | None = None, agent_id: 
         q = q.where(AgentEvaluation.agent_id == agent_id)
     if status:
         q = q.where(AgentEvaluation.status == status)
+    if git_sha:  # E7: a prefix of the runner-reported commit
+        q = q.where(AgentEvaluation.git["sha"].as_string().startswith(git_sha.lower()[:64]))
+    if pull_request is not None:
+        q = q.where(AgentEvaluation.git["pull_request"].as_integer() == pull_request)
     return {"items": [evals.evaluation_json(db, ev) for ev in db.scalars(q)]}
 
 

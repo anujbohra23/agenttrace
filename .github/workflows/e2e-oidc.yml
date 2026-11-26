@@ -26,6 +26,10 @@ on:
       - "deploy/**"
       - "docker-compose.yml"
       - "scripts/e2e_oidc.sh"
+      - "scripts/e2e_seed_evaluation.py"
+      - "backend/app/api/routes_gates.py"
+      - "backend/app/api/routes_scoring.py"
+      - "backend/app/api/routes_evaluations.py"
       - ".github/workflows/**"
   push:
     branches: [main]
@@ -47,6 +51,10 @@ on:
       - "deploy/**"
       - "docker-compose.yml"
       - "scripts/e2e_oidc.sh"
+      - "scripts/e2e_seed_evaluation.py"
+      - "backend/app/api/routes_gates.py"
+      - "backend/app/api/routes_scoring.py"
+      - "backend/app/api/routes_evaluations.py"
       - ".github/workflows/**"
   schedule:
     - cron: "17 4 * * 1"
