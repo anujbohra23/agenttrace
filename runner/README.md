@@ -240,6 +240,8 @@ runs.
 - It is a container, not a VM, and AgentTrace doesn't verify it (`verified: false`).
 
 **GitHub:** the composite action `.github/actions/agenttrace-ci` (modes `policy`, `run`, `gate`, `decide`) and the
-template `docs/examples/agenttrace-agent-ci.yml` (three jobs on fresh VMs, fails closed). The trust model, which
-covers trusted same-repository PRs with an explicit label and is not a sandbox for hostile code, is in
+template `docs/examples/agenttrace-agent-ci.yml` (three jobs on fresh VMs, fails closed). Trust is a listed
+maintainer's approval of **one commit** (plus the `agenttrace:trusted` label); a new push needs a new approval. The
+template's mandatory repository settings (environment approval, a required workflow from the default branch) are
+what enforce it against an edited workflow. The trust model, which is not a sandbox for hostile code, is in
 `docs/architecture/e6-agent-ci.md`.

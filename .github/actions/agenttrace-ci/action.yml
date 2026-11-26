@@ -23,12 +23,17 @@ inputs:
     description: Extra CA certificate for the endpoint's TLS (path relative to the workspace)
     default: ""
   # policy
-  allowed-associations:
-    description: Author associations whose same-repository PRs may be evaluated
-    default: OWNER,MEMBER,COLLABORATOR
+  trusted-maintainers:
+    description: >-
+      Comma-separated GitHub logins whose decisions authorize evaluating PR code: pass a repository variable that only
+      admins can change (vars.AGENTTRACE_TRUSTED_MAINTAINERS), never a value from the pull request. Empty = nobody.
+    default: ""
   require-label:
-    description: Label a maintainer must apply before PR code is evaluated ("none" to disable; not recommended)
+    description: Label that must be on the PR (in addition to a maintainer's approval of the exact head commit)
     default: agenttrace:trusted
+  github-token:
+    description: Read-only token used by the policy step to read the PR's reviews (pull-requests read)
+    default: ${{ github.token }}
   # run
   side:
     description: "baseline | candidate"
@@ -86,6 +91,9 @@ outputs:
     value: ${{ steps.policy.outputs.trusted }}
   reason:
     value: ${{ steps.policy.outputs.reason }}
+  sha:
+    description: The commit the trust decision covers (check out exactly this commit for the candidate)
+    value: ${{ steps.policy.outputs.sha }}
   evaluation-id:
     value: ${{ steps.run.outputs.evaluation-id }}
   config:
@@ -112,8 +120,9 @@ runs:
       if: inputs.mode == 'policy'
       shell: bash
       env:
-        AT_ALLOWED_ASSOCIATIONS: ${{ inputs.allowed-associations }}
+        AT_TRUSTED_MAINTAINERS: ${{ inputs.trusted-maintainers }}
         AT_REQUIRE_LABEL: ${{ inputs.require-label }}
+        AT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: python -m agenttrace_runner ci policy
     - id: run
       if: inputs.mode == 'run'

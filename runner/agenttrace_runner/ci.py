@@ -5,7 +5,8 @@ strict pattern before use. Nothing here executes pull-request code: ``run-side``
 agent only inside its per-case containers (``--isolation container``) and never imports agent code in the supervisor.
 
 Commands:
-* ``policy``: the trusted-code policy (docs/architecture/e6-agent-ci.md section 2). Writes ``trusted`` and ``reason``.
+* ``policy``: the trusted-code policy (docs/architecture/e6-agent-ci.md section 2): a maintainer's decision about one
+  commit. Writes ``trusted``, ``reason`` and ``sha`` (the commit that decision covers).
 * ``run-side``: one side (baseline or candidate): runner key to a 0600 file, budget check, container run, outputs.
 * ``gate``: request the server's verdict; job summary with dashboard links; sanitized artifacts. Exit 0 only for PASS.
 * ``decide``: the required check: passes only when the policy trusted the PR and the gate returned PASS.
@@ -31,8 +32,6 @@ REGISTRY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}:[A-Za-z_][A-Za-z0-9_]{0,6
 RELPATH = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$")
 CONFIG_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SECRET = re.compile(r"atk_[A-Za-z0-9_-]{20,}")
-TRUSTED_EVENTS = ("pull_request", "workflow_dispatch")
-DEFAULT_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 class CIError(Exception):
@@ -112,29 +111,83 @@ def summary(env: Mapping[str, str], text: str) -> None:
 
 # ---- policy -----------------------------------------------------------------------------------------------------
 
-def policy(event_name: str, event: Mapping[str, Any], *, allowed: tuple[str, ...] = DEFAULT_ASSOCIATIONS,
+def latest_reviews(reviews: list[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """Each reviewer's latest decisive review (APPROVED, CHANGES_REQUESTED or DISMISSED); comments don't count."""
+    out: dict[str, Mapping[str, Any]] = {}
+    for r in sorted(reviews, key=lambda r: (str(r.get("submitted_at") or ""), int(r.get("id") or 0))):
+        login = str((r.get("user") or {}).get("login") or "")
+        if login and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            out[login] = r
+    return out
+
+
+def policy(event_name: str, event: Mapping[str, Any], *, maintainers: frozenset[str],
+           reviews: list[Mapping[str, Any]] | None = None, actor: str = "",
            require_label: str | None = "agenttrace:trusted") -> tuple[bool, str]:
-    """(trusted, reason). Never trusts by default: every condition must hold."""
+    """(trusted, reason). Trust is a maintainer's decision about ONE commit, never about a branch or a PR:
+
+    * ``pull_request`` / ``pull_request_review``: a same-repository PR, the trust label, AND an APPROVED review of
+      exactly the PR's current head commit by a listed maintainer who is not the PR's author (the latest decisive
+      review of each reviewer counts; a new push makes earlier approvals stale);
+    * ``workflow_dispatch``: started by a listed maintainer, on the commit they chose (their explicit decision);
+    * anything else (``pull_request_target``, forks, ``push``, ...): never.
+
+    ``maintainers`` comes from a repository variable (admins set it; pull-request code cannot change it). Empty means
+    nobody is trusted."""
     if event_name == "pull_request_target":
         return False, "pull_request_target never runs evaluations (it would run PR code with secrets)"
-    if event_name not in TRUSTED_EVENTS:
-        return False, f"event {event_name!r} is not an evaluation trigger"
+    if not maintainers:
+        return False, "no trusted maintainers are configured (repository variable AGENTTRACE_TRUSTED_MAINTAINERS)"
     if event_name == "workflow_dispatch":
-        return True, "manual run by a maintainer (workflow_dispatch) on an explicit commit"
+        if actor in maintainers:
+            return True, f"started by maintainer {actor} on an explicit commit (workflow_dispatch)"
+        return False, f"workflow_dispatch by {actor or 'unknown'}, who is not a trusted maintainer"
+    if event_name not in ("pull_request", "pull_request_review"):
+        return False, f"event {event_name!r} is not an evaluation trigger"
     pr = event.get("pull_request") or {}
     head = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
     base = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
     if not head or head != base:
         return False, "fork pull request: never evaluated with credentials"
-    assoc = str(pr.get("author_association") or "NONE")
-    if assoc not in allowed:
-        return False, f"author association {assoc} is not trusted (allowed: {', '.join(allowed)})"
     if require_label:
         labels = {str(lb.get("name")) for lb in pr.get("labels") or [] if isinstance(lb, Mapping)}
         if require_label not in labels:
-            return False, f"the {require_label!r} label has not been applied by a maintainer"
-    return True, f"same-repository pull request by {assoc}" + (f" with the {require_label!r} label"
-                                                                 if require_label else "")
+            return False, f"the {require_label!r} label has not been applied"
+    sha = str((pr.get("head") or {}).get("sha") or "")
+    author = str((pr.get("user") or {}).get("login") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False, "the pull request's head commit is unknown"
+    approvals = sorted(login for login, r in latest_reviews(reviews or []).items()
+                       if r.get("state") == "APPROVED" and str(r.get("commit_id")) == sha
+                       and login in maintainers and login != author)
+    if not approvals:
+        stale = sorted(login for login, r in latest_reviews(reviews or []).items()
+                       if r.get("state") == "APPROVED" and login in maintainers and str(r.get("commit_id")) != sha)
+        return False, (f"no maintainer other than the author has approved head commit {sha[:12]}"
+                       + (f" (approvals by {', '.join(stale)} are for an earlier commit)" if stale else ""))
+    return True, f"head commit {sha[:12]} approved by {', '.join(approvals)} (label present)"
+
+
+def fetch_reviews(env: Mapping[str, str], repo: str, number: int) -> list[Mapping[str, Any]]:
+    """The PR's reviews, via the GitHub REST API with the job's read-only token (pull-requests: read)."""
+    import httpx
+
+    token = get(env, "AT_GITHUB_TOKEN")
+    api = get(env, "GITHUB_API_URL", required=False, default="https://api.github.com")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}", repo) or not 0 < number < 10**9:
+        raise CIError("malformed repository or pull request number")
+    out: list[Mapping[str, Any]] = []
+    with httpx.Client(base_url=api, timeout=20, headers={"Authorization": f"Bearer {token}",
+                                                          "Accept": "application/vnd.github+json"}) as c:
+        for page in range(1, 11):  # at most 1000 reviews
+            r = c.get(f"/repos/{repo}/pulls/{number}/reviews", params={"per_page": 100, "page": page})
+            if r.status_code != 200:
+                raise CIError(f"cannot read the pull request's reviews (HTTP {r.status_code})")
+            batch = r.json()
+            out += batch
+            if len(batch) < 100:
+                break
+    return out
 
 
 def cmd_policy(env: Mapping[str, str]) -> int:
@@ -143,22 +196,32 @@ def cmd_policy(env: Mapping[str, str]) -> int:
         event = json.loads(Path(get(env, "GITHUB_EVENT_PATH")).read_text())
     except (OSError, ValueError) as exc:
         raise CIError(f"cannot read the GitHub event: {type(exc).__name__}") from exc
-    allowed = tuple(a.strip().upper() for a in get(env, "AT_ALLOWED_ASSOCIATIONS", required=False,
-                                                   default=",".join(DEFAULT_ASSOCIATIONS)).split(",") if a.strip())
-    if not all(re.fullmatch(r"[A-Z_]{2,40}", a) for a in allowed):
-        raise CIError("AT_ALLOWED_ASSOCIATIONS: comma-separated GitHub author associations")
+    raw = get(env, "AT_TRUSTED_MAINTAINERS", required=False)
+    maintainers = frozenset(m.strip() for m in raw.split(",") if m.strip())
+    if not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", m) for m in maintainers):
+        raise CIError("AT_TRUSTED_MAINTAINERS: comma-separated GitHub logins")
     label = get(env, "AT_REQUIRE_LABEL", required=False, default="agenttrace:trusted")
     if label.lower() in ("none", "false", "-"):
         label = ""
-    trusted, reason = policy(event_name, event, allowed=allowed, require_label=label or None)
-    write_output(env, trusted="true" if trusted else "false", reason=reason)
+    reviews: list[Mapping[str, Any]] = []
+    pr = event.get("pull_request") or {}
+    if event_name in ("pull_request", "pull_request_review") and maintainers and pr.get("number"):
+        same = ((pr.get("head") or {}).get("repo") or {}).get("full_name") == \
+            ((pr.get("base") or {}).get("repo") or {}).get("full_name")
+        if same:
+            reviews = fetch_reviews(env, get(env, "GITHUB_REPOSITORY"), int(pr["number"]))
+    trusted, reason = policy(event_name, event, maintainers=maintainers, reviews=reviews,
+                             actor=get(env, "GITHUB_ACTOR", required=False), require_label=label or None)
+    sha = str((pr.get("head") or {}).get("sha") or env.get("GITHUB_SHA") or "")
+    write_output(env, trusted="true" if trusted else "false", reason=reason,
+                 sha=sha if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
     if not trusted:
         summary(env, f"### AgentTrace: not evaluated\n\n{md(reason)}\n")
     print(f"policy: trusted={trusted} ({reason})")
     return 0
 
 
-_DROP = re.compile(r"^(AT_RUNNER_KEY|INPUT_.*|ACTIONS_.*|GITHUB_TOKEN|GH_TOKEN|.*_SECRET.*|.*PASSWORD.*)$")
+_DROP = re.compile(r"^(AT_RUNNER_KEY|AT_GITHUB_TOKEN|INPUT_.*|ACTIONS_.*|GITHUB_TOKEN|GH_TOKEN|.*_SECRET.*|.*PASSWORD.*)$")
 
 
 def runner_env(env: Mapping[str, str]) -> dict[str, str]:
@@ -248,6 +311,9 @@ def verdict_markdown(v: Mapping[str, Any], dashboard: str | None) -> str:
              f"{link('/agent-evaluations/verdicts/' + v['id'], 'Open the verdict')} · "
              f"{link('/agent-evaluations/' + base['evaluation_id'], 'baseline evaluation')} · "
              f"{link('/agent-evaluations/' + cand['evaluation_id'], 'candidate evaluation')}", ""]
+    if dashboard and re.match(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:|/|$)", dashboard):
+        lines += ["> These links point at an AgentTrace that ran only inside this job (loopback); they do not open "
+                  "from GitHub. The verdict and summary are in this job's artifact.", ""]
     lines += ["| Outcome | Reason |", "|---|---|"]
     lines += [f"| {md(r['outcome'])} | {md(r['code'])}: {md(r['message'])} |" for r in v.get("reasons", [])] or \
              ["| PASS | every gate condition was met |"]

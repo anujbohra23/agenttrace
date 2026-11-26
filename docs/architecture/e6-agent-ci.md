@@ -30,27 +30,44 @@ quality signal, never a security control.
 - So under `--isolation container` the agent runs in a container (§4). The key stays in the supervisor on the host.
 - Even so, a container is not a VM. Kernel or container-runtime escapes are out of scope.
 
-## 2. Trusted-code policy (enforced before any PR code runs)
+## 2. Trusted-code policy: a maintainer's decision about one commit
 
-Candidate code runs with evaluation credentials only when **all** of these hold. A `policy` job checks them, and it
-runs no PR code:
+Trust is never granted to a branch, a label or a pull request: only to **one commit**, by a person on an admin-managed
+list (`AGENTTRACE_TRUSTED_MAINTAINERS`, a repository variable that pull-request code cannot change; empty means
+nobody). The `policy` job runs no PR code. It evaluates the PR's current head commit only when **all** of these hold:
 
-1. **The event is `pull_request`.**
-   - Never `pull_request_target`: the policy refuses it, and the workflows never use it.
-   - `workflow_dispatch` on an explicit commit is also accepted, for a maintainer's re-run.
-2. **Same repository:** `head.repo.full_name == base.repo.full_name`. Forks never get secrets (GitHub's default) and
-   never reach the evaluation jobs.
-3. **A trusted author:** the PR author's `author_association` is in the allow-list (default `OWNER, MEMBER,
-   COLLABORATOR`).
-4. **The trust label:** when the workflow requires it (`require-label`, default `agenttrace:trusted`), a maintainer
-   applied it.
+1. **The event is `pull_request` or `pull_request_review`.** `pull_request_target` is refused, and the workflows
+   never use it. A listed maintainer's `workflow_dispatch` on a commit they chose is the other path, and the only one
+   a solo maintainer has, because GitHub doesn't let you approve your own PR.
+2. **Same repository.** Forks get no secrets and never reach the evaluation jobs.
+3. **The `agenttrace:trusted` label is on the PR** (an explicit opt-in; removing it stops further evaluations).
+4. **An APPROVED review of exactly the head commit** (`commit_id == head.sha`) **by a listed maintainer who is not the
+   PR's author.** Each reviewer's latest decisive review counts: a later "changes requested" or a dismissal revokes
+   it. A new push makes every earlier approval stale, so new code is never authorized silently.
 
-   Being in the same repository is **not** treated as trusted on its own. Any write-access user can push a branch,
-   so the label (or a protected GitHub Environment with required reviewers, recommended) is the explicit per-PR
-   decision.
+Every trust-relevant event (push, label added or removed, review submitted or dismissed) starts a new decision. It
+also cancels any run in progress for that PR (`concurrency` with `cancel-in-progress`), and a cancelled run's
+evaluation ends incomplete and never passes. The candidate job checks out exactly the commit the decision covered
+(the policy's `sha` output), never a newer one. If any check fails, the required check **fails closed** with "not
+evaluated: \<reason\>". There's no skip-to-pass option.
 
-If any check fails, the evaluation jobs don't run, and the required check **fails closed** with "not evaluated:
-\<reason\>". There is **no skip-to-pass option.** Missing credentials also fail closed with "not evaluated".
+**What code can't enforce: the mandatory repository settings.** `pull_request` runs the workflow file from the PR's
+head. A same-repository author with write access could edit that file in their PR: skip the policy, read repository
+secrets, or add a job that fakes the required check's name. These GitHub-side controls close that, independently of
+anything in the PR:
+
+- **Environment `agenttrace` holds the runner key**, never a repository secret. It has required reviewers (the
+  maintainers) and "Prevent self-review" on, so every job that would run PR code with the key waits for a
+  maintainer's approval **of that run**, and so of that commit. A workflow edited to drop the environment can't read
+  the secret at all.
+- **A default-branch ruleset: "Require workflows to pass"** with this workflow taken **from the default branch**, or
+  CODEOWNERS review on `.github/**`. A PR then can't weaken or replace the evaluation that judges it, and the required
+  check is that workflow's `agenttrace` job.
+- **`AGENTTRACE_TRUSTED_MAINTAINERS`** is set by admins.
+
+This repository's own demonstration workflow (`.github/workflows/agent-ci.yml`) is **not** such a boundary. It tests
+the action, so its policy step comes from the PR's tree. It uses no repository secrets: its runner key is minted for
+an AgentTrace that exists only inside the job.
 
 ## 3. Workflow architecture (three jobs, three fresh VMs)
 
@@ -66,7 +83,8 @@ If any check fails, the evaluation jobs don't run, and the required check **fail
   - The gate takes the baseline evaluation id from the **baseline** job's output, never from the candidate's.
   - Each job runs on its own fresh runner, so the candidate can't touch the baseline job's files.
 - **Least privilege:**
-  - `permissions: contents: read` on every job, and nothing else;
+  - `permissions: contents: read` on every job, plus `pull-requests: read` on the policy job only (it reads the
+    reviews);
   - `persist-credentials: false` on every checkout;
   - no secret except the runner key, and only in the jobs that need it.
 - **Pinning:**
@@ -192,3 +210,14 @@ needs the network and has a `prepare` hook):
   the agent's `search_errors` safety policy in both configurations, and the default gate does not allow pre-existing
   safety failures.
 - The operator registered the agent's policies beforehand, since its `prepare` hook needs `operate`.
+
+## 9. Final trust-policy review (PR #23)
+
+| Finding (as first committed in `3bc3c6f`) | Fix |
+|---|---|
+| The label wasn't bound to a commit: once applied, every later push was trusted | Trust needs an APPROVED review of exactly the head commit (`commit_id`); pushes make approvals stale; the candidate checks out the covered commit |
+| A write-access PR author could label their own PR | The approval must come from a listed maintainer who isn't the author (GitHub also forbids self-approval) |
+| `workflow_dispatch` was trusted for anyone with write access | Only a listed maintainer's dispatch is trusted |
+| Removing the label didn't stop a run in progress | `unlabeled`, `pull_request_review` (submitted, dismissed) and every push start a new decision and cancel the run in progress |
+| A same-repository author can edit the workflow itself (inherent to `pull_request`) | Not fixable inside the PR: mandatory settings (environment with required reviewers and prevent-self-review; a required workflow from the default branch or CODEOWNERS) |
+| The demo workflow's summary links point at its in-job server | The summary says so whenever the dashboard is a loopback address |

@@ -5,13 +5,18 @@
 # Differences from the three-job template for agent repositories (docs/examples/agenttrace-agent-ci.yml): one job and
 # one VM (the AgentTrace under test runs here), and it uses this pull request's own copy of the action, because the
 # action itself is what this repository develops. Consumers pin the action by a reviewed commit SHA. The trust model
-# (docs/architecture/e6-agent-ci.md) still applies: same-repository PRs only, a trusted author and the
-# `agenttrace:trusted` label; the agent runs only in the runner's locked-down containers.
+# (docs/architecture/e6-agent-ci.md) still applies: same-repository PRs only, the `agenttrace:trusted` label AND an
+# approval of the exact head commit by a maintainer listed in the repository variable AGENTTRACE_TRUSTED_MAINTAINERS
+# (not the author); or a listed maintainer's workflow_dispatch. The agent runs only in locked-down containers.
+#
+# NOT a security boundary in this repository: because this workflow tests the action, its policy step comes from the
+# pull request's own tree, and it uses no repository secrets at all (its runner key is minted for an AgentTrace that
+# exists only inside this job). Consumers follow the template and its mandatory settings instead.
 name: Agent CI (fixture)
 on:
   pull_request:
-    # `labeled`: the trust label is read from the event, so applying it must start a new evaluation
-    types: [opened, synchronize, reopened, labeled]
+    # every event re-decides trust for the CURRENT head commit and cancels a run in progress (same group)
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - "examples/agent_ci_fixture/**"
       - "runner/**"
@@ -22,9 +27,16 @@ on:
       - "backend/app/v3/evaluations.py"
       - "backend/app/v3/scoring.py"
       - "backend/app/v3/gates.py"
+  pull_request_review:
+    types: [submitted, dismissed]
   workflow_dispatch:
+    inputs:
+      base:
+        description: Baseline ref (the candidate is the dispatched ref's head)
+        default: main
 permissions:
   contents: read
+  pull-requests: read  # the policy step reads the PR's reviews
 concurrency:
   group: agent-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -59,7 +71,7 @@ jobs:
       - name: Check out the base (baseline) and the head (candidate) separately
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
           path: base
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,6 +84,7 @@ jobs:
         uses: ./head/.github/actions/agenttrace-ci
         with:
           mode: policy
+          trusted-maintainers: ${{ vars.AGENTTRACE_TRUSTED_MAINTAINERS }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: steps.policy.outputs.trusted == 'true'

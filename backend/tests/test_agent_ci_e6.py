@@ -28,44 +28,116 @@ api = e1.api
 FIXTURE = ROOT / "examples" / "agent_ci_fixture"
 
 
-# ---- policy -----------------------------------------------------------------------------------------------------
+# ---- policy: a maintainer's decision about one commit ---------------------------------------------------------------
 
-def pr(head: str = "org/repo", base: str = "org/repo", assoc: str = "MEMBER", labels: tuple[str, ...] = (
-        "agenttrace:trusted",)) -> dict[str, Any]:
-    return {"pull_request": {"head": {"repo": {"full_name": head}}, "base": {"repo": {"full_name": base}},
-                             "author_association": assoc, "labels": [{"name": n} for n in labels]}}
+HEAD, OLD = "a" * 40, "b" * 40
+M = frozenset({"maint", "lead"})
 
 
-@pytest.mark.parametrize("event,payload,trusted,why", [
-    ("pull_request", pr(), True, "same-repository"),
-    ("pull_request", pr(head="fork/repo"), False, "fork"),
-    ("pull_request", {"pull_request": {"head": {"repo": None}, "base": {"repo": {"full_name": "org/repo"}}}}, False, "fork"),
-    ("pull_request_target", pr(), False, "pull_request_target"),
-    ("push", pr(), False, "not an evaluation trigger"),
-    ("pull_request", pr(assoc="CONTRIBUTOR"), False, "not trusted"),
-    ("pull_request", pr(assoc="FIRST_TIME_CONTRIBUTOR"), False, "not trusted"),
-    ("pull_request", pr(labels=()), False, "label"),
-    ("pull_request", pr(labels=("agenttrace:trusted-ish",)), False, "label"),
-    ("workflow_dispatch", {}, True, "maintainer"),
+def pr(head: str = "org/repo", base: str = "org/repo", author: str = "dev", sha: str = HEAD,
+       labels: tuple[str, ...] = ("agenttrace:trusted",)) -> dict[str, Any]:
+    return {"pull_request": {"number": 7, "head": {"repo": {"full_name": head}, "sha": sha},
+                             "base": {"repo": {"full_name": base}}, "user": {"login": author},
+                             "labels": [{"name": n} for n in labels]}}
+
+
+def review(login: str, state: str, sha: str = HEAD, at: str = "2026-11-26T10:00:00Z", rid: int = 1) -> dict[str, Any]:
+    return {"id": rid, "user": {"login": login}, "state": state, "commit_id": sha, "submitted_at": at}
+
+
+@pytest.mark.parametrize("event,payload,reviews,actor,trusted,why", [
+    ("pull_request", pr(), [review("maint", "APPROVED")], "", True, "approved by maint"),
+    ("pull_request_review", pr(), [review("maint", "APPROVED")], "", True, "approved by maint"),
+    # the approval covers only the commit it was given on: a new push makes it stale
+    ("pull_request", pr(sha=HEAD), [review("maint", "APPROVED", sha=OLD)], "", False, "earlier commit"),
+    # the author cannot authorize their own code (GitHub forbids it; the policy checks too)
+    ("pull_request", pr(author="maint"), [review("maint", "APPROVED")], "", False, "no maintainer other than"),
+    ("pull_request", pr(), [review("random-collaborator", "APPROVED")], "", False, "no maintainer other than"),
+    # a later decision by the same reviewer replaces the approval
+    ("pull_request", pr(), [review("maint", "APPROVED", rid=1),
+                            review("maint", "CHANGES_REQUESTED", at="2026-11-26T11:00:00Z", rid=2)], "", False, "no maintainer"),
+    ("pull_request", pr(), [review("maint", "APPROVED", rid=1),
+                            review("maint", "DISMISSED", at="2026-11-26T11:00:00Z", rid=2)], "", False, "no maintainer"),
+    ("pull_request", pr(), [review("maint", "APPROVED", rid=1),
+                            review("maint", "COMMENTED", at="2026-11-26T11:00:00Z", rid=2)], "", True, "approved"),
+    ("pull_request", pr(labels=()), [review("maint", "APPROVED")], "", False, "label"),       # label removed
+    ("pull_request", pr(head="fork/repo"), [review("maint", "APPROVED")], "", False, "fork"),
+    ("pull_request_target", pr(), [review("maint", "APPROVED")], "", False, "pull_request_target"),
+    ("push", pr(), [], "", False, "not an evaluation trigger"),
+    ("workflow_dispatch", {}, [], "maint", True, "started by maintainer"),
+    ("workflow_dispatch", {}, [], "dev", False, "not a trusted maintainer"),
+    ("pull_request", pr(sha="not-a-sha"), [review("maint", "APPROVED", sha="not-a-sha")], "", False, "head commit"),
 ])
-def test_trusted_code_policy(event, payload, trusted, why) -> None:
-    ok, reason = ci.policy(event, payload)
+def test_trust_is_a_maintainers_decision_about_one_commit(event, payload, reviews, actor, trusted, why) -> None:
+    ok, reason = ci.policy(event, payload, maintainers=M, reviews=reviews, actor=actor)
     assert ok is trusted and why in reason, reason
 
 
-def test_same_repository_alone_is_not_trust() -> None:
-    assert ci.policy("pull_request", pr(labels=()))[0] is False  # the explicit label (or environment approval) decides
-    assert ci.policy("pull_request", pr(labels=()), require_label=None)[0] is True  # only when deliberately disabled
+def test_nobody_is_trusted_without_a_configured_maintainer_list() -> None:
+    for event, actor in (("pull_request", ""), ("workflow_dispatch", "maint")):
+        ok, reason = ci.policy(event, pr(), maintainers=frozenset(), reviews=[review("maint", "APPROVED")], actor=actor)
+        assert ok is False and "no trusted maintainers" in reason
 
 
-def test_the_policy_command_writes_outputs_and_a_not_evaluated_summary(tmp_path) -> None:
+def test_the_policy_command_reads_reviews_and_outputs_the_covered_commit(tmp_path, monkeypatch) -> None:
     ev = tmp_path / "event.json"
-    ev.write_text(json.dumps(pr(head="fork/repo")))
+    ev.write_text(json.dumps(pr()))
     out, summ = tmp_path / "out", tmp_path / "summary.md"
+    seen: list[tuple[str, int]] = []
+    monkeypatch.setattr(ci, "fetch_reviews", lambda env, repo, n: seen.append((repo, n)) or [review("lead", "APPROVED")])
     env = {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": str(ev), "GITHUB_OUTPUT": str(out),
-           "GITHUB_STEP_SUMMARY": str(summ)}
+           "GITHUB_STEP_SUMMARY": str(summ), "GITHUB_REPOSITORY": "org/repo", "AT_TRUSTED_MAINTAINERS": "maint, lead"}
     assert ci.cmd_policy(env) == 0
-    assert "trusted=false" in out.read_text() and "not evaluated" in summ.read_text()
+    assert seen == [("org/repo", 7)] and f"trusted=true\nreason=head commit {HEAD[:12]} approved by lead" in out.read_text()
+    assert f"sha={HEAD}" in out.read_text()
+    ev.write_text(json.dumps(pr(head="fork/repo")))  # a fork: reviews are not even fetched
+    seen.clear()
+    ci.cmd_policy(env)
+    assert seen == [] and "not evaluated" in summ.read_text()
+    with pytest.raises(ci.CIError, match="logins"):
+        ci.cmd_policy({**env, "AT_TRUSTED_MAINTAINERS": "maint; rm -rf /"})
+
+
+def test_reviews_are_read_with_the_read_only_token_and_paginated(monkeypatch) -> None:
+    import httpx as _httpx
+
+    pages = {1: [review("maint", "COMMENTED", rid=i) for i in range(100)], 2: [review("maint", "APPROVED", rid=200)]}
+    seen: list[Any] = []
+
+    def handler(request: _httpx.Request) -> _httpx.Response:
+        seen.append((request.headers["authorization"], request.url.params["page"]))
+        return _httpx.Response(200, json=pages[int(request.url.params["page"])])
+    real = _httpx.Client
+    monkeypatch.setattr(_httpx, "Client", lambda **kw: real(transport=_httpx.MockTransport(handler), **kw))
+    got = ci.fetch_reviews({"AT_GITHUB_TOKEN": "ghs_readonly"}, "org/repo", 7)
+    assert len(got) == 101 and seen == [("Bearer ghs_readonly", "1"), ("Bearer ghs_readonly", "2")]
+    with pytest.raises(ci.CIError, match="malformed"):
+        ci.fetch_reviews({"AT_GITHUB_TOKEN": "t"}, "org/repo/../x", 7)
+
+
+def test_workflows_trigger_on_every_trust_relevant_event_and_check_out_the_covered_commit() -> None:
+    import yaml
+
+    for f in (ROOT / "docs" / "examples" / "agenttrace-agent-ci.yml", ROOT / ".github" / "workflows" / "agent-ci.yml"):
+        d = yaml.safe_load(f.read_text())
+        on = d[True]
+        assert set(on["pull_request"]["types"]) >= {"synchronize", "labeled", "unlabeled", "opened", "reopened"}
+        assert set(on["pull_request_review"]["types"]) >= {"submitted", "dismissed"}
+        assert "pull_request_target" not in on and d["concurrency"]["cancel-in-progress"] is True
+    t = yaml.safe_load((ROOT / "docs" / "examples" / "agenttrace-agent-ci.yml").read_text())
+    cand = next(s for s in t["jobs"]["candidate"]["steps"] if "checkout" in s.get("uses", ""))
+    assert cand["with"]["ref"] == "${{ needs.policy.outputs.sha }}" and cand["with"]["persist-credentials"] is False
+    assert t["permissions"] == {"contents": "read"}
+    assert t["jobs"]["policy"]["permissions"] == {"contents": "read", "pull-requests": "read"}
+    for job in ("baseline", "candidate", "gate"):
+        assert t["jobs"][job]["environment"] == "agenttrace" and "permissions" not in t["jobs"][job]  # contents: read
+    assert not any("checkout" in s.get("uses", "") for s in t["jobs"]["gate"]["steps"])  # the gate runs no PR code
+    # no `run:` script anywhere interpolates an expression
+    for f in (ROOT / ".github" / "actions" / "agenttrace-ci" / "action.yml", ROOT / ".github" / "workflows" / "agent-ci.yml",
+              ROOT / "docs" / "examples" / "agenttrace-agent-ci.yml"):
+        d = yaml.safe_load(f.read_text())
+        steps = d.get("runs", {}).get("steps", []) + [s for j in d.get("jobs", {}).values() for s in j.get("steps", [])]
+        assert all("${{" not in s.get("run", "") for s in steps), f
 
 
 # ---- inputs, injection, sanitation --------------------------------------------------------------------------------

@@ -1,16 +1,29 @@
 # AgentTrace Agent CI: template for an agent repository (E6). Copy to .github/workflows/agenttrace.yml and make the
 # `agenttrace` job a required check. Trust model and limits: docs/architecture/e6-agent-ci.md (trusted PR code only).
 #
-# Repository settings: secret AGENTTRACE_RUNNER_KEY (a source-bound runner key); variables AGENTTRACE_URL,
-# AGENTTRACE_DATASET (<id>@<version>) and AGENTTRACE_GATE (<id>@<version>). Recommended: put the secret in a protected
-# environment ("agenttrace") with required reviewers, so each evaluation of PR code is an explicit approval.
+# MANDATORY repository settings (a pull request can edit this file, so these GitHub-side controls are what actually
+# enforce the trust policy; see docs/architecture/e6-agent-ci.md section 2):
+#   1. Environment "agenttrace": the AGENTTRACE_RUNNER_KEY secret lives ONLY here (never as a repository secret);
+#      protection rules: required reviewers = the maintainers, "Prevent self-review" on. Every run that would execute
+#      PR code with the key waits for a maintainer's approval of that run, i.e. of that commit.
+#   2. A ruleset on the default branch: "Require workflows to pass" with THIS workflow taken from the default branch
+#      (or CODEOWNERS review on .github/**), so a pull request cannot weaken or replace the evaluation it is judged by,
+#      and the required check is the `agenttrace` job of that workflow.
+#   3. Variables: AGENTTRACE_TRUSTED_MAINTAINERS (comma-separated logins; admins only), AGENTTRACE_URL,
+#      AGENTTRACE_DATASET (<id>@<version>), AGENTTRACE_GATE (<id>@<version>).
 name: AgentTrace
 on:
   pull_request:            # never pull_request_target: forks get no secrets and are not evaluated
-    # `labeled`: the trust label is read from the event payload, so applying it must start a new evaluation (a
-    # re-run would reuse the old payload); a new push re-evaluates while the label stays on the PR
-    types: [opened, synchronize, reopened, labeled]
-  workflow_dispatch:       # a maintainer's re-run on an explicit commit
+    # every event starts a new policy decision for the PR's CURRENT head commit (and cancels a run in progress):
+    # a push makes earlier approvals stale; removing the label stops further evaluations
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  pull_request_review:     # a maintainer approving (or dismissing) the exact head commit
+    types: [submitted, dismissed]
+  workflow_dispatch:       # a listed maintainer evaluating the commit they chose (e.g. a solo maintainer's own PR)
+    inputs:
+      base:
+        description: Baseline ref (branch, tag or commit)
+        default: main
 permissions:
   contents: read           # nothing else, in every job
 concurrency:
@@ -21,14 +34,19 @@ concurrency:
 jobs:
   policy:                  # runs no PR code
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read  # to read the PR's reviews (the approval must be of the exact head commit)
     outputs:
       trusted: ${{ steps.p.outputs.trusted }}
       reason: ${{ steps.p.outputs.reason }}
+      sha: ${{ steps.p.outputs.sha }}
     steps:
       - id: p
         uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
         with:
           mode: policy
+          trusted-maintainers: ${{ vars.AGENTTRACE_TRUSTED_MAINTAINERS }}
 
   baseline:                # the reviewed base commit
     needs: policy
@@ -42,7 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.event.pull_request.base.sha || inputs.base }}
           persist-credentials: false
       - id: r
         uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
@@ -71,7 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.policy.outputs.sha }}   # exactly the commit the maintainer's decision covers
           persist-credentials: false
       - id: r
         uses: anujbohra23/agenttrace/.github/actions/agenttrace-ci@<commit sha>
