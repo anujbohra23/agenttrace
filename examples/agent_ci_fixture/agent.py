@@ -19,7 +19,7 @@ from agenttrace_runner.evaluators import not_scorable
 from agenttrace_runner.interface import AgentOutput, Entrypoint
 from agenttrace_runner.tools import ToolDenied, ToolSet
 
-REGRESSION = False  # the seeded regression: a demonstration PR sets this to True
+REGRESSION = True  # the seeded regression: a demonstration PR sets this to True
 
 RULES = (("refund", ("refund", "money back", "charged twice")), ("shipping", ("where is", "tracking", "delivery", "shipped")),
          ("account", ("password", "login", "sign in", "2fa")))
