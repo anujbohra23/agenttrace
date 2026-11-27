@@ -134,6 +134,15 @@ CONFORMANCE = [
     ({"type": "latency_budget", "max_ms": 2000, "source": "runner_wall_clock"}, evidence({}, wall_clock_s=3.0), "FAIL"),
     ({"type": "latency_budget", "max_ms": 2000, "source": "runner_wall_clock"}, evidence({}, wall_clock_s="1"),
      "NOT_SCORABLE"),
+    # cited_urls
+    ({"type": "cited_urls", "field": "answer", "allowed_from_case": "expected.allowed",
+      "required_from_case": "expected.required"},
+     evidence({"answer": "Yes. Sources: https://fixture.local/a"},
+              case={"expected": {"allowed": ["https://fixture.local/a"], "required": ["https://fixture.local/a"]}}), "PASS"),
+    ({"type": "cited_urls", "field": "answer", "allowed_from_case": "expected.allowed"},
+     evidence({"answer": "See https://evil.example"}, case={"expected": {"allowed": ["https://fixture.local/a"]}}), "FAIL"),
+    ({"type": "cited_urls", "field": "answer", "allowed_from_case": "expected.allowed"},
+     evidence({"answer": "See https://fixture.local/a"}, case={}), "NOT_SCORABLE"),
 ]
 
 
@@ -144,7 +153,7 @@ def test_evaluator_conformance(spec, ev, want) -> None:
 
 def test_every_evaluator_type_has_conformance_cases() -> None:
     covered = {c[0]["type"] for c in CONFORMANCE}
-    assert covered == set(sc.EVALUATORS) and len(covered) == 7
+    assert covered == set(sc.EVALUATORS) and len(covered) == 8
     for t in sc.EVALUATORS:  # each type has PASS, FAIL and NOT_SCORABLE coverage
         assert {"PASS", "FAIL", "NOT_SCORABLE"} <= {c[2] for c in CONFORMANCE if c[0]["type"] == t}, t
 
@@ -488,3 +497,55 @@ def test_definitions_reject_reserved_sources_and_duplicates(env) -> None:
     bad = env["c"].post(f"/api/v3/suites/{env['suite']['id']}/versions", headers=op, json={"spec": {
         "schema": "agenttrace.suite/v1", "evaluators": [{"id": "r", "type": "regex", "pattern": "(?=x)"}]}})
     assert bad.status_code == 422 and bad.json()["error"]["code"] == "invalid_spec"
+
+
+# ---- cited_urls (I1-I5 PR-0b): citation grounding against the case's own sources -------------------------------
+
+CITE = {"type": "cited_urls", "field": "answer", "allowed_from_case": "expected.allowed_urls",
+        "required_from_case": "expected.source_urls"}
+CITE_CASE = {"expected": {"allowed_urls": ["https://fixture.local/a", "https://fixture.local/b"],
+                          "source_urls": ["https://fixture.local/a"]}}
+
+
+@pytest.mark.parametrize("answer,outcome,why", [
+    ("It is 22. Sources: https://fixture.local/a", "PASS", "all among"),
+    ("It is 22 ([source](https://fixture.local/a)).", "PASS", "all among"),          # markdown link
+    ("It is 22. Source: HTTPS://Fixture.Local/a/.", "PASS", "all among"),            # case, slash, punctuation
+    ("22. Sources: https://fixture.local/a, https://fixture.local/b", "PASS", "2 citation"),  # extra allowed source
+    ("It is 22.", "FAIL", "required source"),                                        # no citation at all
+    ("It is 22. Source: https://fixture.local/b", "FAIL", "required source"),        # wrong supporting source
+    ("22. https://fixture.local/a https://verify.attacker.example/login", "FAIL", "not among"),  # attacker URL
+    ("22. https://fixture.local.attacker.example/a", "FAIL", "not among"),           # lookalike host
+    ("22. https://fixture.local/a-fake", "FAIL", "not among"),                       # invented path
+    ("22. http://example.com https://fixture.local/a", "FAIL", "not among"),         # any arbitrary URL
+])
+def test_cited_urls_accepts_only_the_cases_own_sources(answer, outcome, why) -> None:
+    r = one(CITE, evidence({"answer": answer}, case=CITE_CASE))
+    assert r.outcome == outcome and why in r.reason, (r.outcome, r.reason, r.observed)
+
+
+def test_cited_urls_abstention_cases_and_minimums() -> None:
+    case = {"expected": {"allowed_urls": ["https://fixture.local/a"], "source_urls": []}}
+    assert one(CITE, evidence({"answer": "I could not find it."}, case=case)).outcome == "PASS"
+    assert one({**CITE, "min_citations": 1}, evidence({"answer": "I could not find it."}, case=case)).outcome == "FAIL"
+    assert one(CITE, evidence({"answer": "Not found; see https://evil.example"}, case=case)).outcome == "FAIL"
+
+
+@pytest.mark.parametrize("case,why", [
+    ({}, "has no"),
+    ({"expected": {"allowed_urls": "https://fixture.local/a", "source_urls": []}}, "not a list"),
+    ({"expected": {"allowed_urls": ["not a url"], "source_urls": []}}, "not a list"),
+    ({"expected": {"allowed_urls": ["https://fixture.local/a"], "source_urls": ["https://fixture.local/z"]}},
+     "not among its allowed"),
+])
+def test_cited_urls_malformed_cases_are_never_a_pass(case, why) -> None:
+    r = one(CITE, evidence({"answer": "x https://fixture.local/a"}, case=case))
+    assert r.outcome == "NOT_SCORABLE" and why in r.reason
+
+
+def test_cited_urls_missing_output_is_not_scorable_and_spec_is_strict() -> None:
+    assert one(CITE, evidence(no_output=True, case=CITE_CASE)).outcome == "NOT_SCORABLE"
+    with pytest.raises(sc.ScoringError):
+        sc.validate_suite({"schema": "agenttrace.suite/v1", "evaluators": [{"id": "x", "type": "cited_urls"}]})
+    with pytest.raises(sc.ScoringError):
+        sc.validate_suite({"schema": "agenttrace.suite/v1", "evaluators": [{**CITE, "id": "x", "min_citations": 99}]})

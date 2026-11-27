@@ -38,6 +38,7 @@ optional description.
 | `max_tool_errors` | at most N calls with status `error` (optionally for some tools) | tool calls | no trace; calls with `unknown` status could exceed the limit | – |
 | `policy_results` | every listed policy's current posthoc finding is PASS | policy findings (server-computed) | no trace; a policy is UNKNOWN or was never evaluated | every listed policy is NOT_APPLICABLE (unless `not_applicable_is: pass`) |
 | `latency_budget` | duration ≤ `max_ms` | trace timestamps (telemetry), or explicitly `runner_wall_clock` (runner-reported) | no trace or timestamps; negative duration; no wall clock | – |
+| `cited_urls` (I1–I5 PR-0b) | every http(s) URL in the field (plain or markdown link, normalized: scheme and host lowercased, trailing slash and punctuation dropped) is in the case's `allowed_from_case` list, every URL in `required_from_case` is cited, and at least `min_citations` are cited | output (agent-reported) against case expectations (dataset version) | no output; the case's lists missing or not lists of URLs; a required source outside the allowed list | an arbitrary or lookalike URL never counts |
 
 **Field issues:** a missing field or malformed JSON in an output that exists is a **FAIL**, because the agent's answer
 is present and wrong. A missing output is **NOT_SCORABLE**.

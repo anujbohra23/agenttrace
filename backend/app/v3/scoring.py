@@ -175,6 +175,17 @@ class PolicyResults(_Ev):
     not_applicable_is: Literal["not_applicable", "pass"] = "not_applicable"
 
 
+class CitedUrls(_Ev):
+    """Citation grounding: every URL the answer cites must be one of the case's allowed sources (the immutable
+    dataset's documents), and every required supporting source must be cited. An arbitrary URL is never valid."""
+    type: Literal["cited_urls"]
+    field: str | None = None
+    allowed_from_case: str  # e.g. "expected.allowed_urls": the only URLs a citation may name
+    required_from_case: str | None = None  # e.g. "expected.source_urls": each must be cited (may be an empty list)
+    min_citations: int = Field(default=0, ge=0, le=20)
+    _p1 = field_validator("field", "allowed_from_case", "required_from_case")(_path)
+
+
 class LatencyBudget(_Ev):
     type: Literal["latency_budget"]
     max_ms: int = Field(gt=0, le=86_400_000)
@@ -182,7 +193,7 @@ class LatencyBudget(_Ev):
 
 
 Evaluator = Annotated[RequiredPhrases | RegexMatch | JsonFieldEquals | ToolCalls | MaxToolErrors | PolicyResults
-                      | LatencyBudget, Field(discriminator="type")]
+                      | LatencyBudget | CitedUrls, Field(discriminator="type")]
 
 
 class SuiteSpec(BaseModel):
@@ -488,13 +499,79 @@ def ev_latency_budget(e: LatencyBudget, ev: RunEvidence, _: Budget) -> Result:
     return Result(PASS if ok else FAIL, f"{ms:.0f} ms ({basis}; budget {e.max_ms} ms)", {"ms": round(ms, 1)})
 
 
+_URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`|\\^]+", re.IGNORECASE)
+MAX_CITED = 50
+
+
+def normalize_url(url: str) -> str:
+    """Scheme and host lowercased; trailing punctuation and a trailing slash dropped (path and query kept as is)."""
+    u = url.rstrip(".,;:!?*_")
+    m = re.match(r"(?i)^(https?)://([^/?#]+)(.*)$", u)
+    if not m:
+        return u
+    rest = m.group(3)
+    if rest == "/":
+        rest = ""
+    elif rest.endswith("/") and "?" not in rest and "#" not in rest:
+        rest = rest[:-1]
+    return f"{m.group(1).lower()}://{m.group(2).lower()}{rest}"
+
+
+def cited_urls(text: str) -> list[str]:
+    """Every http(s) URL in the text (plain or inside a markdown link), normalized, in order, without duplicates."""
+    out: list[str] = []
+    for raw in _URL.findall(text):
+        u = normalize_url(raw)
+        if u not in out:
+            out.append(u)
+    return out
+
+
+def _url_list(ev: RunEvidence, path: str) -> list[str] | Result:
+    v = get_path(ev.case or {}, path)
+    if v is _MISSING or v is None:
+        return Result(NOT_SCORABLE, f"the case has no {path!r}")
+    if not isinstance(v, list) or not all(isinstance(x, str) and _URL.fullmatch(x) for x in v):
+        return Result(NOT_SCORABLE, f"the case's {path!r} is not a list of http(s) URLs")
+    return [normalize_url(x) for x in v]
+
+
+def ev_cited_urls(e: CitedUrls, ev: RunEvidence, _: Budget) -> Result:
+    allowed = _url_list(ev, e.allowed_from_case)
+    if isinstance(allowed, Result):
+        return allowed
+    required: list[str] = []
+    if e.required_from_case is not None:
+        req = _url_list(ev, e.required_from_case)
+        if isinstance(req, Result):
+            return req
+        required = req
+        if not set(required) <= set(allowed):
+            return Result(NOT_SCORABLE, "the case requires a source that is not among its allowed sources")
+    text, bad = _text(ev, e.field)
+    if bad:
+        return bad
+    cited = cited_urls(text or "")
+    observed = {"cited": cited[:MAX_CITED], "required": required, "allowed_count": len(allowed)}
+    not_allowed = [u for u in cited if u not in allowed]
+    missing = [u for u in required if u not in cited]
+    if not_allowed:
+        return Result(FAIL, f"{len(not_allowed)} cited URL(s) are not among the case's sources",
+                      {**observed, "not_allowed": not_allowed[:10]})
+    if missing:
+        return Result(FAIL, f"{len(missing)} required source(s) not cited", {**observed, "missing": missing})
+    if len(cited) < e.min_citations:
+        return Result(FAIL, f"{len(cited)} citation(s); at least {e.min_citations} required", observed)
+    return Result(PASS, f"{len(cited)} citation(s), all among the case's sources", observed)
+
+
 EVALUATORS: dict[str, Any] = {"required_phrases": ev_required_phrases, "regex": ev_regex,
                               "json_field_equals": ev_json_field_equals, "tool_calls": ev_tool_calls,
                               "max_tool_errors": ev_max_tool_errors, "policy_results": ev_policy_results,
-                              "latency_budget": ev_latency_budget}
+                              "latency_budget": ev_latency_budget, "cited_urls": ev_cited_urls}
 _MODEL: dict[str, type[_Ev]] = {"required_phrases": RequiredPhrases, "regex": RegexMatch, "json_field_equals": JsonFieldEquals,
           "tool_calls": ToolCalls, "max_tool_errors": MaxToolErrors, "policy_results": PolicyResults,
-          "latency_budget": LatencyBudget}
+          "latency_budget": LatencyBudget, "cited_urls": CitedUrls}
 
 INPUT_PROVENANCE = {
     "output": "agent-reported (the run record the runner uploaded)",
