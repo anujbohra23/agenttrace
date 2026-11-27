@@ -11,7 +11,7 @@ import { PROVENANCE, evidenceTone, type Evaluation, type Outcome, type Reason, t
 import { datetime } from "@/lib/format";
 
 export function Prov({ kind }: { kind: keyof typeof PROVENANCE }) {
-  const tone = kind === "server" || kind === "verified" ? "info" : "neutral";
+  const tone = kind === "server" || kind === "verified" ? "info" : kind === "model" ? "violet" : kind === "dataset" ? "warn" : "neutral";
   return <Badge tone={tone} className="font-normal" title={`Source: ${PROVENANCE[kind]}`}>{PROVENANCE[kind]}</Badge>;
 }
 

@@ -110,6 +110,8 @@ export const PROVENANCE = {
   verified: "server-verified",     // trace ownership, telemetry completeness, hashes: AgentTrace checked them
   runner: "runner-reported",       // runner version, platform, isolation, Git context, local pass/fail
   agent: "agent-reported",         // the agent's output and telemetry content
+  model: "model hypothesis",       // I1/I2: written by a diagnosis or proposal model; unverified until measured
+  dataset: "dataset (untrusted text)", // I1: a dataset document's text, which may contain injected instructions
 } as const;
 
 export function evidenceTone(cls: string): "ok" | "warn" | "bad" | "neutral" {
