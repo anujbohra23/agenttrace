@@ -5,6 +5,9 @@ instrument it, its only tool (Tavily web search) is pointed at a loopback fixtur
 stays byte-identical. Because the agent's code is not modified, its tool can only be virtualized at the network
 edge: ``search`` can be put in ``fixture`` or ``fixture_http_500`` mode, never ``deny`` or ``sandbox``.
 The fixture server runs inside the agent's process, so its request counters are reported claims.
+
+A case may carry its own synthetic search documents (``fixtures: {"search": [...]}``); the harness then serves
+those instead of the static index, so the dataset's content hash covers everything the agent could find.
 """
 
 from __future__ import annotations
@@ -18,11 +21,11 @@ from agenttrace_runner.contract import Case, Metric, RunConfig, RunResult, ToolD
 from agenttrace_runner.evaluators import executions, normalize, not_scorable, phrase_groups
 from agenttrace_runner.interface import AgentOutput, Entrypoint
 from agenttrace_runner.tools import ToolSet
-from external_react_agent import harness, policies
+from external_react_agent import harness
 
 HARNESS_MODE = {"fixture": "ok", "fixture_http_500": "http_500"}
 CONFIG_KEYS = frozenset({"model", "recursion_limit", "system_prompt", "max_search_results"})
-VERSION = "react-entrypoint/2"
+VERSION = "react-entrypoint/3"
 
 
 def run(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
@@ -34,7 +37,7 @@ def run(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentO
         input["question"], mode=HARNESS_MODE[tools.mode("search")],  # type: ignore[arg-type]
         model=config.get("model", harness.DEFAULT_MODEL), recursion_limit=int(config.get("recursion_limit", 12)),
         client=tools.client, context_overrides=overrides or None, config_version=tools.config_hash[:16],
-        trace_id=tools.trace_id, run_attributes=tools.run_attributes,
+        trace_id=tools.trace_id, run_attributes=tools.run_attributes, documents=tools.fixture("search"),
     )
     fixture = {k: v for k, v in rep.fixture.items() if k != "log"}
     fixture["queries"] = [e.get("query") for e in rep.fixture.get("log", [])]
@@ -92,7 +95,10 @@ def score(case: Case, result: RunResult) -> tuple[bool | None, str, list[Metric]
 
 
 def prepare(http: httpx.Client, endpoint: str, configs: list[RunConfig]) -> None:
-    """Parent-side preflight: the model must be available in local Ollama, and the agent's policies registered."""
+    """Parent-side preflight: the model must be available in local Ollama.
+
+    The agent's policies (``external_react_agent.policies``) are registered by the operator (a runner key never
+    holds ``operate``), e.g. ``scripts/react_benchmark_seed.py``; posthoc evaluation needs them to exist."""
     ollama = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
     if not ollama.startswith("http"):
         ollama = f"http://{ollama}"
@@ -101,7 +107,6 @@ def prepare(http: httpx.Client, endpoint: str, configs: list[RunConfig]) -> None
         want = str(cfg.settings.get("model", harness.DEFAULT_MODEL)).removeprefix("ollama/")
         if want not in models:
             raise SystemExit(f"model {want!r} not available in Ollama ({models})")
-    policies.register(http, endpoint)  # idempotent: same content gives the same version
 
 
 ENTRYPOINT = Entrypoint(

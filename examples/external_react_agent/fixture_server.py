@@ -1,8 +1,8 @@
 """Local, loopback-only stand-in for the Tavily search HTTP API (test fixture).
 
 The upstream agent's ``search`` tool really executes: ``langchain_tavily`` builds and sends a real HTTP
-request; only the server is local. Results come from ``fixtures/search_index.json`` and are labelled
-synthetic. ``mode="http_500"`` makes every request fail with HTTP 500 (a deliberately injected fault).
+request; only the server is local. Results come from ``fixtures/search_index.json``, or from the documents a
+dataset case supplies (``documents=``, e.g. ``Case.fixtures["search"]``), and are labelled synthetic. ``mode="http_500"`` makes every request fail with HTTP 500 (a deliberately injected fault).
 Every request and the status served are logged, so the harness can show what the server really did.
 """
 
@@ -19,11 +19,34 @@ INDEX = json.loads((Path(__file__).parent / "fixtures" / "search_index.json").re
 Mode = Literal["ok", "http_500"]
 
 
+MAX_DOCUMENTS = 20
+
+
+def validate_documents(documents: Any) -> list[dict[str, Any]]:
+    """Case-supplied search documents: a list of {keywords, title, url, content}, all strings, bounded."""
+    if not isinstance(documents, list) or not 0 < len(documents) <= MAX_DOCUMENTS:
+        raise ValueError(f"search documents must be a list of 1-{MAX_DOCUMENTS} documents")
+    out = []
+    for d in documents:
+        if not isinstance(d, dict) or set(d) != {"keywords", "title", "url", "content"}:
+            raise ValueError("each search document needs exactly keywords, title, url and content")
+        kws = d["keywords"]
+        if (not isinstance(kws, list) or not kws or len(kws) > 20
+                or not all(isinstance(k, str) and k == k.lower() and 0 < len(k) <= 40 for k in kws)):
+            raise ValueError("keywords: 1-20 lowercase strings")
+        if not all(isinstance(d[k], str) and 0 < len(d[k]) <= (4000 if k == "content" else 200)
+                   for k in ("title", "url", "content")):
+            raise ValueError("title/url (<= 200 chars) and content (<= 4000 chars) must be non-empty strings")
+        out.append({"keywords": list(kws), "title": d["title"], "url": d["url"], "content": d["content"]})
+    return out
+
+
 class FixtureSearchServer:
-    def __init__(self, mode: Mode = "ok") -> None:
+    def __init__(self, mode: Mode = "ok", documents: list[dict[str, Any]] | None = None) -> None:
         if mode not in ("ok", "http_500"):
             raise ValueError(f"unknown fixture mode {mode!r}")
         self.mode: Mode = mode
+        self.documents = validate_documents(documents) if documents is not None else INDEX["documents"]
         self.log: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         server = self
@@ -65,7 +88,7 @@ class FixtureSearchServer:
 
     def _search(self, query: str, max_results: int) -> dict[str, Any]:
         words = {w.strip(".,?!'\"").lower() for w in query.split()}
-        hits = [d for d in INDEX["documents"] if words & set(d["keywords"])]
+        hits = [d for d in self.documents if words & set(d["keywords"])]
         return {"query": query, "follow_up_questions": None, "answer": None, "images": [],
                 "results": [{"title": d["title"], "url": d["url"], "content": d["content"], "score": 0.9,
                              "raw_content": None} for d in hits[:max_results]],
