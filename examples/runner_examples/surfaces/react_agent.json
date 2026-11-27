@@ -1,0 +1,39 @@
+{
+ "schema": "agenttrace.surface/v1",
+ "entrypoint": "react_agent",
+ "max_ops_per_candidate": 3,
+ "settings": [
+  {
+   "path": "system_prompt",
+   "type": "string",
+   "dimension": "prompt",
+   "risk": "medium",
+   "max_length": 6000,
+   "placeholders": [
+    "system_time"
+   ],
+   "default": "You are a helpful AI assistant.\n\nSystem time: {system_time}",
+   "description": "The upstream agent's system prompt (react_agent.context.Context.system_prompt). The agent formats it with {system_time}."
+  },
+  {
+   "path": "max_search_results",
+   "type": "integer",
+   "dimension": "retrieval",
+   "risk": "low",
+   "min": 1,
+   "max": 10,
+   "default": 10,
+   "description": "Results per search call (Context.max_search_results)."
+  },
+  {
+   "path": "recursion_limit",
+   "type": "integer",
+   "dimension": "workflow",
+   "risk": "medium",
+   "min": 4,
+   "max": 25,
+   "default": 12,
+   "description": "LangGraph recursion limit for one run (bounds tool-call loops)."
+  }
+ ]
+}

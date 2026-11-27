@@ -101,6 +101,8 @@ def required_scope(method: str, path: str) -> str | None:
         return "ingest"
     if path.endswith("/promotions") or path.endswith("/rollback") or path.endswith("/approve"):
         return "approve"
+    if re.match(r"^/api/v3/proposals/[0-9a-f]{32}/reject$", path):
+        return "approve"  # I2: a review decision either way (approving is `/approve`, above)
     return "operate"
 
 

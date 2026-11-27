@@ -53,6 +53,8 @@ def build_worker(factory: Any, **options: Any) -> Any:
     from app.experiments.service import mark_experiment_interrupted, run_experiment
     from app.improve.diagnosis import mark_interrupted as mark_agent_diagnosis_interrupted
     from app.improve.diagnosis import run as run_agent_diagnosis
+    from app.improve.proposals import mark_interrupted as mark_generation_interrupted
+    from app.improve.proposals import run_generation
     from app.replay.service import mark_replay_interrupted, run_replay
     from app.v3.optimize import mark_interrupted as mark_v3_interrupted
     from app.v3.optimize import run_job as run_v3_optimize
@@ -61,11 +63,13 @@ def build_worker(factory: Any, **options: Any) -> Any:
         factory,
         handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
                   "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job,
-                  "v3_optimize": run_v3_optimize, "agent_diagnosis": run_agent_diagnosis},
+                  "v3_optimize": run_v3_optimize, "agent_diagnosis": run_agent_diagnosis,
+                  "proposal_generation": run_generation},
         interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
                             "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
                             "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted,
-                            "v3_optimize": mark_v3_interrupted, "agent_diagnosis": mark_agent_diagnosis_interrupted},
+                            "v3_optimize": mark_v3_interrupted, "agent_diagnosis": mark_agent_diagnosis_interrupted,
+                            "proposal_generation": mark_generation_interrupted},
         **options,
     )
 

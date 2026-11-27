@@ -36,6 +36,8 @@ ACTIONS = frozenset({
     "suite.created", "suite.version_published", "evaluation.scored",  # E4
     "gate.created", "gate.version_published", "verdict.decided",  # E5
     "dataset.role_assigned", "diagnosis.requested",  # I1
+    "surface.created", "surface.version_published", "proposals.requested", "proposal.approved",
+    "proposal.rejected",  # I2
 })
 DENIAL_WINDOW_S = 600
 DENIALS_IN_FULL = 10
