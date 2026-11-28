@@ -99,7 +99,7 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
         <div className="space-y-2 px-4 pb-4" data-testid="config-diff">
           {paths.map((p) => (
             <div key={p} className="grid gap-2 md:grid-cols-2">
-              <div><div className="text-[11px] text-muted">{p}: baseline</div><pre className="whitespace-pre-wrap rounded border border-line bg-bg p-2 text-xs">{show(x.baseline_config.settings[p])}</pre></div>
+              <BaselineValue x={x} path={p} />
               <div><div className="text-[11px] text-muted">{p}: candidate</div><pre className="whitespace-pre-wrap rounded border border-ok/40 bg-bg p-2 text-xs">{show(x.candidate_config.settings[p])}</pre></div>
             </div>))}
           <div className="text-xs text-muted">baseline <span className="font-mono">{x.baseline_config.name}</span> <Hash value={x.baseline_config.config_hash} n={10} /> ·
@@ -200,4 +200,17 @@ function Measured({ x }: { x: Experiment }) {
       <p className="text-[11px] text-muted">{c.method}. Sign test p = {c.sign_test_p ?? "—"}.</p>
     </div>
   );
+}
+
+// A setting the baseline config leaves unset runs with the surface's declared default (what the agent actually uses),
+// so the diff shows that default, labelled as such, instead of a bare "(unset)".
+function BaselineValue({ x, path }: { x: Experiment; path: string }) {
+  const own = x.baseline_config.settings[path];
+  const def = x.surface.spec?.settings?.find((d) => d.path === path)?.default;
+  const isDefault = own === undefined && def !== undefined && def !== null;
+  return (
+    <div>
+      <div className="text-[11px] text-muted">{path}: baseline{isDefault && " (not set; the surface default the agent runs with)"}</div>
+      <pre className="whitespace-pre-wrap rounded border border-line bg-bg p-2 text-xs">{show(isDefault ? def : own)}</pre>
+    </div>);
 }

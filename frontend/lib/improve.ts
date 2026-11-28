@@ -118,7 +118,8 @@ export interface Experiment {
   proposal: { id: string; content_hash: string; author: string; origin: "ai_generated" | "human_authored";
     approved_by: string; generation_id: string };
   diagnosis_id: string; agent_id: string; source: string;
-  surface: { version_id: string; content_hash: string }; ops: Record<string, unknown>[];
+  surface: { version_id: string; content_hash: string; spec?: { settings?: { path: string; default?: unknown }[] } };
+  ops: Record<string, unknown>[];
   baseline_config: RunConfigJson; candidate_config: RunConfigJson;
   dataset: { id: string; version_id: string; version: number; content_hash: string };
   gate: { id: string; version_id: string; content_hash: string }; suite: { version_id: string; content_hash: string };

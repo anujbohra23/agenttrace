@@ -78,6 +78,16 @@ describe("experiment view", () => {
     expect(link.getAttribute("href")).toBe(`/agent-evaluations/verdicts/${"0".repeat(32)}`);
   });
 
+  it("shows the surface default the baseline runs with when the baseline leaves a setting unset", async () => {
+    const withDefault = { ...X, surface: { ...X.surface, spec: { settings: [{ path: "system_prompt", default: "Be helpful. {system_time}" }] } } };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(withDefault));
+    render(<ExperimentView id={X.id} />);
+    const diff = await screen.findByTestId("config-diff");
+    expect(within(diff).getByText("Be helpful. {system_time}")).toBeTruthy();
+    expect(within(diff).getByText(/not set; the surface default the agent runs with/)).toBeTruthy();
+    expect(within(diff).queryByText("(unset)")).toBeNull();
+  });
+
   it("offers approval only to approvers and shows the runner command once approved", async () => {
     const created = { ...X, status: "CREATED", authorization: null, approved_by: null, evaluation: null,
       results: { gate_verdict: { verdict: null, verdict_id: null, label: "" }, measured_outcome: null, measured_change: null,
