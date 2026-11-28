@@ -38,6 +38,9 @@ ACTIONS = frozenset({
     "dataset.role_assigned", "diagnosis.requested",  # I1
     "surface.created", "surface.version_published", "proposals.requested", "proposal.approved",
     "proposal.rejected",  # I2
+    "experiment.created", "experiment.approved", "experiment.cancelled", "experiment.claimed",
+    "experiment.evaluation_attached", "experiment.concluded", "experiment.approve_refused", "experiment.claim_refused",
+    "experiment.attach_refused",  # I3
 })
 DENIAL_WINDOW_S = 600
 DENIALS_IN_FULL = 10

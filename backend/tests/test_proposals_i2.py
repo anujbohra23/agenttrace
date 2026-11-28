@@ -142,7 +142,7 @@ def test_every_candidate_is_screened_stored_and_selection_is_diverse_and_explain
     assert cite["patch"][0]["path"] == "system_prompt" and cite["patch"][0]["before"].startswith("You are helpful.")
     assert cite["candidate_config"]["settings"] == {"v": 2, "system_prompt": cite["patch"][0]["after"]}
     assert cite["candidate_config"]["config_hash"] == cite["candidate_config_hash"] != cite["baseline_config_hash"]
-    assert cite["labels"]["expected_effect"].startswith("prediction") and cite["experiment"]["status"] == "not_run"
+    assert cite["labels"]["expected_effect"].startswith("prediction") and cite["experiments"] == []
     assert cite["estimated_runs"] == 4  # 2 cases x 1 repeat x (baseline + candidate)
     sel = g["selection"]
     assert sel["ranked_by"] == "deterministic_score" and set(sel["reasons"]) == {p["id"] for p in ps}
@@ -229,6 +229,7 @@ def test_review_needs_the_approve_scope_and_happens_once(ready, monkeypatch) -> 
     assert r.status_code == 409 and r.json()["error"]["code"] == "not_valid"
     r = c.post(f"/api/v3/proposals/{valid}/approve", json={"note": "worth a run"}, headers=ap)
     assert r.status_code == 200 and r.json()["review_status"] == "APPROVED_FOR_EXPERIMENT" and r.json()["changed"]
+    assert r.json()["review_note"] == "worth a run"  # kept verbatim: no "self-declared actor" label on a key
     assert c.post(f"/api/v3/proposals/{valid}/approve", json={}, headers=ap).json()["changed"] is False
     r = c.post(f"/api/v3/proposals/{valid}/reject", json={}, headers=ap)
     assert r.status_code == 409 and r.json()["error"]["code"] == "already_reviewed"

@@ -182,11 +182,23 @@ def author_manually(body: ManualIn, request: Request, db: Session = Depends(get_
     if created:
         audit.record(db, actor=_actor(request), action="proposals.requested", target_type="proposal_generation",
                      target_id=g.id, details={"diagnosis_id": g.diagnosis_id, "author": g.author})
-    return {**pr.generation_json(g, _proposals(db, g.id)), "created": created}
+    return _with_experiments(db, {**pr.generation_json(g, _proposals(db, g.id)), "created": created})
 
 
 def _proposals(db: Session, generation_id: str) -> list[ImprovementProposal]:
     return list(db.scalars(select(ImprovementProposal).where(ImprovementProposal.generation_id == generation_id)))
+
+
+def _with_experiments(db: Session, out: dict[str, Any]) -> dict[str, Any]:
+    """I3: each proposal's experiments (status and the separate results), newest first; none = not run."""
+    from app.db.models import ImprovementExperiment
+
+    for p in out.get("proposals") or ([out] if "screen_status" in out else []):
+        xs = db.scalars(select(ImprovementExperiment).where(ImprovementExperiment.proposal_id == p["id"])
+                        .order_by(ImprovementExperiment.created_at.desc()))
+        p["experiments"] = [{"id": x.id, "status": x.status, "gate_verdict": x.gate_verdict,
+                             "measured_outcome": x.measured_outcome, "created_at": x.created_at} for x in xs]
+    return out
 
 
 def _readable_generation(db: Session, request: Request, g: ProposalGeneration | None) -> ProposalGeneration:
@@ -209,7 +221,7 @@ def list_generations(request: Request, diagnosis_id: str | None = Query(default=
 @router.get("/proposal-generations/{generation_id}")
 def get_generation(generation_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     g = _readable_generation(db, request, db.get(ProposalGeneration, generation_id))
-    return pr.generation_json(g, _proposals(db, g.id))
+    return _with_experiments(db, pr.generation_json(g, _proposals(db, g.id)))
 
 
 @router.get("/proposals/{proposal_id}")
@@ -218,7 +230,7 @@ def get_proposal(proposal_id: str, request: Request, db: Session = Depends(get_d
     if p is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "proposal not found"})
     _readable_generation(db, request, db.get(ProposalGeneration, p.generation_id))
-    return pr.proposal_json(p)
+    return _with_experiments(db, pr.proposal_json(p))
 
 
 class ReviewIn(BaseModel):
@@ -228,9 +240,9 @@ class ReviewIn(BaseModel):
 
 def _review(proposal_id: str, decision: Literal["approve", "reject"], body: ReviewIn, request: Request,
             db: Session) -> dict[str, Any]:
-    from app.v3.auth import attributed_actor
-
-    actor, note = attributed_actor(request, _actor(request), body.note)
+    # The body has no client-declared actor, so the authenticated principal is recorded and the note is kept verbatim
+    # (attributed_actor would label the principal itself as an unauthenticated self-declared name).
+    actor, note = _actor(request), body.note
     try:
         p, changed = pr.review(db, proposal_id, decision=decision, actor=actor, note=note, auth=_auth(request))
     except pr.ProposalError as exc:
