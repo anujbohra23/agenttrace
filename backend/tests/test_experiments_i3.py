@@ -153,7 +153,8 @@ def test_who_may_create_and_approve(lab) -> None:
     x = create(lab).json()
     assert call(lab, x, "approve", "op").status_code == 403  # operate is not approve
     assert call(lab, x, "approve", "runner").status_code == 403
-    a = call(lab, x, "approve", "approver")
+    a = call(lab, x, "approve", "approver", note="go")
+    assert a.json()["authorization"]["experiment"]["note"] == "go"  # verbatim, attributed to the authenticated key
     assert a.status_code == 200 and a.json()["status"] == "APPROVED"
     auth = a.json()["authorization"]
     assert auth["experiment"]["self_approval"] is False and auth["proposal"]["approved_by"] == "key:approver"
