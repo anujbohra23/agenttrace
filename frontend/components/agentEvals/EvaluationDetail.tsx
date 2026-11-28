@@ -8,6 +8,7 @@ import { useMemo, useState } from "react";
 import { Badge, Button, Card, CardHeader, Empty, ErrorBox, InfoNote, LoadingBlock, PageHeader, Select, Td, Th } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { agentEvalsApi, type Evaluation } from "@/lib/agentEvals";
+import { improveApi } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 import { EvalStatusBadge, EvidenceBadge, EvidenceBar, Hash, Prov, ProvenanceCard, VerdictBadge } from "@/components/agentEvals/parts";
@@ -30,6 +31,7 @@ export function EvaluationDetail({ id }: { id: string }) {
       </div>
       <Scorings ev={e} />
       <Verdicts ev={e} />
+      <Diagnoses ev={e} />
       <Runs ev={e} />
     </div>
   );
@@ -122,6 +124,39 @@ function Verdicts({ ev }: { ev: Evaluation }) {
               <VerdictBadge verdict={v.verdict} />
               <Link className="underline" href={`/agent-evaluations/verdicts/${v.id}`}>{v.baseline.config} → {v.candidate.config}</Link>
               <span className="text-xs text-muted">gate v{v.gate.version} · {ago(v.created_at)}</span></li>))}</ul>)}
+      </div>
+    </Card>
+  );
+}
+
+function Diagnoses({ ev }: { ev: Evaluation }) {
+  const list = useResource(() => improveApi.diagnoses(ev.id), [ev.id]);
+  const scorings = useResource(() => agentEvalsApi.scorings(ev.id), [ev.id]);
+  const names = ev.configs.map((c) => c.name);
+  const [cfg, setCfg] = useState(names[0] ?? "");
+  const [scoring, setScoring] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const chosen = scoring || scorings.data?.items[0]?.id || "";
+  return (
+    <Card>
+      <CardHeader title="AI diagnosis" subtitle={<>Facts from the scoring <Prov kind="server" />, explained by a diagnosis model <Prov kind="model" />. Holdout datasets are never diagnosed.</>}
+        right={<div className="flex flex-wrap items-end gap-2">
+          <Select label="Scoring" value={chosen} onChange={setScoring} className="w-40"
+            options={(scorings.data?.items ?? []).length ? (scorings.data?.items ?? []).map((s) => ({ value: s.id, label: `suite v${s.suite.version} · ${s.id.slice(0, 8)}` })) : [{ value: "", label: "score first" }]} />
+          <Select label="Config" value={cfg} onChange={setCfg} className="w-36" options={names.map((n) => ({ value: n, label: n }))} />
+          <Button scope="operate" disabled={busy || !chosen || ev.status === "running"}
+            title={!chosen ? "A diagnosis explains a scoring: score the evaluation first" : undefined}
+            onClick={async () => { setBusy(true); setError(null); try { await improveApi.diagnose({ evaluation_id: ev.id, scoring_id: chosen, config_name: cfg }); list.reload(); } catch (err) { setError(err as ApiError); } finally { setBusy(false); } }}>
+            Diagnose failures</Button></div>} />
+      <div className="px-4 pb-4">
+        {error && <ErrorBox error={error} title="No diagnosis requested" />}
+        {list.error ? <ErrorBox error={list.error} /> : !list.data ? <LoadingBlock rows={1} /> : list.data.items.length === 0 ? <p className="text-sm text-muted">No diagnosis yet.</p> : (
+          <ul className="space-y-2" data-testid="evaluation-diagnoses">{list.data.items.map((d) => (
+            <li key={d.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge tone={d.status === "COMPLETED" ? "ok" : d.status === "FAILED" ? "bad" : "info"}>{d.status}</Badge>
+              <Link className="underline" href={`/agent-evaluations/diagnoses/${d.id}`}>{d.config_name}: {d.counts.facts} facts, {d.counts.hypotheses} hypotheses</Link>
+              <span className="text-xs text-muted">{d.model} · {d.created_at ? ago(d.created_at) : ""}</span></li>))}</ul>)}
       </div>
     </Card>
   );

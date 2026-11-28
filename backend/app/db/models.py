@@ -1367,3 +1367,59 @@ class AgentGateVerdict(Base):
     verdict_version: Mapped[str] = mapped_column(String(32))
     created_by: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentDatasetRole(Base):
+    """I1: a dataset's role in the improvement engine. ``holdout`` datasets are never shown to a diagnosis, proposal
+    or judge model: diagnosing one of their evaluations is refused. Insert-only (trigger): a role can't be revoked."""
+    __tablename__ = "agent_dataset_roles"
+    __table_args__ = (PrimaryKeyConstraint("dataset_id", name="pk_agent_dataset_roles"),
+                      ForeignKeyConstraint(["dataset_id"], ["agent_datasets.id"], name="fk_agent_dataset_roles_dataset"))
+    dataset_id: Mapped[str] = mapped_column(String(32))
+    role: Mapped[str] = mapped_column(String(16))  # holdout
+    created_by: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AgentDiagnosis(Base):
+    """I1: an evidence-grounded diagnosis of one scored evaluation (one configuration). ``facts`` are computed
+    deterministically by the server from E3/E4 records; ``hypotheses`` are model output that passed reference
+    validation (labelled model hypotheses, never facts); ``rejected`` keeps what failed validation and why. Once
+    COMPLETED or FAILED the row never changes (trigger); it is never deleted."""
+    __tablename__ = "agent_diagnoses"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_agent_diagnoses"),
+                      UniqueConstraint("idempotency_key", name="uq_agent_diagnoses_idempotency"),
+                      ForeignKeyConstraint(["evaluation_id"], ["agent_evaluations.id"],
+                                           name="fk_agent_diagnoses_evaluation"),
+                      ForeignKeyConstraint(["scoring_id"], ["agent_eval_scorings.id"], name="fk_agent_diagnoses_scoring"),
+                      Index("ix_agent_diagnoses_evaluation", "evaluation_id", "created_at"))
+    id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    evaluation_id: Mapped[str] = mapped_column(String(32))
+    scoring_id: Mapped[str] = mapped_column(String(32))
+    suite_hash: Mapped[str] = mapped_column(String(64))
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    config_name: Mapped[str] = mapped_column(String(64))
+    case_ids: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # None = every case
+    status: Mapped[str] = mapped_column(String(16))  # PENDING | RUNNING | COMPLETED | FAILED
+    evidence: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # the pack, as sent
+    evidence_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    facts: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # server-computed
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)  # model output
+    hypotheses: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # validated model output
+    rejected: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    model: Mapped[str] = mapped_column(String(128))
+    prompt_version: Mapped[str] = mapped_column(String(32))
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    diagnoser_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_by: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

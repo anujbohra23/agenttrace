@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     extra_provider_hosts: list[str] = Field(default_factory=list)
     ollama_base_url: str = "http://127.0.0.1:11434"
     default_model: str = "qwen2.5:7b-instruct"
+    # I1/I2 model roles (improvement engine). Each role names a model on the improvement provider; None = the
+    # default model (diagnosis, proposal) or no LLM judge (judge: deterministic screening only). Only the local
+    # Ollama provider exists; remote OpenAI-compatible providers are a later, opt-in milestone.
+    improve_provider: Literal["ollama"] = "ollama"
+    diagnosis_model: str | None = None
+    proposal_model: str | None = None
+    judge_model: str | None = None
     llm_timeout_s: float = Field(default=90.0, gt=0, le=600)
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"

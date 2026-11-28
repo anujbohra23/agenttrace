@@ -51,6 +51,8 @@ def build_worker(factory: Any, **options: Any) -> Any:
     from app.execution.service import mark_interrupted, run_execution
     from app.execution.worker import Worker
     from app.experiments.service import mark_experiment_interrupted, run_experiment
+    from app.improve.diagnosis import mark_interrupted as mark_agent_diagnosis_interrupted
+    from app.improve.diagnosis import run as run_agent_diagnosis
     from app.replay.service import mark_replay_interrupted, run_replay
     from app.v3.optimize import mark_interrupted as mark_v3_interrupted
     from app.v3.optimize import run_job as run_v3_optimize
@@ -59,11 +61,11 @@ def build_worker(factory: Any, **options: Any) -> Any:
         factory,
         handlers={"execution": run_execution, "eval_run": run_eval_run, "experiment": run_experiment,
                   "diagnosis": run_diagnosis, "replay": run_replay, "autopilot": run_job,
-                  "v3_optimize": run_v3_optimize},
+                  "v3_optimize": run_v3_optimize, "agent_diagnosis": run_agent_diagnosis},
         interrupt_handlers={"execution": mark_interrupted, "eval_run": mark_eval_interrupted,
                             "experiment": mark_experiment_interrupted, "diagnosis": mark_diagnosis_interrupted,
                             "replay": mark_replay_interrupted, "autopilot": mark_job_interrupted,
-                            "v3_optimize": mark_v3_interrupted},
+                            "v3_optimize": mark_v3_interrupted, "agent_diagnosis": mark_agent_diagnosis_interrupted},
         **options,
     )
 
@@ -183,6 +185,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         routes_datasets,
         routes_evaluations,
         routes_gates,
+        routes_improve,
         routes_scoring,
         routes_v3,
         routes_v3_policy,
@@ -214,7 +217,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
               routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth,
               routes_admin, routes_datasets, routes_evaluations, routes_scoring,
-              routes_gates):
+              routes_gates, routes_improve):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 
