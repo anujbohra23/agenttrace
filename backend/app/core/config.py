@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     diagnosis_model: str | None = None
     proposal_model: str | None = None
     judge_model: str | None = None
+    # I3: an experiment's creator may also approve it only when this is set (single-developer machines). Never in
+    # oidc mode, whatever this says. Every approval records whether it was a self-approval and on what basis.
+    allow_self_approval: bool = False
     llm_timeout_s: float = Field(default=90.0, gt=0, le=600)
 
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"

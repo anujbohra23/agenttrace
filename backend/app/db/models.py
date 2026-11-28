@@ -1513,3 +1513,74 @@ class ImprovementProposal(Base):
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ImprovementExperiment(Base):
+    """I3: one real-agent experiment of one approved proposal. It pins every input (proposal and its hash, baseline
+    and candidate configurations with hashes, surface, dataset version, gate version and its suite, repeats and run
+    budget), records two separate authorizations (the proposal review and this experiment's approval), the runner key
+    that claimed it, the E3 evaluation it ran and the E5 verdict it was concluded with.
+
+    ``status`` is execution (CREATED → APPROVED → RUNNING → COMPLETED | FAILED | CANCELLED). At conclusion four
+    separate records are set once: ``gate_verdict`` (E5's immutable verdict, the only PASS/FAIL/INCONCLUSIVE),
+    ``measured_outcome``/``measured_change`` (the change relative to the baseline, descriptive), ``regressions`` and
+    ``release_eligibility`` (absolute requirements; in I3 never eligible, because held-out validation is I5). Inputs never change and
+    a terminal row never changes at all (trigger); rows are never deleted."""
+    __tablename__ = "improvement_experiments"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_improvement_experiments"),
+                      UniqueConstraint("idempotency_key", name="uq_improvement_experiments_idempotency"),
+                      ForeignKeyConstraint(["proposal_id"], ["improvement_proposals.id"],
+                                           name="fk_improvement_experiments_proposal"),
+                      Index("ix_improvement_experiments_proposal", "proposal_id"))
+    id: Mapped[str] = mapped_column(String(32))
+    proposal_id: Mapped[str] = mapped_column(String(32))
+    proposal_hash: Mapped[str] = mapped_column(String(64))  # the proposal's content hash at creation
+    proposal_author: Mapped[str] = mapped_column(String(160))  # model:<provider>/<model> | user:<actor>
+    proposal_approved_by: Mapped[str] = mapped_column(String(64))
+    generation_id: Mapped[str] = mapped_column(String(32))
+    diagnosis_id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    surface_version_id: Mapped[str] = mapped_column(String(32))
+    surface_hash: Mapped[str] = mapped_column(String(64))
+    ops: Mapped[list[Any]] = mapped_column(JsonType)
+    baseline_config: Mapped[dict[str, Any]] = mapped_column(JsonType)  # name, entrypoint, settings, config_hash
+    candidate_config: Mapped[dict[str, Any]] = mapped_column(JsonType)  # recomputed by the server at creation
+    dataset_id: Mapped[str] = mapped_column(String(32))
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_version: Mapped[int] = mapped_column(Integer)
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    gate_id: Mapped[str] = mapped_column(String(32))
+    gate_version_id: Mapped[str] = mapped_column(String(32))
+    gate_hash: Mapped[str] = mapped_column(String(64))
+    suite_version_id: Mapped[str] = mapped_column(String(32))
+    suite_hash: Mapped[str] = mapped_column(String(64))
+    repeats: Mapped[int] = mapped_column(Integer)
+    max_runs: Mapped[int] = mapped_column(Integer)
+    deadline_s: Mapped[float] = mapped_column(Float)
+    pinned_runner_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # set at creation, optional
+    status: Mapped[str] = mapped_column(String(16))  # CREATED | APPROVED | RUNNING | COMPLETED | FAILED | CANCELLED
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    authorization: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # who approved, self?, basis
+    approved_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    runner_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # the key that claimed it
+    runner_key_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    runner_reported: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # a claim, labelled
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evaluation_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    verdict_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Set once, at conclusion, as four separate records (never merged into one verdict):
+    gate_verdict: Mapped[str | None] = mapped_column(String(16), nullable=True)  # E5's verdict, copied (authoritative)
+    measured_outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)  # change vs baseline (descriptive)
+    measured_change: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    regressions: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
+    release_eligibility: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    measure_rule: Mapped[str] = mapped_column(String(32))
+    created_by: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    concluded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

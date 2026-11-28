@@ -633,7 +633,6 @@ def proposal_json(p: ImprovementProposal) -> dict[str, Any]:
             "rank": p.rank, "selected": p.selected, "selection_reason": p.selection_reason,
             "review_status": p.review_status, "reviewed_by": p.reviewed_by, "review_note": p.review_note,
             "reviewed_at": p.reviewed_at.isoformat() if p.reviewed_at else None,
-            "experiment": {"status": "not_run", "note": "real-agent experiments arrive in I3"},
             "labels": {"rationale": "model output", "expected_effect": "prediction (unverified)",
                        "judge_scores": "prediction (model judge)", "screen_status": "server-computed (deterministic)"}}
 
