@@ -189,6 +189,26 @@ def _key_principal(request: Request, session_factory: Any, scope: str) -> dict[s
             "evaluate_only": evaluate_only}
 
 
+UI_SCOPES = frozenset({"read", "operate", "approve"})  # what the UI can offer; admin is oidc-only
+
+
+def presented_key_scopes(request: Request, session_factory: Any) -> tuple[str, list[str]] | None:
+    """Token mode, for display only (``GET /api/auth/me``): the name and UI-relevant scopes of the bearer key presented
+    with this request (the web proxy's key, server-side), or None when it is missing, unknown, revoked or expired.
+
+    It authorizes nothing and has no side effects (``last_used_at`` is not touched): every action is still authorized
+    by ``authorize`` on its own request."""
+    header = request.headers.get("authorization", "")
+    if not header.lower().startswith("bearer "):
+        return None
+    with session_factory() as s:
+        key = s.scalar(select(ApiKey).where(ApiKey.key_hash == hash_key(header[7:].strip()), ApiKey.revoked_at.is_(None)))
+        if key is None or (key.expires_at is not None and key.expires_at <= datetime.now(UTC)):
+            return None
+        held = set(key.scopes) & KEY_TYPE_SCOPES.get(key.key_type or "legacy", frozenset())
+        return f"key:{key.name}"[:64], sorted(held & UI_SCOPES)
+
+
 def same_origin_violation(request: Request, public_url: str | None) -> str | None:
     """CSRF / cross-origin check for cookie-authenticated, state-changing requests. Browsers send ``Origin`` on every
     cross-origin and same-origin POST/PUT/PATCH/DELETE; it must equal the deployment's public origin."""

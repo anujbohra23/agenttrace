@@ -184,6 +184,12 @@ The screenshots were inspected:
 - the proposal card shows the experiment with `FAIL` and "no significant change";
 - the authorization card shows both approvals by the separate approver.
 
-**Known UI limitation:** with a read-only key in token mode, the approve and create buttons are still enabled.
-- The server refuses those actions with 403.
-- In OIDC mode the buttons are already gated by role.
+**Read-only identities (fixed after this run):** in token mode, the UI used to enable every control, because the browser
+cannot see the proxy's key.
+- `GET /api/auth/me` now reports the presented key's UI scopes (`read`, `operate`, `approve`). This is for display
+  only and has no side effects.
+- The UI disables approve, reject, create and cancel when the key lacks the scope, and shows the reason.
+- Every action is still authorized by the API on its own request.
+- Tests: `test_auth_me_token.py`; unit tests for token keys and oidc roles; `tests/e2e/improve-auth-ui.spec.ts`
+  (oidc viewer, operator and approver, in CI); a token-mode browser check against this bench (read-only key and
+  operator key).

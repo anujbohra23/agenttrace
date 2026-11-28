@@ -42,13 +42,24 @@ describe("can() is usability only", () => {
     expect(canWith(me({ authenticated: false, scopes: [] }), "read")).toBe(false);
     expect(canWith(me({ role: "admin", scopes: ["admin", "approve", "operate", "read"] }), "admin")).toBe(true);
   });
-  it("defers to the API in development modes, but never offers administration there", () => {
-    for (const mode of ["local", "token"] as const) {
-      const m = me({ mode, authenticated: mode === "local", scopes: [] });
-      expect(canWith(m, "approve")).toBe(true);
-      expect(canWith(m, "admin")).toBe(false);
-    }
+  it("defers to the API in local mode, but never offers administration there", () => {
+    const m = me({ mode: "local", authenticated: true, scopes: [] });
+    expect(canWith(m, "approve")).toBe(true);
+    expect(canWith(m, "admin")).toBe(false);
     expect(canWith(null, "read")).toBe(false);
+  });
+  it("follows the proxy key's reported scopes in token mode", () => {
+    const ro = me({ mode: "token", authenticated: true, role: null, scopes: ["read"], principal: "key:ui-read" });
+    expect(canWith(ro, "read")).toBe(true);
+    expect(canWith(ro, "operate")).toBe(false);
+    expect(canWith(ro, "approve")).toBe(false);
+    expect(deniedReason(ro, "approve")).toBe("Requires the 'approve' scope (this UI's API key has: read)");
+    const full = me({ mode: "token", authenticated: true, role: null, scopes: ["approve", "operate", "read"] });
+    expect(["read", "operate", "approve"].every((x) => canWith(full, x as "read"))).toBe(true);
+    expect(canWith(full, "admin")).toBe(false);
+    const none = me({ mode: "token", authenticated: false, role: null, scopes: [] });
+    expect(canWith(none, "read")).toBe(false);
+    expect(deniedReason(none, "operate")).toBe("This UI has no valid API key");
   });
 });
 

@@ -32,7 +32,7 @@ from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import Invitation, Membership, User, Workspace
 from app.db.session import session_scope
-from app.v3.auth import ROLE_SCOPES, same_origin_violation
+from app.v3.auth import ROLE_SCOPES, presented_key_scopes, same_origin_violation
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -209,12 +209,17 @@ def me(request: Request) -> Any:
     """Who is signed in, and what the UI may offer them. ``scopes`` and ``can_admin`` are for display only: every
     action is authorized by the API itself. S1.3a adds ``scopes``, ``can_admin`` and ``session``."""
     settings = get_settings()
-    if settings.auth_mode != "oidc":
-        local = settings.auth_mode == "local"
-        return {"mode": settings.auth_mode, "authenticated": local, "user": None, "role": None,
-                "workspace_id": "default" if local else None,
-                "scopes": ["approve", "operate", "read"] if local else [], "can_admin": False, "session": None,
+    if settings.auth_mode == "local":
+        return {"mode": "local", "authenticated": True, "user": None, "role": None, "workspace_id": "default",
+                "scopes": ["approve", "operate", "read"], "can_admin": False, "session": None,
                 "features": _features(settings)}
+    if settings.auth_mode != "oidc":
+        # token mode: the presented key's scopes (the UI's server-side proxy key), so the UI can disable what that key
+        # would be refused. Display only; every action is still authorized by the API on its own request.
+        k = presented_key_scopes(request, request.app.state.session_factory)
+        return {"mode": settings.auth_mode, "authenticated": k is not None, "user": None, "role": None,
+                "workspace_id": None, "principal": k[0] if k else None, "scopes": k[1] if k else [],
+                "can_admin": False, "session": None, "features": _features(settings)}
     with session_scope(request.app.state.session_factory) as s:
         r = resolve_session(s, settings, request.cookies.get(SESSION_COOKIE))
         n_ws = s.scalar(select(func.count()).select_from(Workspace)) or 0
