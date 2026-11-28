@@ -178,6 +178,12 @@ def _slow(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> Agen
     return AgentOutput(output={"ok": True})
 
 
+def _tunable(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
+    """I3: behaves according to its settings (the candidate's top_k 3 answers correctly), and echoes them."""
+    time.sleep(float(input.get("sleep_s", 0)))
+    return AgentOutput(output={"action": "refund" if config.get("top_k") == 3 else "lookup", "settings": config})
+
+
 def _ep(name: str, fn: Any) -> Entrypoint:
     return Entrypoint(name=name, version="e1/1", agent_id=AGENT, agent_version="e1-1", display_name="E1 test agent",
                       source=SOURCE, run_name=name, tools=(), instrumentation="runner", fn=fn,  # type: ignore[arg-type]
@@ -186,4 +192,4 @@ def _ep(name: str, fn: Any) -> Entrypoint:
 
 ENTRYPOINTS = {e.name: e for e in [_ep("ok", _ok), _ep("leak_probe", _leak_probe), _ep("forge", _forge),
                                     _ep("enforce_claim", _enforce_claim), _ep("pid_sleep", _pid_sleep),
-                                    _ep("slow", _slow), _ep("two_batches", _two_batches)]}
+                                    _ep("slow", _slow), _ep("two_batches", _two_batches), _ep("tunable", _tunable)]}
