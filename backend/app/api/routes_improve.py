@@ -19,8 +19,16 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.auth import audit
-from app.db.models import AgentDataset, AgentDatasetRole, AgentDiagnosis, AgentEvaluation
+from app.db.models import (
+    AgentDataset,
+    AgentDatasetRole,
+    AgentDiagnosis,
+    AgentEvaluation,
+    ImprovementProposal,
+    ProposalGeneration,
+)
 from app.improve import diagnosis as dg
+from app.improve import proposals as pr
 from app.v3 import evaluations as evs
 
 router = APIRouter(prefix="/v3", tags=["improve"])
@@ -113,3 +121,131 @@ def get_role(dataset_id: str, db: Session = Depends(get_db, scope="function")) -
         raise HTTPException(404, detail={"code": "not_found", "message": "dataset not found"})
     r = db.get(AgentDatasetRole, dataset_id)
     return {"dataset_id": dataset_id, "role": r.role if r else None}
+
+
+# ---- I2: proposal generations, proposals, review ------------------------------------------------------------------
+
+def _pfail(exc: Exception) -> HTTPException:
+    e: Any = exc
+    return HTTPException(e.status, detail={"code": e.code, "message": e.message, "details": e.details})
+
+
+class GenerationIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    diagnosis_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    surface_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    surface_version: int | None = Field(default=None, ge=1)
+    candidates: int = Field(default=3, ge=1, le=pr.MAX_REQUESTED)
+    select_k: int = Field(default=3, ge=1, le=pr.MAX_SELECT)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class ManualIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    diagnosis_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    surface_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    surface_version: int | None = Field(default=None, ge=1)
+    candidates: list[dict[str, Any]] = Field(min_length=1, max_length=pr.MAX_REQUESTED)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/proposal-generations", status_code=202)
+def request_generation(body: GenerationIn, request: Request,
+                       db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    try:
+        g, created = pr.request_generation(db, _auth(request), diagnosis_id=body.diagnosis_id, surface_id=body.surface_id,
+                                           surface_version=body.surface_version, requested=body.candidates,
+                                           select_k=body.select_k, idempotency_key=body.idempotency_key,
+                                           actor=_actor(request))
+    except pr.ProposalError as exc:
+        raise _pfail(exc) from exc
+    if created:
+        audit.record(db, actor=_actor(request), action="proposals.requested", target_type="proposal_generation",
+                     target_id=g.id, details={"diagnosis_id": g.diagnosis_id, "author": g.author})
+    return {**pr.generation_json(g), "created": created}
+
+
+@router.post("/proposal-generations/manual", status_code=201)
+def author_manually(body: ManualIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from pydantic import ValidationError
+
+    try:
+        g, created = pr.author_manually(db, _auth(request), diagnosis_id=body.diagnosis_id, surface_id=body.surface_id,
+                                        surface_version=body.surface_version, candidates=body.candidates,
+                                        idempotency_key=body.idempotency_key, actor=_actor(request))
+    except pr.ProposalError as exc:
+        raise _pfail(exc) from exc
+    except ValidationError as exc:
+        raise HTTPException(422, detail={"code": "invalid_candidate", "message": "a candidate is malformed",
+                                         "details": [{"loc": ".".join(map(str, e["loc"])), "error": e["msg"]}
+                                                     for e in exc.errors(include_url=False)][:20]}) from exc
+    if created:
+        audit.record(db, actor=_actor(request), action="proposals.requested", target_type="proposal_generation",
+                     target_id=g.id, details={"diagnosis_id": g.diagnosis_id, "author": g.author})
+    return {**pr.generation_json(g, _proposals(db, g.id)), "created": created}
+
+
+def _proposals(db: Session, generation_id: str) -> list[ImprovementProposal]:
+    return list(db.scalars(select(ImprovementProposal).where(ImprovementProposal.generation_id == generation_id)))
+
+
+def _readable_generation(db: Session, request: Request, g: ProposalGeneration | None) -> ProposalGeneration:
+    if g is None or not evs.readable(db, _auth(request), db.get(AgentEvaluation, g.evaluation_id)):
+        raise HTTPException(404, detail={"code": "not_found", "message": "proposal generation not found"})
+    return g
+
+
+@router.get("/proposal-generations")
+def list_generations(request: Request, diagnosis_id: str | None = Query(default=None, pattern=r"^[0-9a-f]{32}$"),
+                     db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    q = select(ProposalGeneration).order_by(ProposalGeneration.created_at.desc()).limit(100)
+    if diagnosis_id:
+        q = q.where(ProposalGeneration.diagnosis_id == diagnosis_id)
+    auth = _auth(request)
+    return {"items": [pr.generation_json(g) for g in db.scalars(q)
+                      if evs.readable(db, auth, db.get(AgentEvaluation, g.evaluation_id))]}
+
+
+@router.get("/proposal-generations/{generation_id}")
+def get_generation(generation_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    g = _readable_generation(db, request, db.get(ProposalGeneration, generation_id))
+    return pr.generation_json(g, _proposals(db, g.id))
+
+
+@router.get("/proposals/{proposal_id}")
+def get_proposal(proposal_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    p = db.get(ImprovementProposal, proposal_id)
+    if p is None:
+        raise HTTPException(404, detail={"code": "not_found", "message": "proposal not found"})
+    _readable_generation(db, request, db.get(ProposalGeneration, p.generation_id))
+    return pr.proposal_json(p)
+
+
+class ReviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note: str | None = Field(default=None, max_length=2000)
+
+
+def _review(proposal_id: str, decision: Literal["approve", "reject"], body: ReviewIn, request: Request,
+            db: Session) -> dict[str, Any]:
+    from app.v3.auth import attributed_actor
+
+    actor, note = attributed_actor(request, _actor(request), body.note)
+    try:
+        p, changed = pr.review(db, proposal_id, decision=decision, actor=actor, note=note, auth=_auth(request))
+    except pr.ProposalError as exc:
+        raise _pfail(exc) from exc
+    if changed:
+        audit.record(db, actor=actor, action="proposal.approved" if decision == "approve" else "proposal.rejected",
+                     target_type="proposal", target_id=p.id, details={"generation_id": p.generation_id})
+    return {**pr.proposal_json(p), "changed": changed}
+
+
+@router.post("/proposals/{proposal_id}/approve")
+def approve(proposal_id: str, body: ReviewIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    return _review(proposal_id, "approve", body, request, db)
+
+
+@router.post("/proposals/{proposal_id}/reject")
+def reject(proposal_id: str, body: ReviewIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    return _review(proposal_id, "reject", body, request, db)

@@ -4,10 +4,11 @@
 // in separate sections, each labelled with where it comes from. A hypothesis is never presented as a finding.
 
 import Link from "next/link";
-import { useEffect } from "react";
-import { Badge, Card, CardHeader, ErrorBox, InfoNote, LoadingBlock, PageHeader, Td, Th } from "@/components/ui";
+import { useEffect, useState } from "react";
+import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, LoadingBlock, PageHeader, Select, Td, Th } from "@/components/ui";
+import { ApiError } from "@/lib/api";
 import { Hash, Prov } from "@/components/agentEvals/parts";
-import { confidenceLabel, improveApi, type DiagnosisRun, type Hypothesis } from "@/lib/improve";
+import { confidenceLabel, improveApi, proposalsApi, type Diagnosis, type DiagnosisRun, type Hypothesis } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 
@@ -73,6 +74,8 @@ export function DiagnosisView({ id }: { id: string }) {
             <li key={i}><b>{r.title}</b>: {r.reason}{r.unknown ? ` (${r.unknown.join(", ")})` : ""}</li>))}</ul>
         </Card>)}
 
+      {x.status === "COMPLETED" && <Candidates d={x} />}
+
       <Card>
         <CardHeader title="Provenance" subtitle="Inputs and the diagnosis model's own recorded call" />
         <div className="grid gap-1 px-4 pb-4 text-xs text-muted">
@@ -105,5 +108,36 @@ function HypothesisCard({ h }: { h: Hypothesis }) {
         {h.alternatives.length > 0 && <div>Alternatives: {h.alternatives.join(" · ")}</div>}
         {h.missing_evidence.length > 0 && <div>Would confirm or refute it: {h.missing_evidence.join(" · ")}</div>}</div>}
     </div>
+  );
+}
+
+function Candidates({ d }: { d: Diagnosis }) {
+  const gens = useResource(() => proposalsApi.generations(d.id), [d.id]);
+  const surfaces = useResource(() => proposalsApi.surfaces(d.agent_id), [d.agent_id]);
+  const options = (surfaces.data?.items ?? []).filter((s) => s.source === d.source && s.latest_version);
+  const [surface, setSurface] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const chosen = surface || options[0]?.id || "";
+  return (
+    <Card>
+      <CardHeader title="Candidate improvements" subtitle={<>Typed changes to declared settings, proposed by a model <Prov kind="model" /> and screened by AgentTrace <Prov kind="server" /></>}
+        right={<div className="flex flex-wrap items-end gap-2">
+          <Select label="Surface" value={chosen} onChange={setSurface} className="w-48"
+            options={options.length ? options.map((s) => ({ value: s.id, label: `${s.name} v${s.latest_version?.version}` })) : [{ value: "", label: "no surface for this agent" }]} />
+          <Button scope="operate" disabled={busy || !chosen}
+            title={!chosen ? "Publish the agent's surface (the settings an experiment may change) first" : undefined}
+            onClick={async () => { setBusy(true); setError(null); try { await proposalsApi.generate({ diagnosis_id: d.id, surface_id: chosen }); gens.reload(); } catch (err) { setError(err as ApiError); } finally { setBusy(false); } }}>
+            Generate candidates</Button></div>} />
+      <div className="px-4 pb-4">
+        {error && <ErrorBox error={error} title="No candidates requested" />}
+        {gens.error ? <ErrorBox error={gens.error} /> : !gens.data ? <LoadingBlock rows={1} /> : gens.data.items.length === 0 ? <p className="text-sm text-muted">No candidates yet.</p> : (
+          <ul className="space-y-2" data-testid="generations">{gens.data.items.map((g) => (
+            <li key={g.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge tone={g.status === "COMPLETED" ? "ok" : g.status === "FAILED" ? "bad" : "info"}>{g.status}</Badge>
+              <Link className="underline" href={`/agent-evaluations/proposals/${g.id}`}>{g.requested} candidates · {g.selection?.selected.length ?? 0} shortlisted</Link>
+              <span className="text-xs text-muted">{g.author}{g.judge ? ` · judged by ${g.judge.model}` : ""} · {g.created_at ? ago(g.created_at) : ""}</span></li>))}</ul>)}
+      </div>
+    </Card>
   );
 }

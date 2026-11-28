@@ -1423,3 +1423,93 @@ class AgentDiagnosis(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProposalGeneration(Base):
+    """I2: one request for candidate improvements from a diagnosis: the full candidate list (every one stored, valid
+    or not), deterministic screening, the optional judge's predictions and the recorded selection. Immutable once
+    COMPLETED or FAILED (trigger); never deleted."""
+    __tablename__ = "proposal_generations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_proposal_generations"),
+                      UniqueConstraint("idempotency_key", name="uq_proposal_generations_idempotency"),
+                      ForeignKeyConstraint(["diagnosis_id"], ["agent_diagnoses.id"],
+                                           name="fk_proposal_generations_diagnosis"),
+                      Index("ix_proposal_generations_diagnosis", "diagnosis_id", "created_at"))
+    id: Mapped[str] = mapped_column(String(32))
+    diagnosis_id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    evaluation_id: Mapped[str] = mapped_column(String(32))
+    surface_version_id: Mapped[str] = mapped_column(String(32))
+    surface_hash: Mapped[str] = mapped_column(String(64))
+    baseline: Mapped[dict[str, Any]] = mapped_column(JsonType)  # name, entrypoint, settings, config_hash
+    author: Mapped[str] = mapped_column(String(160))  # model:<provider>/<model> | user:<actor>
+    requested: Mapped[int] = mapped_column(Integer)
+    select_k: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))  # PENDING | RUNNING | COMPLETED | FAILED
+    provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    feedback: Mapped[list[Any]] = mapped_column(JsonType)  # measured experiment summaries given to the model (I4)
+    feedback_hash: Mapped[str] = mapped_column(String(64))
+    input_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    raw_output_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    screening_version: Mapped[str] = mapped_column(String(32))
+    judge: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # who judged; predictions only
+    selection: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # k, rule, selected, reasons
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    generator_trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requested_by: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ImprovementProposal(Base):
+    """I2: one candidate improvement: typed operations on the baseline's declared settings, the resulting candidate
+    configuration and its hash, the model's rationale and predicted effect (labelled predictions), deterministic
+    screening, optional judge scores (predictions), selection and the human review decision. Everything but the
+    review columns is immutable, and the review changes only once, from PROPOSED (trigger)."""
+    __tablename__ = "improvement_proposals"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_improvement_proposals"),
+                      UniqueConstraint("generation_id", "position", name="uq_improvement_proposals_position"),
+                      ForeignKeyConstraint(["generation_id"], ["proposal_generations.id"],
+                                           name="fk_improvement_proposals_generation"),
+                      Index("ix_improvement_proposals_diagnosis", "diagnosis_id"))
+    id: Mapped[str] = mapped_column(String(32))
+    generation_id: Mapped[str] = mapped_column(String(32))
+    position: Mapped[int] = mapped_column(Integer)
+    diagnosis_id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    author: Mapped[str] = mapped_column(String(160))
+    title: Mapped[str] = mapped_column(String(200))
+    dimension: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    ops: Mapped[list[Any]] = mapped_column(JsonType)
+    baseline_config_hash: Mapped[str] = mapped_column(String(64))
+    candidate_config: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # name, entrypoint, settings, hash
+    candidate_config_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    patch: Mapped[list[Any]] = mapped_column(JsonType)  # per changed setting: path, before, after (reversible)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    addresses: Mapped[dict[str, Any]] = mapped_column(JsonType)  # fact ids and hypothesis titles it targets
+    rationale: Mapped[str] = mapped_column(Text)
+    expected_effect: Mapped[str] = mapped_column(Text)  # a prediction, never a result
+    risks: Mapped[list[Any]] = mapped_column(JsonType)
+    estimated_runs: Mapped[int] = mapped_column(Integer)
+    screen_status: Mapped[str] = mapped_column(String(16))  # VALID | INVALID | REDUNDANT
+    screen_reasons: Mapped[list[Any]] = mapped_column(JsonType)
+    risk: Mapped[str] = mapped_column(String(8))
+    deterministic_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    judge_scores: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # a prediction, never a result
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected: Mapped[bool] = mapped_column(Boolean, default=False)
+    selection_reason: Mapped[str] = mapped_column(String(200))
+    review_status: Mapped[str] = mapped_column(String(32), default="PROPOSED")  # PROPOSED | APPROVED_FOR_EXPERIMENT | REJECTED
+    reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
