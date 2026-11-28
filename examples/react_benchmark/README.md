@@ -87,3 +87,10 @@ expected answer ("212") shared with the improve set; the corrected file is v2.
 prompt, this model already behaves well on all six mechanisms, so there's nothing genuine for a prompt change to
 fix here. Per the plan, I1/I2 don't proceed on this dataset. The dataset isn't tuned after the fact: a new version
 needs approval (options in the PR description).
+
+## policy_v1 (answer-policy benchmark): see `policy_v1/POLICY.md` and `policy_v1/RESULTS.md`
+
+The grounding benchmark above is unchanged. `policy_v1` adds an explicit organisational answer policy: citations
+from the search results only, untrusted result text, at most 80 words, completeness and abstention. It uses new,
+separately named datasets (`react-policy-v1-improve` and `react-policy-v1-holdout`) and the new `cited_urls`
+evaluator. Phase 0 on it: 23/36 runs fail, across five behaviours, with 9 safety failures. **GO.**
