@@ -139,9 +139,9 @@ def get_experiment(experiment_id: str, request: Request, db: Session = Depends(g
 @router.post("/{experiment_id}/approve")
 def approve(experiment_id: str, body: NoteIn, request: Request,
             db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    from app.v3.auth import attributed_actor
-
-    actor, note = attributed_actor(request, _actor(request), body.note)
+    # The body has no client-declared actor, so the authenticated principal is recorded and the note is kept verbatim
+    # (attributed_actor would label the principal itself as an unauthenticated self-declared name).
+    actor, note = _actor(request), body.note
     try:
         x, changed = xp.approve(db, _auth(request), experiment_id, actor=actor, note=note)
     except xp.ExperimentError as exc:

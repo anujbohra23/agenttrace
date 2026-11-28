@@ -240,9 +240,9 @@ class ReviewIn(BaseModel):
 
 def _review(proposal_id: str, decision: Literal["approve", "reject"], body: ReviewIn, request: Request,
             db: Session) -> dict[str, Any]:
-    from app.v3.auth import attributed_actor
-
-    actor, note = attributed_actor(request, _actor(request), body.note)
+    # The body has no client-declared actor, so the authenticated principal is recorded and the note is kept verbatim
+    # (attributed_actor would label the principal itself as an unauthenticated self-declared name).
+    actor, note = _actor(request), body.note
     try:
         p, changed = pr.review(db, proposal_id, decision=decision, actor=actor, note=note, auth=_auth(request))
     except pr.ProposalError as exc:
