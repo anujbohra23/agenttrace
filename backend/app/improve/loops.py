@@ -667,7 +667,8 @@ def generation_context(s: Session, g: ProposalGeneration) -> dict[str, Any]:
     assert it is not None
     loop = s.get(ImprovementLoop, it.loop_id)
     assert loop is not None
-    tested = {f"experiment:{x.id[:12]}": dict(x.candidate_config["settings"])
+    tested = {f"experiment:{x.id[:12]}": {"settings": dict(x.candidate_config["settings"]),
+                                          "successful": x.measured_outcome == "IMPROVED"}
               for x in s.scalars(select(ImprovementExperiment).where(ImprovementExperiment.id.in_(
                   it.source_experiment_ids)))}
     return {"objective": loop.objective, "feedback": it.feedback, "tested": tested}

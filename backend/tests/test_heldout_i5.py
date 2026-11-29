@@ -415,11 +415,30 @@ def test_a_withdrawn_release_bundle_carries_no_approval(validated) -> None:
     assert b["status"] == "WITHDRAWN" and b["approval"] is None
 
 
-def test_in_oidc_mode_i5_decisions_need_a_signed_in_person() -> None:
+def test_in_an_oidc_deployment_i5_decisions_need_a_signed_in_person(monkeypatch) -> None:
+    from app.core.config import get_settings
     from app.improve import validation as val
 
-    with pytest.raises(val.ValidationError) as exc:
-        val.require_person({"mode": "oidc", "actor": "key:svc", "key_type": "service"})
-    assert exc.value.code == "person_required" and exc.value.status == 403
+    monkeypatch.setattr(get_settings(), "auth_mode", "oidc")
+    # an API key in an oidc deployment authenticates with mode "token": the deployment's mode decides
+    for key_auth in ({"mode": "token", "actor": "key:svc", "key_type": "service"}, {"mode": "oidc", "actor": "key:x"}):
+        with pytest.raises(val.ValidationError) as exc:
+            val.require_person(key_auth)
+        assert exc.value.code == "person_required" and exc.value.status == 403
     val.require_person({"mode": "oidc", "actor": "user:u1", "user_id": "u1"})
-    val.require_person({"mode": "token", "actor": "key:ops"})  # token mode: keys are the principals
+    monkeypatch.setattr(get_settings(), "auth_mode", "token")
+    val.require_person({"mode": "token", "actor": "key:ops"})  # token deployments: keys are the principals
+
+
+def test_a_release_cannot_be_approved_by_the_admin_behind_the_opening_key(validated) -> None:
+    from sqlalchemy import update
+
+    from app.db.models import ApiKey
+
+    rp = open_release(validated).json()  # opened with the operator key (key:ops)
+    with session_scope(validated["factory"]) as s:
+        s.execute(update(ApiKey).where(ApiKey.name == "ops").values(created_by="user:u7"))
+    with session_scope(validated["factory"]) as s, pytest.raises(rel.ReleaseError) as exc:
+        rel.review(s, {"mode": "oidc", "actor": "user:u7", "user_id": "u7"}, rp["id"], decision="approve",
+                   actor="user:u7", note=None)
+    assert exc.value.code == "self_approval"

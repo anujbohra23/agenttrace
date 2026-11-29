@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import (
     AgentDataset,
@@ -81,9 +82,10 @@ def spent_cases(s: Session, agent_id: str, source: str, cases: list[dict[str, An
 
 
 def require_person(auth: dict[str, Any]) -> None:
-    """In oidc mode every I5 decision is made by a signed-in person, never an API key: the self-approval rules compare
-    principals, so one person must not act as both a key and a user."""
-    if auth.get("mode") == "oidc" and not auth.get("user_id"):
+    """In an oidc deployment every I5 decision is made by a signed-in person, never an API key, so the approval rules
+    always compare people. The deployment's mode decides, not the request's: an API key used in an oidc deployment
+    authenticates with ``mode = token``."""
+    if get_settings().auth_mode == "oidc" and not auth.get("user_id"):
         raise ValidationError("person_required", "in oidc mode this action needs a signed-in user, not an API key", 403)
 
 
