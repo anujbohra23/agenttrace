@@ -525,3 +525,30 @@ The seed is the starting best, and an experiment without a confidence bound is n
   - **Planned fix:** a server-reserved key prefix, if loops ever run with untrusted operators.
 - **Runner view:** a runner key sees, for a loop it may read, only the loop's status and the experiments it may
   execute now (APPROVED or RUNNING, its own source and agent, not pinned to or claimed by another key).
+
+### B.8 Candidate quality (`i2-proposal/5`, `i2-screen/3`, `i2-select/3`)
+
+The first real I4 generation (seeded from Candidate 1) showed four problems. Each is now handled by a general,
+deterministic rule in `app/improve/relevance.py`. Nothing in these rules is specific to one benchmark. Plain I2
+generations keep `i2-screen/1` and `i2-select/2`.
+
+| Problem seen | Rule |
+|---|---|
+| A reworded repeat of the tested Candidate 1 (it added "verify citations against the required count") | **`repeats_unsuccessful`** (REDUNDANT): on the same setting, the text a candidate adds to the baseline contains at least 75% of what an already-tested attempt added, *and that attempt did not measurably improve*. Building on a successful attempt stays allowed. |
+| "Improve tool-call safety" linked to fact F6 (evaluator `searched`) | **`unsupported_fact_link`**: a fact link is kept only if the added text names what that fact's evaluator checks (stem match on the evaluator id's words). Unsupported links are removed and recorded. A purely numeric change can't be checked this way, so its links are kept and labelled `not_checkable`. |
+| The word-limit candidate cited the hypothesis "Missing Citations" (facts F1, F2) | **`unsupported_hypothesis_link`**: a hypothesis link is kept only if that hypothesis exists and one of its facts is a supported fact of the candidate. |
+| "Filter out or warn about untrusted URLs" | **`vague_instruction`**: hedged wording ("or warn", "try to", "consider", ...) lowers the deterministic score by 0.15 and is recorded. It doesn't make a candidate invalid. |
+| Selection preferred diversity over relevance | **`i2-select/3`**: rank by relevance (the share of weighted failing runs that the supported facts cover, with safety counted double), then by the judge or deterministic score. Diversity applies only among candidates at least half as relevant as the best. A candidate with no supported fact is never selected. |
+
+The loop prompt (`i2-proposal/5`) states the same requirements to the model.
+
+Replaying the real demo output through these rules (`tests/test_relevance_i4.py`) gives:
+
+| Candidate | Result |
+|---|---|
+| #1 | REDUNDANT |
+| #2 | selected (untrusted-content safety facts F2 and F5); penalized as hedged |
+| #3 | selected (F3 only); its wrong hypothesis link removed |
+| #4 | never selected (no supported fact) |
+
+The judge stays advisory, and no candidate is approved automatically.

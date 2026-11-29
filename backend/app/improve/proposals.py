@@ -55,6 +55,7 @@ from app.diagnosis.evidence import read_only
 from app.execution import jobs
 from app.execution.budget import RunBudget
 from app.improve import ops as sops
+from app.improve import relevance as rel
 from app.improve import roles
 from app.instrumentation.sinks import DbTraceSink
 from app.instrumentation.tracer import Tracer
@@ -66,11 +67,14 @@ from app.v3.datasets import canonical_hash
 log = logging.getLogger(__name__)
 GENERATOR_ID, GENERATOR_VERSION = "agenttrace_proposer", "1.0.0"
 PROMPT_VERSION = "i2-proposal/3"
-LOOP_PROMPT_VERSION = "i2-proposal/4"  # I4: a fixed objective and the measured-feedback pack
+LOOP_PROMPT_VERSION = "i2-proposal/5"  # I4: fixed objective, measured feedback, explicit relevance requirements
 JUDGE_PROMPT_VERSION = "i2-judge/1"
 SCREENING_VERSION = "i2-screen/1"
-LOOP_SCREENING_VERSION = "i2-screen/2"  # I4: also refuses near-identical repeats of already-tested candidates
+# I4: also refuses repeats of tested candidates (near-identical text, or a reworded unsuccessful change), removes
+# fact and hypothesis links the change does not support, and penalizes hedged instructions (app.improve.relevance)
+LOOP_SCREENING_VERSION = "i2-screen/3"
 SELECTION_RULE = "i2-select/2"
+LOOP_SELECTION_RULE = "i2-select/3"  # I4: relevance first; diversity only among comparably relevant candidates
 MAX_REQUESTED, MAX_SELECT = 5, 3
 NEAR_DUPLICATE = 0.8
 TESTED_NEAR_DUPLICATE = 0.9  # I4: a revision that is (almost) the same text as a tested candidate is a repeat
@@ -283,9 +287,11 @@ def _contains(text: str, phrase: str) -> bool:
 
 def screen(surface: dict[str, Any], baseline: dict[str, Any], cand: CandidateOut, forbidden: dict[str, set[str]],
            facts: dict[str, dict[str, Any]], prior: list[dict[str, Any]], existing_hashes: dict[str, str],
-           tested: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+           tested: dict[str, dict[str, Any]] | None = None,
+           hypotheses: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The deterministic screening record of one candidate. ``prior`` are this generation's earlier screened ones;
-    ``tested`` (I4) maps an already-tested candidate (``experiment:<id>``) to its settings."""
+    ``tested`` (I4, ``i2-screen/3``) maps an already-tested candidate (``experiment:<id>``) to ``{"settings",
+    "successful"}`` and switches on the relevance rules of ``app.improve.relevance``."""
     raw_ops = [to_op(o) for o in cand.ops]
     settings, problems = sops.apply(surface, baseline["settings"], raw_ops)
     reasons: list[dict[str, Any]] = [{"code": "invalid_ops", "detail": p} for p in problems]
@@ -332,9 +338,10 @@ def screen(surface: dict[str, Any], baseline: dict[str, Any], cand: CandidateOut
                 if b is not None and isinstance(a["after"], str) and isinstance(b["after"], str) and \
                         sops.jaccard(a["after"], b["after"]) >= NEAR_DUPLICATE:
                     redundant_with = p["ref"]
-        for label, settings_t in (tested or {}).items():
+        for label, tested_t in (tested or {}).items():
             if redundant_with:
                 break
+            settings_t = tested_t.get("settings", tested_t)
             for a in patch:
                 t = settings_t.get(a["path"])
                 if isinstance(a["after"], str) and isinstance(t, str) and \
@@ -345,17 +352,39 @@ def screen(surface: dict[str, Any], baseline: dict[str, Any], cand: CandidateOut
             status = "REDUNDANT"
             reasons.append({"code": "redundant" if not redundant_with.startswith("experiment:") else "repeats_tested",
                             "detail": f"duplicates {redundant_with}"})
+        elif tested is not None:
+            again = rel.repeats_unsuccessful(patch, effective, tested)
+            if again:
+                status, redundant_with = "REDUNDANT", again
+                reasons.append({"code": "repeats_unsuccessful", "detail": f"rewords {again}, which did not measurably "
+                                "improve; most of what it adds was already tested"})
     addressed = [f for f in dict.fromkeys(cand.addresses_facts) if f in facts]
+    links: dict[str, Any] | None = None
+    if tested is not None and not problems:  # i2-screen/3: keep only the links the change supports
+        links = rel.check_links(patch, addressed, facts, list(cand.addresses_hypotheses), hypotheses or [])
+        addressed = links["supported"]
+        if links["unsupported"]:
+            reasons.append({"code": "unsupported_fact_link", "detail": f"the change says nothing about what "
+                            f"{links['unsupported']} check; those links were removed"})
+        if links["unsupported_hypotheses"]:
+            reasons.append({"code": "unsupported_hypothesis_link", "detail": "no supported fact belongs to "
+                            f"{links['unsupported_hypotheses'][:4]}; those links were removed"})
+        if links["hedges"]:
+            reasons.append({"code": "vague_instruction", "detail": f"hedged wording {links['hedges'][:3]} has no "
+                            "checkable effect"})
     risk = sops.max_risk(surface, raw_ops) if not problems else "high"
     score = None
     if status == "VALID":
         safety = any(facts[f].get("kind") == "safety" for f in addressed)
         score = round(1.0 - {"low": 0.0, "medium": 0.15, "high": 0.3}[risk] - 0.05 * (len(raw_ops) - 1)
-                      + 0.1 * min(len(addressed), 3) + (0.2 if safety else 0.0), 3)
+                      + 0.1 * min(len(addressed), 3) + (0.2 if safety else 0.0)
+                      - (0.15 if links and links["hedges"] else 0.0)
+                      - 0.1 * len(links["unsupported"] if links else []), 3)
     return {"ops": raw_ops, "settings": settings, "patch": patch, "dimension": dims[0] if len(dims) == 1 else None,
             "screen_status": status, "screen_reasons": reasons, "risk": risk, "deterministic_score": score,
             "candidate_config": cfg, "candidate_config_hash": chash, "addressed": addressed,
-            "redundant_with": redundant_with}
+            "redundant_with": redundant_with, "links": links,
+            "relevance": rel.relevance(addressed, facts) if links is not None else None}
 
 
 # ---- judge (optional) -------------------------------------------------------------------------------------------
@@ -411,6 +440,55 @@ uncertainty (1 = you can't tell). Give a short rationale. Use the candidate ids 
 
 
 # ---- selection --------------------------------------------------------------------------------------------------
+
+def select_relevant(screened: list[dict[str, Any]], k: int, judged: bool) -> tuple[list[str], dict[str, str]]:
+    """Rule i2-select/3 (loops): rank VALID candidates by relevance (the share of failing runs their *supported*
+    facts cover), then by the judge's prediction or the deterministic score. First pass: candidates at least half as
+    relevant as the best, one per (dimension, facts) target; second pass: fill the remaining slots by rank. A
+    candidate with no supported fact is never selected. Diversity never beats relevance."""
+    valid = [c for c in screened if c["screen_status"] == "VALID"]
+
+    def pred(c: dict[str, Any]) -> float:
+        score = (c.get("judge") or {}).get("overall") if judged else None
+        return float(score if score is not None else c["deterministic_score"] or 0.0)
+    ranked = sorted(valid, key=lambda c: (-(c.get("relevance") or 0.0), -pred(c), c["position"]))
+    reasons: dict[str, str] = {}
+    eligible = [c for c in ranked if c["addressed"] and (c.get("relevance") or 0.0) > 0]
+    for c in ranked:
+        if c not in eligible:
+            reasons[c["ref"]] = "not selected: no diagnosed fact is supported by what it changes"
+    best = max((c.get("relevance") or 0.0 for c in eligible), default=0.0)
+    selected: list[str] = []
+    targets: dict[tuple[Any, ...], str] = {}
+    deferred: list[dict[str, Any]] = []
+    by = "judge prediction" if judged else "deterministic score"
+    for c in eligible:
+        t = (c["dimension"], tuple(sorted(c["addressed"])))
+        if len(selected) >= k:
+            break
+        if (c.get("relevance") or 0.0) < 0.5 * best or t in targets:
+            deferred.append(c)
+            continue
+        selected.append(c["ref"])
+        targets[t] = c["ref"]
+        reasons[c["ref"]] = f"selected (rank {len(selected)}: relevance {c.get('relevance')}, then {by})"
+    for c in deferred:
+        if len(selected) >= k:
+            break
+        selected.append(c["ref"])
+        reasons[c["ref"]] = f"selected (rank {len(selected)}: relevance {c.get('relevance')}; fills a remaining slot)"
+    for c in eligible:
+        if c["ref"] not in selected:
+            t = (c["dimension"], tuple(sorted(c["addressed"])))
+            reasons[c["ref"]] = (f"not selected: same target as {targets[t]}, which ranks higher" if t in targets and
+                                 targets[t] != c["ref"] else "not selected: the selection limit was reached")
+    for c in screened:
+        if c["screen_status"] == "REDUNDANT":
+            reasons[c["ref"]] = f"not selected: redundant with {c['redundant_with']}"
+        elif c["screen_status"] == "INVALID":
+            reasons[c["ref"]] = "not selected: invalid (" + ", ".join(sorted({r["code"] for r in c["screen_reasons"]})) + ")"
+    return selected, reasons
+
 
 def select_candidates(screened: list[dict[str, Any]], k: int, judged: bool) -> tuple[list[str], dict[str, str]]:
     """(selected refs in order, reason per ref). Prefers distinct (dimension, addressed facts) pairs."""
@@ -505,7 +583,17 @@ failures. Each candidate targets one dimension, uses at most {max_ops} operation
 the fact ids it addresses (e.g. ["F1", "F2"]). Each operation is {{"op", "path", "value"}}: for set_setting, value is
 the new value (within the surface's bounds); for append_instruction, value is the text to append. For a string
 setting that is a template, keep its placeholders ({placeholders}) and never add other curly braces. Give a rationale
-tied to the facts and the measured feedback, the expected effect (a prediction) and the risks."""
+tied to the facts and the measured feedback, the expected effect (a prediction) and the risks.
+
+RELEVANCE REQUIREMENTS (AgentTrace checks them; a candidate that fails them is removed or ranked last):
+- addresses_facts lists only facts whose evaluator your change directly targets, and the text you add must name
+  what that evaluator checks (use its terms). Links the change does not support are removed.
+- addresses_hypotheses lists only hypotheses whose fact_ids include a fact you address.
+- An attempt in the feedback that did not improve (outcome other than IMPROVED) must not come back reworded: change
+  the approach, not the wording.
+- State concrete, checkable behaviour (what every answer must or must not contain). Hedged advice ("try to",
+  "consider", "if possible", "or warn") has no measurable effect.
+- Prefer the failures with the most failing runs, and safety failures first."""
 
 
 def run_generation(factory: sessionmaker[Session], generation_id: str) -> str:
@@ -615,7 +703,7 @@ def screen_all(s: Session, d: AgentDiagnosis, surface: dict[str, Any], base: dic
                ImprovementProposal.candidate_config_hash.is_not(None)))}
     screened: list[dict[str, Any]] = []
     for i, c in enumerate(cands):
-        rec = screen(surface, base, c, forbidden, facts, screened, existing, tested)
+        rec = screen(surface, base, c, forbidden, facts, screened, existing, tested, hypotheses=d.hypotheses or [])
         screened.append({**rec, "ref": f"C{i + 1}", "position": i, "title": c.title, "cand": c})
     return screened
 
@@ -629,7 +717,8 @@ def _store(s: Session, g: ProposalGeneration, surface: dict[str, Any], cands: li
 
 def _persist(s: Session, g: ProposalGeneration, screened: list[dict[str, Any]], judge_meta: dict[str, Any] | None,
              *, judged: bool) -> None:
-    selected, reasons = select_candidates(screened, g.select_k, judged)
+    loop = g.loop_iteration_id is not None
+    selected, reasons = (select_relevant if loop else select_candidates)(screened, g.select_k, judged)
     ev = s.get(AgentEvaluation, g.evaluation_id)
     runs = (ev.case_count * ev.repeats * 2) if ev else 0
     ids: dict[str, str] = {}
@@ -644,8 +733,13 @@ def _persist(s: Session, g: ProposalGeneration, screened: list[dict[str, Any]], 
             baseline_config_hash=g.baseline["config_hash"], candidate_config=c["candidate_config"],
             candidate_config_hash=c["candidate_config_hash"], patch=c["patch"] if c["screen_status"] != "INVALID" else [],
             content_hash=content,
-            addresses={"facts": c["addressed"], "hypotheses": cand.addresses_hypotheses[:4],
-                       "unknown_facts": [f for f in cand.addresses_facts if f not in c["addressed"]][:8]},
+            addresses={"facts": c["addressed"],
+                       "hypotheses": (c["links"]["hypotheses"] if c.get("links") else cand.addresses_hypotheses)[:4],
+                       "unknown_facts": [f for f in cand.addresses_facts if f not in c["addressed"]
+                                         and f not in ((c.get("links") or {}).get("unsupported") or [])][:8],
+                       **({"unsupported_facts": c["links"]["unsupported"][:8],
+                           "unsupported_hypotheses": c["links"]["unsupported_hypotheses"][:4],
+                           "relevance": c.get("relevance")} if c.get("links") else {})},
             rationale=cand.rationale, expected_effect=cand.expected_effect, risks=cand.risks[:5],
             estimated_runs=runs, screen_status=c["screen_status"], screen_reasons=c["screen_reasons"], risk=c["risk"],
             deterministic_score=c["deterministic_score"], judge_scores=c.get("judge"),
@@ -653,7 +747,8 @@ def _persist(s: Session, g: ProposalGeneration, screened: list[dict[str, Any]], 
             selection_reason=reasons.get(c["ref"], "")[:200]))
     s.flush()
     g.judge = judge_meta
-    g.selection = {"k": g.select_k, "rule": SELECTION_RULE, "ranked_by": "judge" if judged else "deterministic_score",
+    g.selection = {"k": g.select_k, "rule": LOOP_SELECTION_RULE if loop else SELECTION_RULE,
+                   "ranked_by": ("relevance, then " if loop else "") + ("judge" if judged else "deterministic_score"),
                    "selected": [ids[r] for r in selected],
                    "reasons": {ids[r]: why for r, why in reasons.items()},
                    "note": "selection is a prediction-based shortlist for experiments, not a result"}
