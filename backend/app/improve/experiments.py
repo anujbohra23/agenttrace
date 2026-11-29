@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.auth.principals import same_person
 from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import (
@@ -270,7 +271,8 @@ def approve(s: Session, auth: dict[str, Any], experiment_id: str, *, actor: str,
     p = s.get(ImprovementProposal, x.proposal_id)
     if p is None or p.review_status != "APPROVED_FOR_EXPERIMENT":
         raise ExperimentError("proposal_not_approved", "the proposal is no longer approved for an experiment", 409)
-    self_approval = actor == x.created_by
+    # the same principal, or one person behind both (an API key stands for the administrator who created it)
+    self_approval = same_person(s, actor, x.created_by)
     basis = "separate approver"
     if self_approval:
         settings = get_settings()

@@ -18,6 +18,7 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app.auth.principals import same_person
 from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import (
@@ -163,8 +164,8 @@ def review(s: Session, auth: dict[str, Any], proposal_id: str, *, decision: str,
     v = s.get(HeldoutValidation, rp.validation_id)
     assert v is not None
     if want == "APPROVED":
-        involved = {rp.created_by, v.created_by}
-        if actor[:64] in involved and (auth.get("mode") == "oidc" or not get_settings().allow_self_approval):
+        involved = same_person(s, actor, rp.created_by) or same_person(s, actor, v.created_by)
+        if involved and (auth.get("mode") == "oidc" or not get_settings().allow_self_approval):
             raise ReleaseError("self_approval", "a release is approved by someone other than the person who opened "
                                "the proposal or created the validation", 403)
     rp.status, rp.reviewed_by, rp.reviewed_at = want, actor[:64], _now()
