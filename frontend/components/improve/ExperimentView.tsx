@@ -9,6 +9,7 @@ import { useEffect, useState } from "react";
 import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th } from "@/components/ui";
 import { EvidenceBar, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { LoopStart } from "@/components/improve/LoopStart";
+import { ValidationStart } from "@/components/improve/ReleaseViews";
 import { ApiError } from "@/lib/api";
 import { experimentsApi, originLabel, type Experiment, type MeasuredOutcome } from "@/lib/improve";
 import { ago } from "@/lib/format";
@@ -170,7 +171,13 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
         </div>
       </Card>
 
-      {!x.loop && <LoopStart seedId={x.id} canSeed={x.status === "COMPLETED" && r.measured_change !== null} />}
+      {x.purpose === "holdout_validation" ? <InfoNote tone="violet"><span data-testid="holdout-run">This is a held-out run.
+        Its decision is recorded on <Link className="underline" href={`/agent-evaluations/validations/${x.validation_id}`}>its
+        validation</Link> (rule i5-validate/1); it never feeds a diagnosis, proposal or loop.</span></InfoNote> : <>
+        {!x.loop && <LoopStart seedId={x.id} canSeed={x.status === "COMPLETED" && r.measured_change !== null} />}
+        <ValidationStart experimentId={x.id} agentId={x.agent_id} source={x.source} improvementDatasetId={x.dataset.id}
+          canStart={x.status === "COMPLETED" && r.gate_verdict.verdict === "PASS"} />
+      </>}
     </div>
   );
 }
