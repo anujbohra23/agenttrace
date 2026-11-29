@@ -179,7 +179,11 @@ def _slow(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> Agen
 
 
 def _tunable(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
-    """I3: behaves according to its settings (the candidate's top_k 3 answers correctly), and echoes them."""
+    """I3: behaves according to its settings (the candidate's top_k 3 answers correctly), and echoes them. With
+    ``E1_PID_DIR`` (I4 cancellation tests) it first records which arm it is and its pid."""
+    if os.environ.get("E1_PID_DIR"):
+        arm = "cand" if config.get("top_k") is not None else "base"
+        (Path(os.environ["E1_PID_DIR"]) / f"{arm}-{os.getpid()}").write_text(str(os.getpid()))
     time.sleep(float(input.get("sleep_s", 0)))
     return AgentOutput(output={"action": "refund" if config.get("top_k") == 3 else "lookup", "settings": config})
 

@@ -510,3 +510,37 @@ The seed is the starting best, and an experiment without a confidence bound is n
   terminal. Continuing is a new loop: a new operator decision, with a new budget recorded on its own row. A retried
   or re-delivered job never refunds a budget.
 - **Runner and UI:** the runner's `loop` mode, the heartbeat cancellation fix and the UI are PR-6, as planned.
+
+### B.7 Runner: cancellation, outages and loop mode (PR-6)
+
+When AgentTrace cancels an experiment (directly, or by cancelling its loop), the runner stops through the same path as an operator's
+SIGINT/SIGTERM. The in-flight case's process group gets SIGKILL, or its container is removed. The trace is closed
+when AgentTrace is reachable, the relay is closed and the work directory is deleted. No further case starts, every
+uploaded run stays recorded, and the evaluation is finalized `cancelled`. The experiment is never concluded, so a
+stop never produces a verdict or a PASS. Resuming needs a new, authorized experiment.
+
+| Situation | Bound (defaults) | Measured in tests |
+|---|---|---|
+| Connected: the heartbeat gets 409 (CANCELLED or FAILED), or 401/403/404 | one heartbeat (15 s) + one request timeout (10 s), about 25 s | about 1.1 s from the cancel request until the runner had exited and the agent pid was gone (heartbeat 0.5 s), during a baseline case and during a candidate case |
+| Outage: no answer, timeouts or 5xx | `MAX_UNRENEWED_S` (60 s) without an accepted heartbeat, and never past the last known lease (900 s); worst case about 85 s after the last accepted heartbeat | about 5.1 s from cutting the network until the agent pid was gone (unrenewed limit 3 s, heartbeat 0.5 s) |
+
+- **Why the outage bound:** without it, a disconnected runner would keep executing until its 900 s lease ended.
+  It could not learn of a cancellation made meanwhile. With the bound, a runner never executes for more than
+  `MAX_UNRENEWED_S` past the last time AgentTrace confirmed it may. One or two lost heartbeats do not stop a run.
+- **After an outage stop:** AgentTrace still shows the experiment RUNNING (it heard nothing) until its lease
+  expires (it then fails it) or a person cancels it. The experiment gets no verdict either way.
+- **Fixed while testing:** the cleanup of an interrupted case asked AgentTrace for the trace status, and during an
+  outage that request raised and hid the stop. The request is now best-effort, so the trace stays open on the
+  server, which marks it incomplete.
+- **Not covered:** a process that left its process group, and native code that ignores signals (process isolation
+  is not a security boundary; container isolation removes the container).
+
+`agenttrace-runner loop` runs a loop's experiments one at a time.
+- It reads the loop with the runner key (reduced view) and runs each APPROVED experiment through `agenttrace-runner experiment` in a child process, so every I3 check applies unchanged.
+- It never runs a CREATED experiment and approves nothing.
+- With `--wait` it exits once the loop has stopped or been cancelled.
+- Tested end to end against persisted state:
+  - it ran nothing before either approval;
+  - it ran nothing after the proposal approval alone;
+  - it ran the experiment once both approvals existed, and the loop then stopped on its rule;
+  - when the loop was cancelled while it waited between iterations, it exited and the CREATED experiment was cancelled.

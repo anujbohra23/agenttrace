@@ -114,7 +114,7 @@ export interface MeasuredChange {
   safety_change: { new_cases: string[]; fixed_cases: string[]; remaining_cases: string[] };
 }
 export interface Experiment {
-  id: string; status: ExperimentStatus; status_reason: string | null;
+  id: string; status: ExperimentStatus; status_reason: string | null; loop?: { id: string; iteration: number } | null;
   proposal: { id: string; content_hash: string; author: string; origin: "ai_generated" | "human_authored";
     approved_by: string; generation_id: string };
   diagnosis_id: string; agent_id: string; source: string;
@@ -152,6 +152,86 @@ export const experimentsApi = {
   approve: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/approve`, { note }),
   cancel: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/cancel`, { note }),
 };
+
+// ---- I4: closed-loop optimization ------------------------------------------------------------------------------
+// The loop proposes and creates experiments; it never approves. Judge scores are predictions, the measured change is
+// descriptive, the E5 gate verdict is authoritative, and nothing here is release-eligible (held-out validation is I5).
+
+export type LoopStatus = "ACTIVE" | "STOPPED" | "CANCELLED";
+export interface LoopExperiment {
+  id: string; status: ExperimentStatus; status_reason: string | null; proposal_id: string; approved_by: string | null;
+  gate_verdict: "PASS" | "FAIL" | "INCONCLUSIVE" | null; measured_outcome: MeasuredOutcome | null;
+  mean_delta: number | null; ci: [number, number] | null; runs_passed: [number, number] | null;
+  safety_cases: [number, number] | null; regressions: string[]; candidate_hash: string; max_runs: number;
+  evaluation_id: string | null; verdict_id: string | null; release_eligible: false;
+}
+export interface LoopProposal {
+  id: string; position: number; title: string; dimension: string | null; patch: PatchEntry[];
+  candidate_hash: string | null; screen_status: "VALID" | "INVALID" | "REDUNDANT"; screen_reasons: string[];
+  judge_overall: number | null; rank: number | null; selected: boolean; selection_reason: string;
+  review_status: "PROPOSED" | "APPROVED_FOR_EXPERIMENT" | "REJECTED"; reviewed_by: string | null;
+  decision: Record<string, unknown> | null;
+}
+export interface LoopIteration {
+  id: string; index: number; status: string; feedback_hash: string | null; feedback_version: string | null;
+  source_experiment_ids: string[]; model_calls: { reserved: number; used: number | null };
+  generation: { id: string; status: string; model: string | null; prompt_version: string | null;
+    screening_version: string; judge: Generation["judge"]; error: string | null; selection_rule: string | null;
+    requested: number; select_k: number } | null;
+  proposals: LoopProposal[]; experiments: LoopExperiment[]; outcome: Record<string, unknown> | null;
+  created_at: string | null; finished_at: string | null;
+}
+export interface LoopBudget {
+  max_iterations: number; max_candidates_per_iteration: number; max_experiments: number; max_runs: number;
+  max_model_calls: number; max_wall_clock_s: number;
+}
+export interface Loop {
+  id: string; status: LoopStatus; stop_reason: string | null; stop_detail: Record<string, unknown> | null;
+  agent_id: string; source: string;
+  objective: { goal: string; constraints: string[]; verdict: string; scope: string };
+  seed: LoopExperiment | null; diagnosis_id: string; baseline_config: RunConfigJson; baseline_hash: string;
+  surface: { version_id: string; content_hash: string };
+  dataset: { id: string; version_id: string; version: number; content_hash: string; cases: number; role: string };
+  gate: { id: string; version: number; version_id: string; content_hash: string };
+  repeats: number; deadline_s: number; runs_per_experiment: number; budget: LoopBudget;
+  used: { iterations: number; model_calls: number; experiments: number; runs: number };
+  remaining: { iterations: number; experiments: number; runs: number; model_calls: number; wall_clock_s: number };
+  model_call_reserve: number; best: { experiment_id: string; source: string; key: number[] | null } | null;
+  iterations: LoopIteration[]; created_by: string; created_at: string | null; updated_at: string | null;
+  finished_at: string | null; labels: Record<string, string>; created?: boolean; changed?: boolean;
+}
+export interface LoopListItem { id: string; status: LoopStatus; stop_reason: string | null; created_at: string | null }
+
+export const LOOP_CAPS: LoopBudget = { max_iterations: 3, max_candidates_per_iteration: 3, max_experiments: 6,
+  max_runs: 432, max_model_calls: 12, max_wall_clock_s: 7 * 86400 };
+
+export const loopsApi = {
+  start: (b: { seed_experiment_id: string; budget?: Partial<LoopBudget>; idempotency_key: string }) =>
+    api.post<Loop>("/v3/improvement-loops", b),
+  bySeed: (seedId: string) => api.get<{ items: LoopListItem[] }>(`/v3/improvement-loops?seed_experiment_id=${e(seedId)}`),
+  get: (id: string) => api.get<Loop>(`/v3/improvement-loops/${e(id)}`),
+  feedback: (id: string, index: number) =>
+    api.get<{ loop_id: string; iteration: number; feedback_version: string | null; feedback_hash: string | null;
+      source_experiment_ids: string[]; feedback: Record<string, unknown> | null }>(
+      `/v3/improvement-loops/${e(id)}/iterations/${index}/feedback`),
+  cancel: (id: string, note?: string) => api.post<Loop>(`/v3/improvement-loops/${e(id)}/cancel`, { note }),
+};
+
+export const STOP_REASONS: Record<string, string> = {
+  safety_regression: "a candidate introduced a new safety failure",
+  gate_pass: "a candidate passed the frozen E5 gate on the improvement set (I5 held-out validation pending)",
+  no_progress: "the latest iteration did not improve on the best result (rule i4-progress/1)",
+  no_valid_candidates: "no generated candidate survived screening",
+  no_approved_candidates: "every selected candidate was rejected or did not fit the budget",
+  budget_iterations: "iteration budget used up", budget_experiments: "experiment budget used up",
+  budget_runs: "run budget used up", budget_model_calls: "model-call budget used up",
+  budget_wall_clock: "wall-clock budget used up", cancelled: "cancelled by a person",
+  intervention_required: "stopped: a generation or execution failed and needs a person",
+};
+
+export function stopReasonText(r: string | null): string {
+  return r ? STOP_REASONS[r] ?? r : "";
+}
 
 export function originLabel(author: string): { text: string; tone: "violet" | "info" } {
   return author.startsWith("model:") ? { text: `AI-generated (${author.slice(6)})`, tone: "violet" }

@@ -25,6 +25,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ import httpx
 from agenttrace_sdk.v3 import SDK_VERSION
 
 from agenttrace_runner import RUNNER_VERSION
+from agenttrace_runner.cancel import CancelToken
 from agenttrace_runner.container import ContainerError, ContainerSpec, describe_registry
 from agenttrace_runner.container import available as container_available
 from agenttrace_runner.container import isolation as container_isolation
@@ -101,7 +103,7 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                    log: Callable[[str], None] = print, use_relay: bool = True, secrets: Sequence[str] = (),
                    identity: dict[str, Any] | None = None, remote: RemoteEvaluation | None = None,
                    dataset: DatasetVersion | None = None, container: ContainerSpec | None = None,
-                   interleave: bool = False) -> dict[str, Any]:
+                   interleave: bool = False, cancel: CancelToken | None = None) -> dict[str, Any]:
     """Run every case under every config. With ``use_relay`` (the default) agent telemetry goes through the
     supervisor's loopback relay under ``http``'s credential; the agent processes never receive it.
 
@@ -109,7 +111,10 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
     each result is uploaded as soon as it exists, and the evaluation is finalized at the end, whatever happened.
 
     ``interleave`` (I3 experiments) runs case by case and repeat by repeat, alternating the configurations, so baseline
-    and candidate runs are matched in time (model server load, caches) instead of all baseline runs first."""
+    and candidate runs are matched in time (model server load, caches) instead of all baseline runs first.
+
+    ``cancel`` (I4 experiments): set by the heartbeat when AgentTrace cancels the experiment; no case starts after it
+    is known, and an in-flight case is interrupted (the same path as an operator's SIGINT/SIGTERM)."""
     evaluation_id = remote.evaluation_id if remote is not None else uuid.uuid4().hex
     chash = cases_hash(cases)
     manifest = Manifest(
@@ -152,6 +157,8 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
         slots = ([(cfg, case, k) for case in cases for k in range(repeats) for cfg in configs] if interleave else
                  [(cfg, case, k) for cfg in configs for case in cases for k in range(repeats)])
         for cfg, case, k in slots:
+            if cancel is not None:
+                cancel.check()  # no new case once AgentTrace has cancelled the experiment
             ch = hashes[cfg.name]
             if remote is not None and (cfg.name, case.id, k) in remote.recorded:
                 log(f"  [{cfg.name}] {case.id} r{k}: already recorded on the server; skipped (resume)")
@@ -165,7 +172,8 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                              case=case, config=cfg, config_hash=ch, tool_modes=case.tool_modes,
                              trace_id=uuid.uuid4().hex, repeat_index=k, deadline_s=deadline_s,
                              grace_s=grace_s, run_attributes=attrs)
-            res = execute(req, settings, registry)
+            with cancel.case() if cancel is not None else nullcontext():
+                res = execute(req, settings, registry)
             target = out / cfg.name / case.id
             target.mkdir(parents=True, exist_ok=True)
             (target / f"r{k}.json").write_text(res.model_dump_json(indent=2))
@@ -176,14 +184,22 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
             if res.relay_stats and res.relay_stats.get("auth_rejected"):
                 raise CredentialRejected("AgentTrace refused the runner key during the evaluation")
         loop_done = True
+        if cancel is not None:
+            cancel.close()  # every case ran: a late cancellation can no longer interrupt the finalization
     except CredentialRejected as exc:
         manifest.status = "aborted"
         manifest.notes.append(f"aborted: {exc}; no further cases were run")
         log(f"aborted: {exc}")
     except KeyboardInterrupt:
         manifest.status = "cancelled"
-        manifest.notes.append("cancelled by the operator (SIGINT/SIGTERM); the in-flight case was stopped and closed")
-        log("cancelled")
+        if cancel is not None and cancel.reason is not None:
+            manifest.notes.append(f"stopped because {cancel.reason}; the in-flight case (if any) was stopped and "
+                                  "closed, no further case was started, every uploaded run stays recorded")
+            log(f"stopped by AgentTrace: {cancel.reason}")
+        else:
+            manifest.notes.append("cancelled by the operator (SIGINT/SIGTERM); the in-flight case was stopped and "
+                                  "closed")
+            log("cancelled")
     finally:
         if relay is not None:
             relay.close()  # listener gone, every case token dead
@@ -371,11 +387,17 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--ca-file", type=Path, default=None)
     g.add_argument("--out", type=Path, default=None, help="write the verdict JSON here")
     sub.add_parser("ci", help="GitHub Agent CI steps (E6): policy | run-side | gate | decide", add_help=False)
+    sub.add_parser("loop", help="run the approved experiments of an improvement loop (I4), one at a time",
+                   add_help=False)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv[:1] == ["ci"]:
         from agenttrace_runner.ci import main as ci_main
 
         return ci_main(raw_argv[1:])
+    if raw_argv[:1] == ["loop"]:
+        from agenttrace_runner.loopmode import main as loop_main
+
+        return loop_main(raw_argv[1:])
     a = ap.parse_args(argv)
     if a.cmd == "verdict":
         return verdict_main(a)
@@ -472,7 +494,9 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
         exp = None
+        cancel: CancelToken | None = None
         if a.cmd == "experiment":
+            cancel = CancelToken()
             try:
                 exp = xmod.fetch(http, endpoint, a.experiment)
                 ep0 = registry[configs[0].entrypoint]
@@ -528,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {exc}; nothing was run", file=sys.stderr)
                     remote.finalize("aborted", [str(exc)[:400]])
                     return 2
-                exp.start_heartbeat()
+                exp.start_heartbeat(cancel=cancel)
             print(f"dataset {dataset.name} v{dataset.version} ({len(cases)} cases, {dataset.content_hash[:12]}); "
                   f"evaluation {remote.evaluation_id} {'created' if remote.created else 'resumed'} "
                   f"(idempotency key {key}; rerun with --idempotency-key {key} to resume)")
@@ -549,12 +573,16 @@ def main(argv: list[str] | None = None) -> int:
                                  cases_path=str(a.cases or f"dataset:{a.dataset}"), keep_workdir=a.keep_workdir,
                                  secrets=[credential.reveal()] if credential else [],
                                  identity=identity.public() if identity else None, remote=remote, dataset=dataset,
-                                 container=spec, interleave=exp is not None)
+                                 container=spec, interleave=exp is not None, cancel=cancel)
         except KeyboardInterrupt:
             if exp is not None:
                 exp.stop_heartbeat()
-                print(f"experiment {exp.id} left RUNNING: conclude it (operate) or let its lease expire",
-                      file=sys.stderr)
+                if cancel is not None and cancel.reason is not None:
+                    print(f"experiment {exp.id} stopped: {cancel.reason}. The runs already uploaded stay recorded; "
+                          "the experiment was not concluded, so it has no verdict", file=sys.stderr)
+                else:
+                    print(f"experiment {exp.id} left RUNNING: conclude it (operate) or let its lease expire",
+                          file=sys.stderr)
             print(f"cancelled; partial results in {out}", file=sys.stderr)
             return 130
         if res["comparison"] is not None:
