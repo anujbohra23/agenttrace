@@ -130,6 +130,46 @@ the server's `gate verdict: …` does.
 
 See `docs/architecture/e1-authenticated-runner.md` for the trust boundary.
 
+## Improvement experiments (I3)
+
+`experiment` executes one **approved** AgentTrace improvement experiment: an approved proposal's typed change, run
+against the customer's own agent.
+
+```bash
+agenttrace-runner experiment --experiment <experiment id> \
+  --registry runner_examples.react_entrypoint:ENTRYPOINTS \
+  --baseline-config examples/react_benchmark/configs/baseline.json \
+  --surface examples/runner_examples/surfaces/react_agent.json \
+  --endpoint https://agenttrace.example.com --api-key-file runner.key
+```
+
+Before anything runs, the runner refuses unless all of the following hold:
+- the experiment is APPROVED (or RUNNING under this key: a resume);
+- its agent and source are this key's and the entrypoint's;
+- the experiment's surface matches its pinned hash and declares exactly what `--surface` declares;
+- the local `--baseline-config` hashes to the experiment's baseline hash;
+- the candidate, **recomputed here** from the typed operations (`patch.py`, not taken from the server), hashes to the
+  experiment's candidate hash;
+- the dataset version's cases match their pinned hash.
+
+Then it claims the experiment and runs baseline and candidate in one durable evaluation (`exp-<id>`). Runs are
+interleaved case by case and repeat by repeat, so both configurations see the same conditions. When the runs finish,
+it concludes: AgentTrace scores with E4 and decides with E5.
+
+It prints four separate results:
+- the gate verdict (authoritative);
+- the measured change vs the baseline;
+- regressions;
+- release eligibility (never eligible before held-out validation).
+
+It also writes `candidate.json` and `experiment.json`.
+
+**Exit codes:** 0 (E5 PASS), 3 (FAIL), 4 (INCONCLUSIVE), 2 (refused, nothing ran), 130 (cancelled).
+
+**Crashes and configuration:**
+- A crash resumes: run the same command again, and the evaluation continues where it stopped.
+- The candidate exists only in memory and in the output directory. Your configuration files are never written.
+
 ## How a case runs
 
 1. **Entrypoints are allow-listed.** They come only from the registry the operator names (`module:ATTRIBUTE`). Case

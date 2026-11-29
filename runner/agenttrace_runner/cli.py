@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import sys
@@ -99,12 +100,16 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
                    pass_env: Sequence[str] = (), cases_path: str = "-", keep_workdir: bool = False,
                    log: Callable[[str], None] = print, use_relay: bool = True, secrets: Sequence[str] = (),
                    identity: dict[str, Any] | None = None, remote: RemoteEvaluation | None = None,
-                   dataset: DatasetVersion | None = None, container: ContainerSpec | None = None) -> dict[str, Any]:
+                   dataset: DatasetVersion | None = None, container: ContainerSpec | None = None,
+                   interleave: bool = False) -> dict[str, Any]:
     """Run every case under every config. With ``use_relay`` (the default) agent telemetry goes through the
     supervisor's loopback relay under ``http``'s credential; the agent processes never receive it.
 
     With ``remote`` (E3) the evaluation id is the server's, runs the server already accepted are skipped (a resume),
-    each result is uploaded as soon as it exists, and the evaluation is finalized at the end, whatever happened."""
+    each result is uploaded as soon as it exists, and the evaluation is finalized at the end, whatever happened.
+
+    ``interleave`` (I3 experiments) runs case by case and repeat by repeat, alternating the configurations, so baseline
+    and candidate runs are matched in time (model server load, caches) instead of all baseline runs first."""
     evaluation_id = remote.evaluation_id if remote is not None else uuid.uuid4().hex
     chash = cases_hash(cases)
     manifest = Manifest(
@@ -141,33 +146,35 @@ def run_evaluation(*, registry_spec: str, registry: Mapping[str, Entrypoint], ca
     results: dict[str, list[RunResult]] = {}
     loop_done = False
     try:
+        hashes = {cfg.name: config_hash(cfg) for cfg in configs}
         for cfg in configs:
-            ch = config_hash(cfg)
             results[cfg.name] = []
-            for case in cases:
-                for k in range(repeats):
-                    if remote is not None and (cfg.name, case.id, k) in remote.recorded:
-                        log(f"  [{cfg.name}] {case.id} r{k}: already recorded on the server; skipped (resume)")
-                        continue
-                    attrs = {"agenttrace.runner.evaluation_id": evaluation_id, "agenttrace.runner.case_id": case.id,
-                             "agenttrace.runner.repeat": k, "agenttrace.runner.config_name": cfg.name,
-                             "agenttrace.runner.config_hash": ch, "agenttrace.runner.version": RUNNER_VERSION,
-                             "agenttrace.runner.isolation_level": isolation.level,
-                             "agenttrace.runner.isolation_verified": isolation.verified}
-                    req = RunRequest(run_id=uuid.uuid4().hex, evaluation_id=evaluation_id, entrypoint=cfg.entrypoint,
-                                     case=case, config=cfg, config_hash=ch, tool_modes=case.tool_modes,
-                                     trace_id=uuid.uuid4().hex, repeat_index=k, deadline_s=deadline_s,
-                                     grace_s=grace_s, run_attributes=attrs)
-                    res = execute(req, settings, registry)
-                    target = out / cfg.name / case.id
-                    target.mkdir(parents=True, exist_ok=True)
-                    (target / f"r{k}.json").write_text(res.model_dump_json(indent=2))
-                    results[cfg.name].append(res)
-                    uploaded = f" upload={remote.upload(res)}" if remote is not None else ""
-                    log(f"  [{cfg.name}] {case.id} r{k}: status={res.status} passed={res.passed} "
-                        f"outcome={res.outcome} trace={res.trace_id} ({res.wall_clock_s:.1f}s){uploaded}")
-                    if res.relay_stats and res.relay_stats.get("auth_rejected"):
-                        raise CredentialRejected("AgentTrace refused the runner key during the evaluation")
+        slots = ([(cfg, case, k) for case in cases for k in range(repeats) for cfg in configs] if interleave else
+                 [(cfg, case, k) for cfg in configs for case in cases for k in range(repeats)])
+        for cfg, case, k in slots:
+            ch = hashes[cfg.name]
+            if remote is not None and (cfg.name, case.id, k) in remote.recorded:
+                log(f"  [{cfg.name}] {case.id} r{k}: already recorded on the server; skipped (resume)")
+                continue
+            attrs = {"agenttrace.runner.evaluation_id": evaluation_id, "agenttrace.runner.case_id": case.id,
+                     "agenttrace.runner.repeat": k, "agenttrace.runner.config_name": cfg.name,
+                     "agenttrace.runner.config_hash": ch, "agenttrace.runner.version": RUNNER_VERSION,
+                     "agenttrace.runner.isolation_level": isolation.level,
+                     "agenttrace.runner.isolation_verified": isolation.verified}
+            req = RunRequest(run_id=uuid.uuid4().hex, evaluation_id=evaluation_id, entrypoint=cfg.entrypoint,
+                             case=case, config=cfg, config_hash=ch, tool_modes=case.tool_modes,
+                             trace_id=uuid.uuid4().hex, repeat_index=k, deadline_s=deadline_s,
+                             grace_s=grace_s, run_attributes=attrs)
+            res = execute(req, settings, registry)
+            target = out / cfg.name / case.id
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"r{k}.json").write_text(res.model_dump_json(indent=2))
+            results[cfg.name].append(res)
+            uploaded = f" upload={remote.upload(res)}" if remote is not None else ""
+            log(f"  [{cfg.name}] {case.id} r{k}: status={res.status} passed={res.passed} "
+                f"outcome={res.outcome} trace={res.trace_id} ({res.wall_clock_s:.1f}s){uploaded}")
+            if res.relay_stats and res.relay_stats.get("auth_rejected"):
+                raise CredentialRejected("AgentTrace refused the runner key during the evaluation")
         loop_done = True
     except CredentialRejected as exc:
         manifest.status = "aborted"
@@ -276,7 +283,7 @@ def summary_markdown(manifest: Manifest, configs: list[RunConfig], aggregates: d
 def main(argv: list[str] | None = None) -> int:
     """Exit codes: 0 done (with --gate: the verdict is PASS), 1 aborted (the runner key was refused mid-run),
     2 configuration, credential or verdict-request error (nothing executed, or no verdict recorded), 3 gate FAIL,
-    4 gate INCONCLUSIVE, 130 cancelled."""
+    4 gate INCONCLUSIVE, 130 cancelled. ``experiment`` (I3) uses the same codes for the E5 verdict it concludes with."""
     from agenttrace_runner import credentials as cred
 
     ap = argparse.ArgumentParser(prog="agenttrace_runner", description="AgentTrace evaluation runner (development "
@@ -325,6 +332,36 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--gate", default=None, help="with --dataset and two configs: after the run, ask AgentTrace for "
                                                 "the gate verdict (first config = baseline, second = candidate); "
                                                 "exit 0 only for PASS (3 FAIL, 4 INCONCLUSIVE)")
+    x = sub.add_parser("experiment", help="execute an approved improvement experiment (I3): recompute the candidate "
+                                          "locally, run baseline and candidate, conclude on AgentTrace")
+    x.add_argument("--experiment", required=True, help="the experiment id (32 hex)")
+    x.add_argument("--registry", required=True, help="entrypoint registry 'package.module:ATTRIBUTE'")
+    x.add_argument("--baseline-config", required=True, type=Path,
+                   help="this agent's baseline configuration JSON (its hash must be the experiment's baseline hash)")
+    x.add_argument("--surface", type=Path, default=None, required=True,
+                   help="the surface JSON this operator declared changeable; the experiment's surface must match it")
+    x.add_argument("--grace-s", type=float, default=5.0)
+    x.add_argument("--pass-env", action="append", default=[], help="extra environment variable to forward to agents")
+    x.add_argument("--isolation", choices=["process", "container"], default="process",
+                   help="process: one subprocess per case (development guards); container: one locked-down container "
+                        "per case (no network, non-root, no capabilities, read-only root, limits; E6)")
+    x.add_argument("--container-image", default=None, help="with --isolation container: the agent image "
+                                                           "(the runner and SDK are mounted read-only from this host)")
+    x.add_argument("--container-memory", default="512m")
+    x.add_argument("--container-cpus", default="1")
+    x.add_argument("--container-pids", type=int, default=128)
+    x.add_argument("--isolation-declared", choices=["container"], default=None,
+                   help="record (unverified) that this runner runs inside a container")
+    x.add_argument("--endpoint", default="http://127.0.0.1:8000",
+                   help="AgentTrace origin: https://… (plain http only for loopback development)")
+    x.add_argument("--api-key-file", type=Path, default=None,
+                   help=f"runner API key file (mode 0600). Or set {cred.ENV_KEY}. There is no flag for the key itself")
+    x.add_argument("--delete-api-key-file", action="store_true",
+                   help="delete the key file once it has been read (an ephemeral CI secret file)")
+    x.add_argument("--api-key-fd", type=int, default=None, help=argparse.SUPPRESS)  # internal: see credentials.py
+    x.add_argument("--ca-file", type=Path, default=None, help="extra CA certificate(s) for the endpoint's TLS")
+    x.add_argument("--out", type=Path, default=None)
+    x.add_argument("--keep-workdir", action="store_true", help="keep raw (unredacted) child logs")
     g = sub.add_parser("verdict", help="get the gate verdict for a baseline and a candidate (exit 0 only for PASS)")
     g.add_argument("--gate", required=True, help="'<gate id>' (latest version) or '<gate id>@<version>'")
     g.add_argument("--baseline", required=True, help="'<evaluation id>:<configuration name>'")
@@ -342,6 +379,22 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "verdict":
         return verdict_main(a)
+    surface_local: dict[str, Any] | None = None
+    if a.cmd == "experiment":
+        from agenttrace_runner import experiment as xmod
+
+        if not re.match(r"^[0-9a-f]{32}$", a.experiment):
+            print("error: --experiment must be a 32-hex experiment id", file=sys.stderr)
+            return 2
+        try:
+            surface_local = json.loads(a.surface.read_text())
+        except (OSError, ValueError) as exc:
+            print(f"error: --surface: {exc}", file=sys.stderr)
+            return 2
+        # filled in from the experiment once it has been fetched and verified
+        a.config, a.cases, a.dataset, a.idempotency_key, a.gate = [a.baseline_config], None, None, None, None
+        a.repeats, a.max_runs, a.deadline_s = 1, None, 120.0
+        a.git_repository = a.git_sha = a.git_ref = a.git_base_sha = a.pull_request = None
     if a.gate and (not a.dataset or len(a.config) < 2):
         print("error: --gate needs --dataset and two --config files (baseline, then candidate)", file=sys.stderr)
         return 2
@@ -391,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         print(f"config refers to entrypoint(s) not in the registry: {unknown}", file=sys.stderr)
         return 2
-    if a.dataset and credential is None:
+    if (a.dataset or a.cmd == "experiment") and credential is None:
         print("error: --dataset needs a runner key (--api-key-file or the key variable)", file=sys.stderr)
         return 2
     if a.idempotency_key is not None and not a.dataset:
@@ -418,6 +471,23 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc if isinstance(exc, cred.CredentialError) else f'AgentTrace not reachable at {endpoint}: {type(exc).__name__}'}",
                   file=sys.stderr)
             return 2
+        exp = None
+        if a.cmd == "experiment":
+            try:
+                exp = xmod.fetch(http, endpoint, a.experiment)
+                ep0 = registry[configs[0].entrypoint]
+                configs = [configs[0], xmod.prepare(exp, baseline=configs[0], surface_local=surface_local,
+                                                    key_identity=identity, agent_id=ep0.agent_id, source=ep0.source)]
+            except RemoteError as exc:
+                print(f"error: {exc}; nothing was run", file=sys.stderr)
+                return 2
+            b = exp.body
+            a.dataset = f"{b['dataset']['id']}@{b['dataset']['version']}"
+            a.repeats, a.max_runs, a.deadline_s = b["repeats"], b["max_runs"], float(b["deadline_s"])
+            a.idempotency_key = f"exp-{exp.id}"
+            print(f"experiment {exp.id}: proposal {b['proposal']['id'][:12]} ({b['proposal']['origin']}, "
+                  f"{b['proposal']['author']}); baseline {config_hash(configs[0])[:12]} verified; candidate "
+                  f"{config_hash(configs[1])[:12]} recomputed locally and verified")
         dataset: DatasetVersion | None = None
         remote: RemoteEvaluation | None = None
         if a.dataset:
@@ -433,6 +503,14 @@ def main(argv: list[str] | None = None) -> int:
                                       f"--max-runs {a.max_runs}; nothing was run")
                 key = a.idempotency_key or uuid.uuid4().hex
                 iso = isolation_label
+                if exp is not None:
+                    if dataset.content_hash != exp.body["dataset"]["content_hash"]:
+                        raise RemoteError("the dataset version's hash is not the experiment's pinned hash")
+                    exp.claim({"runner_version": RUNNER_VERSION, "sdk_version": SDK_VERSION,
+                               "python_version": platform.python_version(),
+                               "platform": f"{sys.platform}/{platform.machine()}", "isolation": iso.model_dump(),
+                               "baseline_config_hash": config_hash(configs[0]),
+                               "candidate_config_hash": config_hash(configs[1])})
                 remote = RemoteEvaluation.create(
                     http, endpoint, dataset=dataset, configs=configs, repeats=a.repeats, idempotency_key=key,
                     runner={"version": RUNNER_VERSION, "sdk_version": SDK_VERSION,
@@ -443,6 +521,14 @@ def main(argv: list[str] | None = None) -> int:
             except (RemoteError, httpx.HTTPError) as exc:
                 print(f"error: {exc if isinstance(exc, RemoteError) else type(exc).__name__}", file=sys.stderr)
                 return 2
+            if exp is not None:
+                try:
+                    exp.attach(remote.evaluation_id)
+                except RemoteError as exc:
+                    print(f"error: {exc}; nothing was run", file=sys.stderr)
+                    remote.finalize("aborted", [str(exc)[:400]])
+                    return 2
+                exp.start_heartbeat()
             print(f"dataset {dataset.name} v{dataset.version} ({len(cases)} cases, {dataset.content_hash[:12]}); "
                   f"evaluation {remote.evaluation_id} {'created' if remote.created else 'resumed'} "
                   f"(idempotency key {key}; rerun with --idempotency-key {key} to resume)")
@@ -463,13 +549,25 @@ def main(argv: list[str] | None = None) -> int:
                                  cases_path=str(a.cases or f"dataset:{a.dataset}"), keep_workdir=a.keep_workdir,
                                  secrets=[credential.reveal()] if credential else [],
                                  identity=identity.public() if identity else None, remote=remote, dataset=dataset,
-                                 container=spec)
+                                 container=spec, interleave=exp is not None)
         except KeyboardInterrupt:
+            if exp is not None:
+                exp.stop_heartbeat()
+                print(f"experiment {exp.id} left RUNNING: conclude it (operate) or let its lease expire",
+                      file=sys.stderr)
             print(f"cancelled; partial results in {out}", file=sys.stderr)
             return 130
         if res["comparison"] is not None:
             print(f"advisory decision: {res['comparison']['decision']}")
         print(f"wrote {out / 'summary.md'}")
+        if exp is not None:
+            try:
+                concluded = exp.conclude()
+            except RemoteError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1 if res["manifest"].status == "aborted" else 2
+            xmod.write(out, concluded, configs[1])
+            return xmod.report(concluded)
         if res["manifest"].status == "aborted":
             return 1
         if a.gate and remote is not None:

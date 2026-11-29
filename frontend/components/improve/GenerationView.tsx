@@ -7,9 +7,11 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, LoadingBlock, PageHeader } from "@/components/ui";
-import { Hash, Prov } from "@/components/agentEvals/parts";
+import { Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { ApiError } from "@/lib/api";
-import { proposalsApi, type Proposal } from "@/lib/improve";
+import { agentEvalsApi } from "@/lib/agentEvals";
+import { experimentsApi, originLabel, proposalsApi, type Proposal } from "@/lib/improve";
+import { MeasuredBadge, statusTone } from "@/components/improve/ExperimentView";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 
@@ -47,12 +49,12 @@ export function GenerationView({ id }: { id: string }) {
         </div>
       </Card>
       {pending && <p className="text-sm text-muted">The proposal model is working…</p>}
-      {ps.map((p) => <ProposalCard key={p.id} p={p} onChange={g.reload} />)}
+      {ps.map((p) => <ProposalCard key={p.id} p={p} agentId={x.agent_id} onChange={g.reload} />)}
     </div>
   );
 }
 
-function ProposalCard({ p, onChange }: { p: Proposal; onChange: () => void }) {
+function ProposalCard({ p, agentId, onChange }: { p: Proposal; agentId: string; onChange: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const tone = p.screen_status === "VALID" ? "ok" : p.screen_status === "REDUNDANT" ? "warn" : "bad";
@@ -65,6 +67,7 @@ function ProposalCard({ p, onChange }: { p: Proposal; onChange: () => void }) {
       <div className="space-y-3 p-4" data-testid="proposal">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-xs text-muted">C{p.position + 1}</span><b>{p.title}</b>
+          <Badge tone={originLabel(p.author).tone} title="Who wrote this change">{originLabel(p.author).text}</Badge>
           <Badge tone={tone} title="Deterministic screening (server)">{p.screen_status}</Badge>
           {p.selected && <Badge tone="info">shortlisted #{p.rank}</Badge>}
           {p.dimension && <Badge>{p.dimension}</Badge>}
@@ -90,8 +93,8 @@ function ProposalCard({ p, onChange }: { p: Proposal; onChange: () => void }) {
           </div>)}
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-muted">Selection:</span><span>{p.selection_reason}</span>
-          <span className="text-muted">· Experiment:</span><Badge>not run</Badge>
-          <span className="text-muted">· Measured result:</span><span>none yet</span>
+          {!(p.experiments ?? []).length && <><span className="text-muted">· Experiment:</span><Badge>not run</Badge>
+            <span className="text-muted">· Measured result:</span><span>none yet</span></>}
           {p.candidate_config_hash && <><span className="text-muted">· candidate</span><Hash value={p.candidate_config_hash} n={10} /></>}
           <span className="text-muted">· est. {p.estimated_runs} runs</span>
         </div>
@@ -106,7 +109,53 @@ function ProposalCard({ p, onChange }: { p: Proposal; onChange: () => void }) {
             <Button scope="approve" size="sm" variant="secondary" disabled={busy} onClick={() => act("reject")}>Reject</Button></>}
         </div>
         {error && <ErrorBox error={error} title="Review not recorded" />}
+        {(p.experiments ?? []).length > 0 && (
+          <div className="space-y-1 text-xs" data-testid="experiments">
+            <div className="text-muted">Real-agent experiments</div>
+            {p.experiments!.map((xx) => (
+              <div key={xx.id} className="flex flex-wrap items-center gap-2">
+                <Link className="font-mono underline" href={`/agent-evaluations/experiments/${xx.id}`}>{xx.id.slice(0, 12)}</Link>
+                <Badge tone={statusTone(xx.status)}>execution: {xx.status.toLowerCase()}</Badge>
+                {xx.gate_verdict && <><span className="text-muted">gate (E5):</span><VerdictBadge verdict={xx.gate_verdict} /></>}
+                {xx.measured_outcome && <MeasuredBadge outcome={xx.measured_outcome} />}
+              </div>))}
+          </div>)}
+        {p.review_status === "APPROVED_FOR_EXPERIMENT" && <NewExperiment p={p} agentId={agentId} onChange={onChange} />}
       </div>
     </Card>
+  );
+}
+
+function NewExperiment({ p, agentId, onChange }: { p: Proposal; agentId: string; onChange: () => void }) {
+  const gates = useResource(() => agentEvalsApi.gates(agentId), [agentId]);
+  const [gate, setGate] = useState("");
+  const [repeats, setRepeats] = useState(3);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const items = gates.data?.items ?? [];
+  const chosen = gate || items[0]?.id || "";
+  const create = async () => {
+    setBusy(true); setError(null);
+    try {
+      const x = await experimentsApi.create({ proposal_id: p.id, gate_id: chosen, repeats,
+        idempotency_key: `ui-${p.id.slice(0, 12)}-${Date.now()}` });
+      onChange();
+      window.location.assign(`/agent-evaluations/experiments/${x.id}`);
+    } catch (err) { setError(err as ApiError); } finally { setBusy(false); }
+  };
+  return (
+    <div className="flex flex-wrap items-end gap-2 border-t border-line pt-3 text-xs" data-testid="new-experiment">
+      <label className="grid gap-1"><span className="text-muted">Regression gate</span>
+        <select className="h-7 rounded border border-line-2 bg-panel-2 px-2" value={chosen} onChange={(ev) => setGate(ev.target.value)}>
+          {items.map((g) => <option key={g.id} value={g.id}>{g.name} v{g.latest_version?.version ?? "?"}</option>)}
+        </select></label>
+      <label className="grid gap-1"><span className="text-muted">Repeats per case</span>
+        <input type="number" min={1} max={10} value={repeats} onChange={(ev) => setRepeats(Number(ev.target.value))}
+          className="h-7 w-16 rounded border border-line-2 bg-panel-2 px-2" /></label>
+      <Button scope="operate" size="sm" disabled={busy || !chosen} onClick={create}
+        title="Create an experiment on the diagnosed improvement dataset; it needs a separate approval before a runner may execute it">
+        Create experiment</Button>
+      {error && <ErrorBox error={error} title="Experiment not created" />}
+    </div>
   );
 }

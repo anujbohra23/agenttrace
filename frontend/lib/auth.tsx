@@ -5,8 +5,9 @@
 // The API is the only authority: every action is authorized by FastAPI. `can()` exists so the UI can disable what
 // would be refused anyway and say why. It never grants anything:
 // * oidc mode: the signed-in user's scopes from GET /api/auth/me;
-// * local / token mode (development): the browser cannot see which key the server-side proxy uses, so the UI does not
-//   guess and leaves the decision to the API (`can()` is true; a refusal is shown when it happens).
+// * token mode: the scopes of the key the server-side proxy presents, as reported by GET /api/auth/me (the browser
+//   never sees the key itself). A missing or invalid key offers nothing;
+// * local mode (loopback development): everything except administration; the API still decides.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
@@ -20,6 +21,7 @@ export interface Me {
   workspace_id: string | null;
   user: { id: string; email: string | null; name: string | null } | null;
   scopes: string[];
+  principal?: string | null; // token mode: the proxy key's principal (key:<name>), display only
   can_admin: boolean;
   features?: { demo_agents: boolean }; // S1.4: what this deployment offers (the API enforces it)
   session: {
@@ -51,7 +53,8 @@ export function loginUrl(next: string, opts: { reauth?: boolean } = {}): string 
 
 export function canWith(me: Me | null, scope: Scope): boolean {
   if (!me) return false;
-  if (me.mode !== "oidc") return scope !== "admin"; // development modes: the API decides; no admin UI outside oidc
+  if (me.mode === "local") return scope !== "admin"; // loopback development: the API decides; no admin UI outside oidc
+  if (me.mode === "token") return scope !== "admin" && me.authenticated && me.scopes.includes(scope);
   return me.authenticated && me.scopes.includes(scope);
 }
 
@@ -61,6 +64,12 @@ export function deniedReason(me: Me | null, scope: Scope): string | undefined {
   if (canWith(me, scope)) return undefined;
   if (!me) return "Checking your access…";
   if (me.mode === "oidc" && !me.authenticated) return "Sign in to do this";
+  if (me.mode === "token") {
+    if (scope === "admin") return "Administration requires a signed-in administrator (oidc mode)";
+    return me.authenticated
+      ? `Requires the '${scope}' scope (this UI's API key has: ${me.scopes.join(", ") || "none"})`
+      : "This UI has no valid API key";
+  }
   return `Requires the ${ROLE_FOR[scope]} role${me.role ? ` (you are ${me.role})` : ""}`;
 }
 
