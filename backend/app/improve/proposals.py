@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.auth.principals import same_person
 from app.core.errors import classify_exception
 from app.core.ids import new_id, new_trace_id
 from app.db.models import (
@@ -681,7 +682,7 @@ def review(s: Session, proposal_id: str, *, decision: Literal["approve", "reject
     if decision == "approve" and p.screen_status != "VALID":
         raise ProposalError("not_valid", f"only a VALID proposal can be approved (this one is {p.screen_status})", 409)
     g = s.get(ProposalGeneration, p.generation_id)
-    if auth.get("mode") == "oidc" and g is not None and g.requested_by == actor:
+    if auth.get("mode") == "oidc" and g is not None and same_person(s, g.requested_by, actor):
         raise ProposalError("self_review", "the person who requested the proposals cannot review them", 403)
     p.review_status, p.reviewed_by, p.reviewed_at = want, actor[:64], datetime.now(UTC)
     p.review_note = (note or "")[:2000] or None
