@@ -570,3 +570,39 @@ def test_loop_mode_exits_when_the_loop_is_cancelled_between_iterations(lab, monk
     with session_scope(lab["factory"]) as s:
         lp = s.get(ImprovementLoop, lid)
         assert lp is not None and lp.status == "CANCELLED" and lp.used["experiments"] == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {"id": "../../etc/x" + "a" * 22, "status": "APPROVED"},             # path traversal into --out
+    {"id": "--registry=evil:EP" + "a" * 14, "status": "APPROVED"},      # an option for the child
+    {"id": "A" * 32, "status": "APPROVED"},                              # not lowercase hex
+    {"id": "a" * 31, "status": "APPROVED"},
+    {"id": "a" * 32 + "\n", "status": "APPROVED"},
+    {"id": 123, "status": "APPROVED"},
+    {"id": "a" * 32, "status": "APPROVED; rm"},
+    "not-an-object",
+], ids=["traversal", "option", "upper", "short", "newline", "number", "status", "string"])
+def test_loop_mode_refuses_a_malformed_server_response_and_runs_nothing(monkeypatch, tmp_path, bad: Any) -> None:
+    from agenttrace_runner import credentials as cred
+
+    view = {"status": "ACTIVE", "experiments": [_x("b", "APPROVED"), bad]}
+    monkeypatch.setattr(cred, "supervisor_client", lambda *a, **k: _loop_api([view], []))
+    ran: list[Any] = []
+    monkeypatch.setattr(loopmode.subprocess, "Popen", lambda argv, **kw: ran.append(argv))
+    rc = loopmode.main(["--loop", "f" * 32, "--registry", E1, "--baseline-config", "b.json", "--surface", "s.json",
+                        "--endpoint", "https://127.0.0.1:9", "--api-key-file",
+                        str(key_file(tmp_path, "at_runner_" + "s" * 40)), "--out", str(tmp_path / "out")])
+    assert rc == 2 and ran == []  # fail closed: not even the valid entry runs
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("view", [["a list"], {"experiments": []}, {"status": "BOGUS", "experiments": []},
+                                  {"status": "ACTIVE"}])
+def test_loop_mode_refuses_a_response_without_a_known_shape(monkeypatch, tmp_path, view: Any) -> None:
+    from agenttrace_runner import credentials as cred
+
+    monkeypatch.setattr(cred, "supervisor_client", lambda *a, **k: _loop_api([view], []))
+    rc = loopmode.main(["--loop", "f" * 32, "--registry", E1, "--baseline-config", "b.json", "--surface", "s.json",
+                        "--endpoint", "https://127.0.0.1:9", "--api-key-file",
+                        str(key_file(tmp_path, "at_runner_" + "s" * 40))])
+    assert rc == 2

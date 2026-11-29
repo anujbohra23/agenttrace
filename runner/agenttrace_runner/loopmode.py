@@ -67,10 +67,29 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     return a, forwarded
 
 
+_ID = re.compile(r"[0-9a-f]{32}")
+_STATUSES = {"CREATED", "APPROVED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"}
+
+
+class MalformedView(ValueError):
+    """The loop response is not what AgentTrace sends; nothing from it is used."""
+
+
 def runnable(view: dict[str, Any], done: set[str]) -> list[str]:
     """APPROVED experiments (and RUNNING ones: a resume, which the experiment command allows only for the key that
-    claimed it) not yet attempted by this invocation. CREATED ones are never run."""
-    return [x["id"] for x in view.get("experiments") or [] if x["status"] in ("APPROVED", "RUNNING") and x["id"] not in done]
+    claimed it) not yet attempted by this invocation. CREATED ones are never run.
+
+    Experiment ids come from the server and end up in a local path (``--out DIR/<id>``) and in a child's arguments,
+    so the whole response is refused unless every id is exactly 32 lowercase hex characters and every status is known
+    (fail closed: one bad entry and nothing is run)."""
+    items = view.get("experiments")
+    if not isinstance(items, list):
+        raise MalformedView("the loop response has no experiment list")
+    for x in items:
+        if not isinstance(x, dict) or not isinstance(x.get("id"), str) or not _ID.fullmatch(x["id"]) \
+                or x.get("status") not in _STATUSES:
+            raise MalformedView("the loop response contains an experiment with a malformed id or status")
+    return [x["id"] for x in items if x["status"] in ("APPROVED", "RUNNING") and x["id"] not in done]
 
 
 class _Stop(Exception):
@@ -108,8 +127,14 @@ def main(argv: list[str]) -> int:
                 if r.status_code != 200:
                     print(f"error: the loop cannot be read with this runner key (HTTP {r.status_code})", file=sys.stderr)
                     return 2
-                view = r.json()
-                todo = runnable(view, done)
+                try:
+                    view = r.json()
+                    if not isinstance(view, dict) or view.get("status") not in ("ACTIVE", "STOPPED", "CANCELLED"):
+                        raise MalformedView("the loop response has no known status")
+                    todo = runnable(view, done)
+                except ValueError as exc:  # MalformedView, or not JSON
+                    print(f"error: refusing the loop response: {exc}; nothing was run", file=sys.stderr)
+                    return 2
                 for xid in todo:
                     done.add(xid)
                     out = ["--out", str(a.out / xid)] if a.out else []
