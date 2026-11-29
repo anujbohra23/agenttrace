@@ -15,7 +15,7 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -62,6 +62,18 @@ def _not_runner(auth: dict[str, Any]) -> None:
         raise ReleaseError("forbidden", "runner keys cannot read or change releases", 403)
 
 
+def _person(auth: dict[str, Any]) -> None:
+    try:
+        val.require_person(auth)
+    except val.ValidationError as exc:
+        raise ReleaseError(exc.code, exc.message, exc.status) from exc
+
+
+def _lock_agent(s: Session, agent_id: str, source: str) -> None:
+    """Serialize release and rollback records of one agent and source (the 'baseline is current' check)."""
+    s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"i5-release:{agent_id}:{source}"})
+
+
 def visible(s: Session, auth: dict[str, Any], rp: ReleaseProposal | None) -> bool:
     if rp is None or auth.get("key_type") == "runner" or auth.get("evaluate_only"):
         return False
@@ -93,6 +105,7 @@ def bundle_body(s: Session, rp: ReleaseProposal) -> dict[str, Any]:
 def create(s: Session, auth: dict[str, Any], *, validation_id: str, idempotency_key: str,
            actor: str) -> tuple[ReleaseProposal, bool]:
     _not_runner(auth)
+    _person(auth)
     if not xp._KEY.match(idempotency_key):
         raise ReleaseError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and _ . : -")
     digest = _digest({"validation": validation_id})
@@ -169,7 +182,9 @@ def record_released(s: Session, auth: dict[str, Any], proposal_id: str, *, confi
                     note: str | None) -> tuple[ReleaseProposal, ReleasedConfiguration, bool]:
     """A person states that they applied this approved change. Nothing is deployed by AgentTrace."""
     _not_runner(auth)
+    _person(auth)
     rp = get(s, auth, proposal_id, lock=True)
+    _lock_agent(s, rp.agent_id, rp.source)
     if rp.status == "RELEASED":
         rc = s.scalar(select(ReleasedConfiguration).where(ReleasedConfiguration.release_proposal_id == rp.id))
         assert rc is not None
@@ -228,7 +243,9 @@ def get_released(s: Session, auth: dict[str, Any], released_id: str) -> Released
 def record_rollback(s: Session, auth: dict[str, Any], released_id: str, *, actor: str,
                     note: str | None) -> tuple[ReleasedConfiguration, bool]:
     """A person states that they restored the configuration this release replaced. Nothing is deployed."""
+    _person(auth)
     rc = get_released(s, auth, released_id)
+    _lock_agent(s, rc.agent_id, rc.source)
     if rc.kind != "release":
         raise ReleaseError("not_a_release", "only a release can be rolled back", 409)
     done = s.scalar(select(ReleasedConfiguration).where(ReleasedConfiguration.rolled_back_id == rc.id))
@@ -381,6 +398,6 @@ def bundle(s: Session, rp: ReleaseProposal) -> dict[str, Any]:
     body = bundle_body(s, rp)
     if canonical_hash(body) != rp.bundle_hash:
         raise ReleaseError("bundle_changed", "the release's pinned inputs no longer reproduce its bundle hash", 409)
-    approval = None if rp.reviewed_by is None or rp.status in ("PROPOSED", "REJECTED") else {
+    approval = None if rp.reviewed_by is None or rp.status not in ("APPROVED", "RELEASED") else {
         "approved_by": rp.reviewed_by, "approved_at": rp.reviewed_at, "note": rp.review_note}
     return {**body, "bundle_hash": rp.bundle_hash, "status": rp.status, "approval": approval}

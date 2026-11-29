@@ -213,6 +213,14 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     dv = s.scalar(q)
     if dv is None:
         raise ExperimentError("not_found", "dataset version not found", 404)
+    if purpose == "improvement":
+        from app.improve import validation
+
+        spent = validation.spent_cases(s, p.agent_id, p.source, dv.cases)
+        if spent:
+            raise ExperimentError("holdout_reuse", "this dataset version contains held-out cases that a validation "
+                                  "already used; improving against them would tune on held-out data", 409,
+                                  details={"case_ids": spent[:20], "count": len(spent)})
     live = sorted({c.get("id", "?") for c in dv.cases for m in (c.get("tool_modes") or {}).values() if m == "live"})
     if live:
         raise ExperimentError("live_tools", "experiments may not run cases with live tools", 409, details=live[:20])

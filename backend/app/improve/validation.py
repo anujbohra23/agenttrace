@@ -61,6 +61,32 @@ def _input_hash(case: dict[str, Any]) -> str:
     return _digest(case.get("input"))
 
 
+def consumed_inputs(s: Session, agent_id: str, source: str) -> set[str]:
+    """Input hashes of every held-out case of this agent and source that a runner has already read (a consumed
+    validation). These cases are spent: no later validation may use them again under a new version or dataset, and
+    no improvement experiment or diagnosis may use them (that would tune against held-out data)."""
+    ids = list(s.scalars(select(HeldoutValidation.dataset_version_id).where(
+        HeldoutValidation.agent_id == agent_id, HeldoutValidation.source == source,
+        HeldoutValidation.consumed_at.is_not(None))))
+    out: set[str] = set()
+    for dv in s.scalars(select(AgentDatasetVersion).where(AgentDatasetVersion.id.in_(ids))) if ids else []:
+        out |= {_input_hash(c) for c in dv.cases}
+    return out
+
+
+def spent_cases(s: Session, agent_id: str, source: str, cases: list[dict[str, Any]]) -> list[str]:
+    """Ids of the given cases whose input is a consumed held-out case of this agent and source."""
+    used = consumed_inputs(s, agent_id, source)
+    return sorted(str(c.get("id")) for c in cases if _input_hash(c) in used)
+
+
+def require_person(auth: dict[str, Any]) -> None:
+    """In oidc mode every I5 decision is made by a signed-in person, never an API key: the self-approval rules compare
+    principals, so one person must not act as both a key and a user."""
+    if auth.get("mode") == "oidc" and not auth.get("user_id"):
+        raise ValidationError("person_required", "in oidc mode this action needs a signed-in user, not an API key", 403)
+
+
 def visible(s: Session, auth: dict[str, Any], v: HeldoutValidation | None) -> bool:
     if v is None or auth.get("key_type") == "runner" or auth.get("evaluate_only"):
         return False
@@ -81,6 +107,7 @@ def create(s: Session, auth: dict[str, Any], *, source_experiment_id: str, datas
            dataset_version: int | None, idempotency_key: str, actor: str) -> tuple[HeldoutValidation, bool]:
     if auth.get("key_type") == "runner" or auth.get("evaluate_only"):
         raise ValidationError("forbidden", "runner keys cannot create held-out validations", 403)
+    require_person(auth)
     if not xp._KEY.match(idempotency_key):
         raise ValidationError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and _ . : -")
     digest = _digest({"source": source_experiment_id, "dataset": dataset_id, "version": dataset_version})
@@ -131,6 +158,11 @@ def create(s: Session, auth: dict[str, Any], *, source_experiment_id: str, datas
         raise ValidationError("holdout_consumed", "this held-out version was already used for a validation; validating "
                               "again needs a new held-out version (new cases), so nothing is tuned against it", 409,
                               details={"validations": consumed})
+    reused = spent_cases(s, ds.agent_id, ds.source, dv.cases)
+    if reused:
+        raise ValidationError("holdout_consumed", "this held-out version repeats cases another validation already "
+                              "used (same input); held-out cases are used once, whatever version or dataset they "
+                              "are in", 409, details={"case_ids": reused[:20], "count": len(reused)})
     pending = [p.id for p in prior if p.status in OPEN]
     if pending:
         raise ValidationError("validation_exists", "another validation of this held-out version is pending; cancel it "

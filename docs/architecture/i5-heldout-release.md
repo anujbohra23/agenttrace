@@ -84,6 +84,29 @@ I5 adds these:
   of an improvement experiment, seed a loop, or be diagnosed.
 - The held-out per-case results are shown to people. They are never put into a model prompt.
 
+### Hardening from the security review
+- **Spent by content, not by version id.** A held-out case is spent once any consumed validation of the same
+  agent and source contains its input (hashed). Spent inputs are refused:
+  - in a new validation, under any version or holdout dataset (`holdout_consumed`);
+  - in an improvement experiment (`holdout_reuse`, with the case ids);
+  - in an I1 diagnosis (`holdout_reuse`).
+
+  So a held-out case can't be re-validated or tuned on by copying it into another dataset or version.
+- **People, not keys, in oidc mode:** the self-approval rules compare principals, so in oidc mode only a signed-in
+  user (never an API key) can:
+  - create a validation;
+  - open a release proposal;
+  - record a release or a rollback.
+
+  One person can't act as both a service key and a user. I3 experiment creation has the same principal comparison;
+  that is unchanged here and is recorded as a known limitation.
+- **One release record at a time:** recording a release or a rollback takes an advisory lock per agent and source.
+  Two concurrent records can therefore never both pass the "baseline is current" check.
+- **No approval after withdrawal:** a WITHDRAWN proposal's bundle carries no approval block.
+  `agenttrace-runner release-patch` accepts only an APPROVED bundle. With `--endpoint`, it checks the status
+  AgentTrace serves (§2). A local commit (`--git-repo`) needs `--endpoint`, because an offline bundle is only
+  self-consistent: it is not signed.
+
 ## 2. Reviewed release proposals (I5.2)
 
 ### The proposal

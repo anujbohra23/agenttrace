@@ -33,6 +33,7 @@ from app.core.errors import classify_exception
 from app.core.ids import new_id, new_trace_id
 from app.db.models import (
     AgentDatasetRole,
+    AgentDatasetVersion,
     AgentDiagnosis,
     AgentEvalScoring,
     AgentEvaluation,
@@ -141,6 +142,12 @@ def create(s: Session, auth: dict[str, Any], *, evaluation_id: str, scoring_id: 
     if is_holdout(s, ev.dataset_id):
         raise DiagnosisError("holdout_dataset", "this evaluation ran a holdout dataset, which is never shown to a "
                                                 "diagnosis or proposal model", 409)
+    from app.improve import validation
+
+    dv = s.get(AgentDatasetVersion, ev.dataset_version_id)
+    if dv is not None and validation.spent_cases(s, ev.agent_id, ev.source, dv.cases):
+        raise DiagnosisError("holdout_reuse", "this evaluation ran held-out cases that a validation already used; "
+                                              "they are never shown to a diagnosis or proposal model", 409)
     sc = s.get(AgentEvalScoring, scoring_id)
     if sc is None or sc.evaluation_id != ev.id:
         raise DiagnosisError("not_found", "scoring not found for this evaluation", 404)

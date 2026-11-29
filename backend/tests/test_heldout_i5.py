@@ -358,3 +358,68 @@ def test_validation_decisions_follow_the_rule_without_a_database() -> None:
     d, reasons, _ = val.decide(gaps, verdict)
     assert d == "INCONCLUSIVE" and [r["code"] for r in reasons] == ["evidence_incomplete"]
     _ = datetime.now(UTC)
+
+
+# ---- security review fixes ----------------------------------------------------------------------------------------
+
+def test_held_out_cases_are_spent_by_content_not_by_version_id(passed) -> None:
+    v = validate(passed).json()
+    run_holdout(passed, v, hplan(), hplan(h1=BAD))  # consumed (and not a PASS)
+    op = h(passed, "op")
+    # (a) the same cases plus one new case, as a new version of the same dataset: refused
+    plus = [*HOLD, {"id": "h9", "input": {"q": "one more"}, "expected": {"action": "refund"}}]
+    assert passed["c"].post(f"/api/v3/datasets/{passed['holdout']}/versions", json={"cases": plus},
+                            headers=op).status_code == 201
+    r = validate(passed)
+    assert r.status_code == 409 and r.json()["error"]["code"] == "holdout_consumed", r.text
+    assert r.json()["error"]["details"]["count"] == 4
+    # ... or in another dataset with the holdout role: refused too
+    r = validate(passed, dataset=holdout(passed, [{**c, "id": f"z{c['id']}"} for c in HOLD], name="copy"))
+    assert r.status_code == 409 and r.json()["error"]["code"] == "holdout_consumed"
+    # (b) spent held-out cases copied into an improvement dataset: no experiment may tune on them
+    d = passed["c"].post("/api/v3/datasets", json={"name": "leak", "agent_id": AGENT, "source": SRC}, headers=op).json()
+    leak = [*HOLD[:2], {"id": "c1", "input": {"q": "order 1"}, "expected": {"action": "refund"}}]
+    assert passed["c"].post(f"/api/v3/datasets/{d['id']}/versions", json={"cases": leak}, headers=op).status_code == 201
+    r = post(passed, "/api/v3/improvement-experiments", proposal_id=passed["proposal"]["id"], gate_id=passed["gate"],
+             dataset_id=d["id"], repeats=1, idempotency_key="exp-on-leak-01")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "holdout_reuse", r.text
+    assert r.json()["error"]["details"]["case_ids"] == ["h1", "h2"]
+
+
+def test_a_diagnosis_never_sees_spent_held_out_cases(passed) -> None:
+    from tests.test_experiments_i3 import evaluation, run
+
+    v = validate(passed).json()
+    run_holdout(passed, v, hplan(), hplan(h1=BAD))
+    op = h(passed, "op")
+    d = passed["c"].post("/api/v3/datasets", json={"name": "leak2", "agent_id": AGENT, "source": SRC}, headers=op).json()
+    dv = passed["c"].post(f"/api/v3/datasets/{d['id']}/versions", json={"cases": HOLD[:2]}, headers=op).json()
+    x = passed["source"]
+    ev = evaluation(passed, x, dataset={"id": d["id"], "version": dv["version"], "content_hash": dv["content_hash"]})
+    for cfg in (x["baseline_config"], x["candidate_config"]):
+        for case in ("h1", "h2"):
+            run(passed, ev, cfg, case)
+    assert passed["c"].post(f"/api/v3/evaluations/{ev}/finalize", json={"runner_status": "completed"},
+                            headers=h(passed, "runner")).status_code == 200
+    sc = post(passed, f"/api/v3/evaluations/{ev}/scores", suite_id=passed["suite"]["id"]).json()
+    r = post(passed, "/api/v3/agent-diagnoses", evaluation_id=ev, scoring_id=sc["id"],
+             config_name=x["baseline_config"]["name"])
+    assert r.status_code == 409 and r.json()["error"]["code"] == "holdout_reuse", r.text
+
+
+def test_a_withdrawn_release_bundle_carries_no_approval(validated) -> None:
+    rp = open_release(validated).json()
+    post(validated, f"/api/v3/release-proposals/{rp['id']}/approve", "approver")
+    assert post(validated, f"/api/v3/release-proposals/{rp['id']}/withdraw").json()["status"] == "WITHDRAWN"
+    b = validated["c"].get(f"/api/v3/release-proposals/{rp['id']}/bundle", headers=h(validated, "op")).json()
+    assert b["status"] == "WITHDRAWN" and b["approval"] is None
+
+
+def test_in_oidc_mode_i5_decisions_need_a_signed_in_person() -> None:
+    from app.improve import validation as val
+
+    with pytest.raises(val.ValidationError) as exc:
+        val.require_person({"mode": "oidc", "actor": "key:svc", "key_type": "service"})
+    assert exc.value.code == "person_required" and exc.value.status == 403
+    val.require_person({"mode": "oidc", "actor": "user:u1", "user_id": "u1"})
+    val.require_person({"mode": "token", "actor": "key:ops"})  # token mode: keys are the principals
