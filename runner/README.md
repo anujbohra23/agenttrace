@@ -209,6 +209,35 @@ polling until the loop has stopped or been cancelled. A signal stops the current
 **Exit codes:** 0 (every experiment it ran concluded, whatever the verdict, or none was approved), 1 (an
 experiment did not complete), 2 (the loop could not be read, or invalid options), 130 (cancelled).
 
+## Applying an approved release (I5)
+
+AgentTrace never deploys anything. A person downloads the release bundle of an **approved** release proposal (UI, or
+`GET /api/v3/release-proposals/{id}/bundle` with a read key) and applies it with their own tooling:
+
+```bash
+agenttrace-runner release-patch --bundle agenttrace-release-<id>.json \
+  --baseline-config configs/baseline.json --surface surfaces/agent.json --out configs/candidate.json
+# or commit it on a new local branch, then open the pull request with your own GitHub credentials:
+agenttrace-runner release-patch --bundle ... --baseline-config ... --surface ... \
+  --git-repo . --git-path configs/agent.json --git-branch agenttrace/release-<id>
+```
+
+Before writing anything, `release-patch` checks that:
+- the bundle is approved;
+- its content reproduces its `bundle_hash`;
+- its held-out validation passed;
+- its surface matches its pinned hash and the local `--surface`;
+- the local baseline file has the bundle's baseline hash;
+- the candidate, recomputed locally from the typed operations, has the bundle's candidate hash.
+
+With `--endpoint` and `--api-key-file` (a read key), it also checks that the bundle is exactly what AgentTrace serves.
+
+It never pushes. It refuses a dirty working tree, an existing branch, or a path outside the repository.
+After deploying, a person records the release in AgentTrace (`POST /api/v3/release-proposals/{id}/released` with the
+deployed hash).
+
+To attribute production runs to the released configuration exactly, pass `config_hash=` to the SDK's `trace_run`.
+
 ## How a case runs
 
 1. **Entrypoints are allow-listed.** They come only from the registry the operator names (`module:ATTRIBUTE`). Case

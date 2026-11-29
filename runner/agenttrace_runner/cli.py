@@ -387,6 +387,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--ca-file", type=Path, default=None)
     g.add_argument("--out", type=Path, default=None, help="write the verdict JSON here")
     sub.add_parser("ci", help="GitHub Agent CI steps (E6): policy | run-side | gate | decide", add_help=False)
+    sub.add_parser("release-patch", help="verify an APPROVED release bundle and write the candidate (I5)",
+                   add_help=False)
     sub.add_parser("loop", help="run the approved experiments of an improvement loop (I4), one at a time",
                    add_help=False)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
@@ -394,6 +396,10 @@ def main(argv: list[str] | None = None) -> int:
         from agenttrace_runner.ci import main as ci_main
 
         return ci_main(raw_argv[1:])
+    if raw_argv[:1] == ["release-patch"]:
+        from agenttrace_runner.release import main as release_main
+
+        return release_main(raw_argv[1:])
     if raw_argv[:1] == ["loop"]:
         from agenttrace_runner.loopmode import main as loop_main
 
