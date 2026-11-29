@@ -419,6 +419,61 @@ def test_the_wall_clock_budget_stops_and_cancels_open_experiments(seeded, monkey
     assert loop["stop_detail"]["cancelled_experiments"] == [xid] and experiment(seeded, xid)["status"] == "CANCELLED"
 
 
+def test_a_runner_cannot_claim_a_loop_experiment_after_the_wall_clock_ended(seeded, monkeypatch) -> None:
+    """The deadline is applied when the runner arrives, even if nothing else read the loop in between."""
+    lid = start(seeded, max_wall_clock_s=60).json()["id"]
+    p = selected(generate(seeded, monkeypatch, lid, TWO))[0]
+    review(seeded, p["id"])
+    xid = get(seeded, lid)["iterations"][0]["experiments"][0]["id"]
+    x = api(seeded, "post", f"/api/v3/improvement-experiments/{xid}/approve", "approver", json={}).json()
+    assert x["status"] == "APPROVED"
+    later = loops._now() + timedelta(seconds=61)
+    monkeypatch.setattr(loops, "_now", lambda: later)
+    r = call(seeded, x, "claim")  # the first request after the deadline is the runner's
+    assert r.status_code == 409, r.text
+    assert experiment(seeded, xid)["status"] == "CANCELLED"
+    with session_scope(seeded["factory"]) as s:
+        lp = s.get(ImprovementLoop, lid)
+        assert lp is not None and lp.stop_reason == "budget_wall_clock" and lp.used["experiments"] == 1
+
+
+def test_a_loop_proposal_can_only_be_tested_by_its_loop(seeded, monkeypatch) -> None:
+    """Approving a loop candidate makes the loop create its (budgeted) experiment; an operator cannot create a second,
+    unbudgeted one from the same proposal, nor one from an unselected candidate of the loop."""
+    lid = start(seeded).json()["id"]
+    loop = generate(seeded, monkeypatch, lid, TWO)
+    chosen = selected(loop)[0]
+    review(seeded, chosen["id"])
+    for pid in (chosen["id"], *[p["id"] for p in loop["iterations"][0]["proposals"] if not p["selected"]]):
+        if pid != chosen["id"]:
+            review(seeded, pid)
+        r = api(seeded, "post", "/api/v3/improvement-experiments", json={
+            "proposal_id": pid, "gate_id": seeded["seed"]["gate"]["id"], "idempotency_key": f"manual-{pid[:12]}"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "loop_proposal", r.text
+    assert len(get(seeded, lid)["iterations"][0]["experiments"]) == 1
+
+
+def test_do_not_repeat_lists_only_this_agents_candidates(seeded, monkeypatch) -> None:
+    lid = start(seeded).json()["id"]
+    with session_scope(seeded["factory"]) as s:
+        lp = s.get(ImprovementLoop, lid)
+        assert lp is not None
+        own = set(loops._patterns(s, lp)[1])
+        g = s.scalar(select(ProposalGeneration).limit(1))
+        assert g is not None
+        other = ImprovementProposal(**{c.name: getattr(s.scalar(select(ImprovementProposal).limit(1)), c.name)
+                                       for c in ImprovementProposal.__table__.columns})
+        gen = ProposalGeneration(**{c.name: getattr(g, c.name) for c in ProposalGeneration.__table__.columns})
+        gen.id, gen.agent_id, gen.idempotency_key, gen.loop_iteration_id = "9" * 32, "another_agent", "other-agent-1", None
+        s.add(gen)
+        s.flush()
+        other.id, other.generation_id, other.candidate_config_hash = "8" * 32, gen.id, "7" * 64
+        s.add(other)
+        s.flush()
+        assert set(loops._patterns(s, lp)[1]) == own and "7" * 16 not in own
+        s.rollback()
+
+
 # ---- cancellation -------------------------------------------------------------------------------------------------
 
 def test_cancel_stops_running_experiments_and_pending_generations(seeded, monkeypatch) -> None:

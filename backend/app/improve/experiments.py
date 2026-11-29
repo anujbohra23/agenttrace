@@ -164,6 +164,10 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     d = s.get(AgentDiagnosis, p.diagnosis_id) if p else None
     if p is None or g is None or d is None or not evs.readable(s, auth, s.get(AgentEvaluation, d.evaluation_id)):
         raise ExperimentError("not_found", "proposal not found", 404)
+    if g.loop_iteration_id != loop_iteration_id:
+        # I4: a loop's proposals are tested only by their loop, under its budget (never a second, unbudgeted copy)
+        raise ExperimentError("loop_proposal", "this proposal belongs to an improvement loop; its loop creates its "
+                              "experiment once the proposal is approved", 409)
     if p.review_status != "APPROVED_FOR_EXPERIMENT" or p.screen_status != "VALID" or not p.candidate_config:
         raise ExperimentError("proposal_not_approved", "only a VALID proposal approved for an experiment can be "
                               f"tested (this one is {p.screen_status}, {p.review_status})", 409)

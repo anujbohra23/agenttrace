@@ -50,9 +50,11 @@ def _factory(request: Request) -> Any:
 
 
 def _sweep(request: Request, experiment_id: str) -> None:
-    """Fail an expired lease (own transaction); if that ended a loop's experiment, let its loop advance."""
-    if xp.sweep(_factory(request), experiment_id):
-        loops.after_experiment(_factory(request), experiment_id)
+    """Fail an expired lease (own transaction), then let the experiment's loop (if any) advance from the facts before
+    this request acts on it. The loop's budgets, notably its wall clock, are thus applied before an approval, claim,
+    heartbeat, attach or conclusion: an experiment of a loop that has run out of time is cancelled, not run."""
+    xp.sweep(_factory(request), experiment_id)
+    loops.after_experiment(_factory(request), experiment_id)
 
 
 def _loop_after(request: Request, db: Session, experiment_id: str) -> None:
@@ -165,6 +167,7 @@ def approve(experiment_id: str, body: NoteIn, request: Request,
     # The body has no client-declared actor, so the authenticated principal is recorded and the note is kept verbatim
     # (attributed_actor would label the principal itself as an unauthenticated self-declared name).
     actor, note = _actor(request), body.note
+    _sweep(request, experiment_id)
     try:
         x, changed = xp.approve(db, _auth(request), experiment_id, actor=actor, note=note)
     except xp.ExperimentError as exc:
