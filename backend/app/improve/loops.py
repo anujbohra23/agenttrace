@@ -711,14 +711,26 @@ def _x_summary(x: ImprovementExperiment) -> dict[str, Any]:
             "release_eligible": False}
 
 
-def to_json(s: Session, loop: ImprovementLoop, *, runner: bool = False) -> dict[str, Any]:
+RUNNER_VIEW_STATUSES = ("APPROVED", "RUNNING")
+
+
+def runner_view(s: Session, auth: dict[str, Any], loop: ImprovementLoop) -> dict[str, Any]:
+    """What a runner key needs to run a loop, and nothing more: whether the loop is still going, and the experiments
+    this key may execute now (APPROVED or RUNNING, of its own source and agent, not pinned to or claimed by another
+    key). No CREATED experiment, no other key's experiment, no candidate, feedback or result."""
+    its = list(s.scalars(select(ImprovementLoopIteration.id).where(ImprovementLoopIteration.loop_id == loop.id)))
+    xs = list(s.scalars(select(ImprovementExperiment).where(
+        ImprovementExperiment.loop_iteration_id.in_(its), ImprovementExperiment.status.in_(RUNNER_VIEW_STATUSES))
+        .order_by(ImprovementExperiment.created_at))) if its else []
+    return {"id": loop.id, "status": loop.status, "stop_reason": loop.stop_reason,
+            "experiments": [{"id": x.id, "status": x.status} for x in xs if xp.runner_may_see(auth, x)]}
+
+
+def to_json(s: Session, loop: ImprovementLoop) -> dict[str, Any]:
     its = list(s.scalars(select(ImprovementLoopIteration).where(ImprovementLoopIteration.loop_id == loop.id)
                          .order_by(ImprovementLoopIteration.index)))
     xs = {x.id: x for x in s.scalars(select(ImprovementExperiment).where(
         ImprovementExperiment.loop_iteration_id.in_([i.id for i in its])))} if its else {}
-    if runner:  # a runner needs only what it may execute
-        return {"id": loop.id, "status": loop.status, "stop_reason": loop.stop_reason, "agent_id": loop.agent_id,
-                "source": loop.source, "experiments": [{"id": x.id, "status": x.status} for x in xs.values()]}
     seed = s.get(ImprovementExperiment, loop.seed_experiment_id)
     iterations = []
     for it in its:
