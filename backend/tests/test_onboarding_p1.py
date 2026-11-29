@@ -181,3 +181,62 @@ def test_only_people_and_read_keys_see_status_and_it_holds_no_secrets(env) -> No
                       headers={"Authorization": f"Bearer {env['secrets'][who]}"})
         assert r.status_code == 403, (who, r.text)
     assert env["op"].get("/api/v3/onboarding/status", params={"agent_id": "Bad Name", "source": SRC}).status_code == 422
+
+
+# ---- review fixes (P1) ------------------------------------------------------------------------------------------
+
+def test_a_failing_service_answers_500_with_its_failed_trace(env, monkeypatch) -> None:
+    from onboarding import http_agent
+    from onboarding.common import client as make_client
+    from onboarding.common import parser
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("model unavailable")
+    monkeypatch.setattr(http_agent, "triage", boom)
+    srv = http_agent.make_server(make_client(parser("x").parse_args(common(env))), port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        r = httpx.post(f"http://127.0.0.1:{srv.server_port}/triage", json={"order_id": "A-100"}, timeout=10)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert r.status_code == 500 and r.json()["error"] == "RuntimeError" and r.json()["trace_id"]
+    with session_scope(env["factory"]) as s:
+        t = s.get(Trace, r.json()["trace_id"])
+        assert t is not None and t.status == "FAILED"  # the failure is visible, never reported as success
+
+
+def test_an_agenttrace_outage_never_breaks_the_agents_own_call(env) -> None:
+    from agenttrace_sdk import V3Client, trace_run
+
+    from onboarding import http_agent
+    from onboarding.common import client as make_client
+    from onboarding.common import parser
+
+    srv = http_agent.make_server(make_client(parser("x").parse_args(common(env))), port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    dead = V3Client(endpoint="http://127.0.0.1:9", agent_id=AGENT, source=SRC, api_key="x" * 40, max_retries=0,
+                    timeout_s=0.5)
+    try:
+        with trace_run(dead, "caller", environment="live"):
+            out = http_agent.call_service(f"http://127.0.0.1:{srv.server_port}/triage",
+                                          {"order_id": "A-100", "text": "refund"}, flush=dead.flush)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert out["action"] == "refund"  # the caller's telemetry failed; the agent's work did not
+    rep = dead.flush()
+    assert not rep.complete or rep.errors  # and the failure is reported, not hidden
+
+
+def test_errors_never_print_the_key(env, capsys) -> None:
+    from onboarding import custom_python
+
+    secret = "atk_" + "z" * 43  # well-formed but unknown: the server refuses it
+    bad = env["tmp"] / "bad.key"
+    bad.write_text(secret)
+    bad.chmod(0o600)
+    rc = custom_python.main(["--send-test-trace", "--endpoint", env["api"]["http"], "--api-key-file", str(bad),
+                             "--agent-id", AGENT, "--source", SRC])
+    captured = capsys.readouterr()
+    assert rc == 1 and secret not in captured.out + captured.err and "z" * 20 not in captured.out + captured.err

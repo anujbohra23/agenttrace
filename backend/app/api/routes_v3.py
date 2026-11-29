@@ -243,4 +243,12 @@ def onboarding_status(request: Request, agent_id: str = Query(pattern=ID, max_le
     auth = getattr(request.state, "auth", None) or {}
     if auth.get("key_type") == "runner" or auth.get("evaluate_only") or auth.get("read_own_only"):
         raise HTTPException(403, detail={"code": "forbidden", "message": "onboarding status needs the read scope"})
+    bound = auth.get("allowed_sources")
+    # defense in depth: keys with plain `read` (service, legacy) are never source-bound today; SDK and runner keys
+    # (the source-bound ones) are refused above. If a bound key ever gains `read`, it reads only its own sources.
+    if bound and source not in bound:
+        raise HTTPException(403, detail={"code": "forbidden", "message": "this API key is bound to other sources"})
+    agents = auth.get("allowed_agents")
+    if agents is not None and agent_id not in agents:
+        raise HTTPException(403, detail={"code": "forbidden", "message": "this API key may not read this agent"})
     return onboarding.status(db, agent_id, source)

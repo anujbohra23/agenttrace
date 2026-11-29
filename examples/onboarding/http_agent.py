@@ -59,12 +59,18 @@ def make_server(client: V3Client, host: str = "127.0.0.1", port: int = 8765) -> 
             except ValueError as exc:
                 return self._send(400, {"error": f"invalid JSON: {exc}"})
             parent = self.headers.get("traceparent")  # malformed values are ignored by the SDK, never trusted
-            with lock, trace_run(client, "triage-http", input=ticket, environment="live", agent_version="1.0.0",
-                                 parent_traceparent=parent) as root:
-                out = triage(ticket, lookup_order, {})
-                root.set_output(out)
+            trace_id = None
+            try:
+                with lock, trace_run(client, "triage-http", input=ticket, environment="live", agent_version="1.0.0",
+                                     parent_traceparent=parent) as root:
+                    trace_id = root.trace_id
+                    out = triage(ticket, lookup_order, {})
+                    root.set_output(out)
+            except Exception as exc:  # the agent failed: the trace records it as failed; the caller gets a 500
+                client.flush()
+                return self._send(500, {"error": type(exc).__name__, "trace_id": trace_id})
             client.flush()
-            self._send(200, {**out, "trace_id": root.trace_id})
+            self._send(200, {**out, "trace_id": trace_id})
 
         def _send(self, code: int, body: dict[str, Any]) -> None:
             data = json.dumps(body).encode()
