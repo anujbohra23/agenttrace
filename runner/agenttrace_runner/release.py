@@ -8,7 +8,8 @@
 Nothing is deployed and nothing is pushed. Before writing anything it checks that:
 - the bundle is ``agenttrace.release-bundle/1``, APPROVED (with its approval block), and its body reproduces its
   ``bundle_hash``;
-- with ``--endpoint``, the bundle is exactly what AgentTrace serves for that release proposal;
+- with ``--endpoint`` (required for ``--git-repo``), AgentTrace reports the release as APPROVED and serves exactly
+  this bundle. Offline, the bundle is only self-consistent (it is not signed), and the command says so;
 - the bundle's surface matches its pinned hash, and declares what the local ``--surface`` declares;
 - the local baseline file hashes to the bundle's baseline hash;
 - the candidate, **recomputed here** from the typed operations (``patch.py``), hashes to the bundle's candidate
@@ -51,9 +52,8 @@ def check_bundle(b: Any) -> dict[str, Any]:
     body = {k: v for k, v in b.items() if k not in _NOT_BODY}
     if canonical_hash(body) != b.get("bundle_hash"):
         raise Refused("the bundle's content does not reproduce its bundle_hash (modified or truncated)")
-    if b.get("status") not in ("APPROVED", "RELEASED") or not isinstance(b.get("approval"), dict) \
-            or not b["approval"].get("approved_by"):
-        raise Refused(f"the release is not approved (status {b.get('status')}); nothing may be applied")
+    if b.get("status") != "APPROVED" or not isinstance(b.get("approval"), dict) or not b["approval"].get("approved_by"):
+        raise Refused(f"the release is not APPROVED (status {b.get('status')}); nothing may be applied")
     rp = (b.get("provenance") or {}).get("validation") or {}
     if rp.get("decision") != "PASS":
         raise Refused("the bundle's held-out validation did not PASS")
@@ -145,6 +145,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
         ap.error("--out or --git-repo is required")
     if a.git_repo is not None and not (a.git_path and a.git_branch):
         ap.error("--git-repo needs --git-path and --git-branch")
+    if a.git_repo is not None and a.endpoint is None:
+        ap.error("--git-repo needs --endpoint, --api-key-file and --proposal: a commit claims an approval, so the "
+                 "bundle must be confirmed with AgentTrace")
     if (a.endpoint is None) != (a.api_key_file is None):
         ap.error("--endpoint and --api-key-file go together")
     return a
@@ -161,9 +164,14 @@ def main(argv: list[str]) -> int:
             raise Refused(f"cannot read an input: {exc}") from exc
         if a.endpoint:
             served = _server_copy(a.endpoint, a.api_key_file, a.proposal or "", a.ca_file)
-            if canonical_hash({k: v for k, v in served.items() if k != "status"}) != \
-                    canonical_hash({k: v for k, v in b.items() if k != "status"}):
+            if served.get("status") != "APPROVED":  # the server's status decides (a file's status is not hashed)
+                raise Refused(f"AgentTrace reports this release as {served.get('status')}; only an APPROVED release "
+                              "may be applied")
+            if canonical_hash(served) != canonical_hash(b):
                 raise Refused("the bundle differs from what AgentTrace serves for this release proposal")
+        else:
+            print("note: the bundle was checked offline only (self-consistent, not authenticated); use --endpoint "
+                  "to confirm it with AgentTrace", file=sys.stderr)
         cand = candidate_from(b, baseline, surface_local)
         content = json.dumps(cand.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
         print(f"baseline {config_hash(baseline)[:12]} verified; candidate {config_hash(cand)[:12]} recomputed locally "

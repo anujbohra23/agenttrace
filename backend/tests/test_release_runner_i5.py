@@ -53,7 +53,7 @@ def test_release_patch_writes_the_verified_candidate(approved_bundle, capsys) ->
 
 
 @pytest.mark.parametrize("mutate,why", [
-    (lambda b: b.update(status="PROPOSED", approval=None), "not approved"),
+    (lambda b: b.update(status="PROPOSED", approval=None), "not APPROVED"),
     (lambda b: b["ops"][0].update(value=9), "bundle_hash"),
     (lambda b: b.update(schema="other/1"), "release-bundle"),
     (lambda b: b["provenance"]["validation"].update(decision="FAIL"), "bundle_hash"),
@@ -72,7 +72,7 @@ def test_release_patch_refuses_an_altered_or_unapproved_bundle(approved_bundle, 
 def test_release_patch_refuses_a_bundle_that_is_not_approved_yet(approved_bundle, capsys) -> None:
     e = approved_bundle
     assert rel.main(args(e, "--out", str(e["dir"] / "c.json"), bundle=e["unapproved"])) == 2
-    assert "not approved" in capsys.readouterr().err
+    assert "not APPROVED" in capsys.readouterr().err
 
 
 def test_release_patch_refuses_a_different_baseline_or_surface(approved_bundle, capsys) -> None:
@@ -100,10 +100,24 @@ def _repo(tmp: Path) -> Path:
     return r
 
 
-def test_release_patch_commits_on_a_new_local_branch_and_never_pushes(approved_bundle, capsys) -> None:
+def _serve(monkeypatch, served: dict[str, Any], tmp: Path) -> list[str]:
+    from agenttrace_runner import credentials as cred
+
+    monkeypatch.setattr(cred, "supervisor_client", lambda *a, **k: httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=served))))
+    key = tmp / "read.key"
+    key.write_text("at_read_" + "k" * 40)
+    key.chmod(0o600)
+    return ["--endpoint", "https://127.0.0.1:9", "--api-key-file", str(key)]
+
+
+def test_release_patch_commits_on_a_new_local_branch_and_never_pushes(approved_bundle, monkeypatch, capsys) -> None:
     e = approved_bundle
     repo = _repo(e["dir"])
-    rc = rel.main(args(e, "--git-repo", str(repo), "--git-path", "configs/agent.json", "--git-branch",
+    online = [*_serve(monkeypatch, dict(e["bundle"]), e["dir"]), "--proposal", e["rp"]["id"]]
+    with pytest.raises(SystemExit):  # a commit claims an approval: it must be confirmed with AgentTrace
+        rel.main(args(e, "--git-repo", str(repo), "--git-path", "c.json", "--git-branch", "b0"))
+    rc = rel.main(args(e, *online, "--git-repo", str(repo), "--git-path", "configs/agent.json", "--git-branch",
                        "agenttrace/release-1"))
     assert rc == 0, capsys.readouterr().err
     out = capsys.readouterr().out
@@ -113,31 +127,40 @@ def test_release_patch_commits_on_a_new_local_branch_and_never_pushes(approved_b
     assert json.loads((repo / "configs/agent.json").read_text())["settings"] == e["bundle"]["candidate"]["settings"]
     assert subprocess.run(["git", "-C", str(repo), "remote"], capture_output=True, text=True).stdout == ""
     # an existing branch, a dirty tree and a path outside the repository are refused
-    assert rel.main(args(e, "--git-repo", str(repo), "--git-path", "configs/agent.json", "--git-branch",
+    assert rel.main(args(e, *online, "--git-repo", str(repo), "--git-path", "configs/agent.json", "--git-branch",
                          "agenttrace/release-1")) == 2
     (repo / "dirty").write_text("x")
-    assert rel.main(args(e, "--git-repo", str(repo), "--git-path", "c.json", "--git-branch", "b2")) == 2
+    assert rel.main(args(e, *online, "--git-repo", str(repo), "--git-path", "c.json", "--git-branch", "b2")) == 2
     (repo / "dirty").unlink()
-    assert rel.main(args(e, "--git-repo", str(repo), "--git-path", "../outside.json", "--git-branch", "b3")) == 2
+    assert rel.main(args(e, *online, "--git-repo", str(repo), "--git-path", "../outside.json", "--git-branch",
+                         "b3")) == 2
     assert not (e["dir"] / "outside.json").exists()
-    assert rel.main(args(e, "--git-repo", str(repo), "--git-path", "c.json", "--git-branch=-x")) == 2
+    assert rel.main(args(e, *online, "--git-repo", str(repo), "--git-path", "c.json", "--git-branch=-x")) == 2
 
 
-def test_release_patch_checks_the_bundle_against_agenttrace(approved_bundle, monkeypatch, capsys) -> None:
-    from agenttrace_runner import credentials as cred
-
+def test_release_patch_checks_the_bundle_and_its_status_against_agenttrace(approved_bundle, monkeypatch, capsys) -> None:
     e = approved_bundle
     served = dict(e["bundle"])
-    monkeypatch.setattr(cred, "supervisor_client", lambda *a, **k: httpx.Client(
-        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=served))))
-    key = e["dir"] / "read.key"
-    key.write_text("at_read_" + "k" * 40)
-    key.chmod(0o600)
-    extra = ["--endpoint", "https://127.0.0.1:9", "--api-key-file", str(key), "--proposal", e["rp"]["id"]]
+    extra = [*_serve(monkeypatch, served, e["dir"]), "--proposal", e["rp"]["id"]]
     assert rel.main(args(e, "--out", str(e["dir"] / "c.json"), *extra)) == 0
     served["candidate"] = {**served["candidate"], "settings": {"top_k": 1}}
     assert rel.main(args(e, "--out", str(e["dir"] / "c2.json"), *extra)) == 2
     assert "differs from what AgentTrace serves" in capsys.readouterr().err
+    # withdrawn on the server, while the local copy still says APPROVED: refused (the file's status is not hashed)
+    served.clear()
+    served.update({**e["bundle"], "status": "WITHDRAWN", "approval": None})
+    out = e["dir"] / "c3.json"
+    assert rel.main(args(e, "--out", str(out), *extra)) == 2
+    assert "reports this release as WITHDRAWN" in capsys.readouterr().err and not out.exists()
+
+
+def test_release_patch_refuses_a_released_or_withdrawn_status_offline(approved_bundle, capsys) -> None:
+    e = approved_bundle
+    for status in ("RELEASED", "WITHDRAWN"):
+        p = e["dir"] / f"{status}.json"
+        p.write_text(json.dumps({**e["bundle"], "status": status}))
+        assert rel.main(args(e, "--out", str(e["dir"] / "c.json"), bundle=p)) == 2
+        assert "not APPROVED" in capsys.readouterr().err
 
 
 def test_the_sdk_sends_a_config_hash_for_production_attribution() -> None:

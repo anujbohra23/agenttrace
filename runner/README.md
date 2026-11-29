@@ -230,7 +230,7 @@ Before writing anything, `release-patch` checks that:
 - the local baseline file has the bundle's baseline hash;
 - the candidate, recomputed locally from the typed operations, has the bundle's candidate hash.
 
-With `--endpoint` and `--api-key-file` (a read key), it also checks that the bundle is exactly what AgentTrace serves.
+With `--endpoint`, `--api-key-file` (a read key) and `--proposal`, it also checks that AgentTrace reports the release as APPROVED and serves exactly this bundle. This is required for `--git-repo`, because a commit claims an approval. Offline, a bundle is only self-consistent: it is not signed.
 
 It never pushes. It refuses a dirty working tree, an existing branch, or a path outside the repository.
 After deploying, a person records the release in AgentTrace (`POST /api/v3/release-proposals/{id}/released` with the
