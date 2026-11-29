@@ -1,0 +1,3 @@
+{"schema": "agenttrace.suite/v1", "evaluators": [
+  {"id": "action", "type": "json_field_equals", "field": "action", "expected_from_case": "expected.action"},
+  {"id": "tool_errors", "type": "max_tool_errors", "max": 0}]}

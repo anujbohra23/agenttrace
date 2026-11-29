@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
+import { Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, Rocket, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/cn";
 
 const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Health of all agent runs" },
+  { href: "/onboarding", label: "Get started", icon: Rocket, hint: "Connect an external agent, step by step" },
   { href: "/agents", label: "Agents", icon: Bot, hint: "Connected agents and their capabilities" },
   { href: "/policies", label: "Policies", icon: ShieldCheck, hint: "Behavioural policies and refund simulator" },
   { href: "/incidents", label: "Incidents", icon: Siren, hint: "Policy violations and handoff corruption" },

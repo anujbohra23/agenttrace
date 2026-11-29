@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -228,3 +228,19 @@ def agent_overview(agent_id: str, db: Session = Depends(get_db, scope="function"
                             for v in versions],
         "note": "Rates are over the most recent ≤500 finished runs; 'of' is the denominator.",
     }
+
+
+# ---- P1: onboarding -------------------------------------------------------------------------------------------
+
+@router.get("/onboarding/status")
+def onboarding_status(request: Request, agent_id: str = Query(pattern=ID, max_length=64),
+                      source: str = Query(pattern=ID, max_length=64),
+                      db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """Where one agent and source are on the path to a first evaluation, diagnosis and improvement (read scope; never
+    any key material). Runner and SDK keys cannot read it (they are not on the evaluate or read-own path lists)."""
+    from app.v3 import onboarding
+
+    auth = getattr(request.state, "auth", None) or {}
+    if auth.get("key_type") == "runner" or auth.get("evaluate_only") or auth.get("read_own_only"):
+        raise HTTPException(403, detail={"code": "forbidden", "message": "onboarding status needs the read scope"})
+    return onboarding.status(db, agent_id, source)

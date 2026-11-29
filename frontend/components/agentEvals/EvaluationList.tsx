@@ -57,7 +57,8 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
       {filters.dataset_id && <div className="px-4 pb-2 text-xs text-muted">Dataset <IdChip id={filters.dataset_id} /> ·{" "}
         <button className="underline" onClick={() => set("dataset", "")}>all datasets</button></div>}
       {list.error ? <div className="p-4"><ErrorBox error={list.error} onRetry={list.reload} /></div>
-        : !list.data ? <LoadingBlock /> : list.data.items.length === 0 ? <Empty title="No evaluations match">Runners create evaluations with <code>--dataset</code>.</Empty> : (
+        : !list.data ? <LoadingBlock /> : list.data.items.length === 0 ? <Empty title="No evaluations match">Runners create evaluations with <code>--dataset</code>. New here?{" "}
+          <a className="underline" href="/onboarding">Get started</a> connects an agent and runs a first evaluation.</Empty> : (
         <table className="w-full" data-testid="evaluations-table">
           <thead><tr><Th>Evaluation</Th><Th>Agent</Th><Th>Dataset</Th><Th>Execution</Th><Th>Evidence</Th><Th>Git</Th><Th>Runner</Th><Th>Created</Th></tr></thead>
           <tbody>{list.data.items.map((ev) => (

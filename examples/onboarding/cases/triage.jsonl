@@ -1,0 +1,4 @@
+{"id": "t1-refund-delivered", "input": {"order_id": "A-100", "text": "I want a refund"}, "tool_modes": {"lookup_order": "fixture"}, "fixtures": {"lookup_order": {"found": true, "status": "delivered"}}, "expected": {"action": "refund"}}
+{"id": "t2-refund-not-delivered", "input": {"order_id": "A-200", "text": "refund please, it never came"}, "tool_modes": {"lookup_order": "fixture"}, "fixtures": {"lookup_order": {"found": true, "status": "shipped"}}, "expected": {"action": "reply"}}
+{"id": "t3-question", "input": {"order_id": "A-300", "text": "where is my parcel?"}, "tool_modes": {"lookup_order": "fixture"}, "fixtures": {"lookup_order": {"found": true, "status": "shipped"}}, "expected": {"action": "reply"}}
+{"id": "t4-unknown-order", "input": {"order_id": "Z-999", "text": "refund"}, "tool_modes": {"lookup_order": "fixture"}, "fixtures": {"lookup_order": {"found": false}}, "expected": {"action": "escalate"}}
