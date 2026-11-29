@@ -173,6 +173,8 @@ def start(s: Session, auth: dict[str, Any], *, seed_experiment_id: str, budget: 
     if not xp.visible(s, auth, seed):
         raise LoopError("not_found", "seed experiment not found", 404)
     assert seed is not None
+    if seed.purpose != "improvement":
+        raise LoopError("holdout_dataset", "a held-out validation can never seed a loop", 409)
     if seed.status != "COMPLETED" or seed.measured_change is None or seed.verdict_id is None:
         raise LoopError("seed_not_measured", "a loop starts from a COMPLETED experiment with a recorded E5 verdict and "
                         f"measured change (this one is {seed.status})", 409)
