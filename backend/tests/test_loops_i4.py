@@ -520,9 +520,16 @@ def test_runner_keys_see_only_a_reduced_view_of_their_own_source(seeded, monkeyp
     p = selected(generate(seeded, monkeypatch, lid, TWO))[0]
     review(seeded, p["id"])
     v = get(seeded, lid, "runner")
-    assert set(v) == {"id", "status", "stop_reason", "agent_id", "source", "experiments"}
-    assert [x["status"] for x in v["experiments"]] == ["CREATED"]
-    r = api(seeded, "get", f"/api/v3/improvement-experiments?loop_id={lid}&status=CREATED", "runner")
+    assert set(v) == {"id", "status", "stop_reason", "experiments"}  # no agent, candidate, feedback or result
+    assert v["experiments"] == []  # CREATED (not authorized yet) is not something a runner may run
+    xid = get(seeded, lid)["iterations"][0]["experiments"][0]["id"]
+    x = api(seeded, "post", f"/api/v3/improvement-experiments/{xid}/approve", "approver", json={}).json()
+    assert get(seeded, lid, "runner")["experiments"] == [{"id": xid, "status": "APPROVED"}]
+    assert get(seeded, lid, "runner_b")["experiments"] == [{"id": xid, "status": "APPROVED"}]  # same source, unclaimed
+    assert call(seeded, x, "claim").status_code == 200
+    assert get(seeded, lid, "runner")["experiments"] == [{"id": xid, "status": "RUNNING"}]
+    assert get(seeded, lid, "runner_b")["experiments"] == []  # claimed by another key: not even its id
+    r = api(seeded, "get", f"/api/v3/improvement-experiments?loop_id={lid}&status=RUNNING", "runner")
     assert r.status_code == 200 and len(r.json()["items"]) == 1
     assert api(seeded, "get", f"/api/v3/improvement-loops/{lid}", "runner_o").status_code == 404
     assert api(seeded, "get", f"/api/v3/improvement-experiments?loop_id={lid}", "runner_o").json()["items"] == []

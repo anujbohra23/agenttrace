@@ -119,7 +119,7 @@ def get_loop(loop_id: str, request: Request, db: Session = Depends(get_db, scope
     db.rollback()
     loops.reconcile_in(_factory(request), loop_id)  # advance from persisted facts (wall clock, ended experiments)
     loop = loops.get(db, auth, loop_id)
-    return loops.to_json(db, loop, runner=auth.get("key_type") == "runner")
+    return loops.runner_view(db, auth, loop) if auth.get("key_type") == "runner" else loops.to_json(db, loop)
 
 
 @router.get("/{loop_id}/iterations/{index}/feedback")

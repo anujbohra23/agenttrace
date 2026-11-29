@@ -511,6 +511,20 @@ The seed is the starting best, and an experiment without a confidence bound is n
   or re-delivered job never refunds a budget.
 - **Runner and UI:** the runner's `loop` mode, the heartbeat cancellation fix and the UI are PR-6, as planned.
 
+**Known limitations (accepted for I4):**
+- **Idempotency-key squatting:** the loop derives its child keys deterministically:
+  - its generations use `loop-<loop id>-<iteration>`;
+  - its experiments use `loop-<loop id>-<proposal id>`.
+
+  Someone with `operate` who knows a loop id could create a generation or an experiment under one of those keys
+  first. The loop would then hit an `idempotency_conflict` and stop advancing.
+  - **Impact:** denial of progress for that loop only. Nothing runs, is approved or is measured on the attacker's
+    behalf, and the conflict is audited.
+  - **Mitigations already in place:** the squatted experiment would still need a VALID approved proposal and both
+    human approvals. Loop proposals cannot be tested outside their loop (`loop_proposal`).
+  - **Planned fix:** a server-reserved key prefix, if loops ever run with untrusted operators.
+- **Runner view:** a runner key sees, for a loop it may read, only the loop's status and the experiments it may
+  execute now (APPROVED or RUNNING, its own source and agent, not pinned to or claimed by another key).
 ### B.7 Runner: cancellation, outages and loop mode (PR-6)
 
 When AgentTrace cancels an experiment (directly, or by cancelling its loop), the runner stops through the same path as an operator's
