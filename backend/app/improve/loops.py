@@ -346,9 +346,11 @@ def _patterns(s: Session, loop: ImprovementLoop) -> tuple[list[dict[str, Any]], 
         if p.screen_status != "VALID" or p.review_status == "REJECTED":
             patterns.append({"title": p.title[:80], "dimension": p.dimension,
                              "why": sorted({r["code"] for r in p.screen_reasons}) or ["rejected_by_reviewer"]})
-    hashes = sorted({str(h)[:16] for h in s.scalars(select(ImprovementProposal.candidate_config_hash).where(
+    hashes = sorted({str(h)[:16] for h in s.scalars(select(ImprovementProposal.candidate_config_hash).join(
+        ProposalGeneration, ProposalGeneration.id == ImprovementProposal.generation_id).where(
+        ProposalGeneration.agent_id == loop.agent_id, ProposalGeneration.source == loop.source,
         ImprovementProposal.baseline_config_hash == loop.baseline_hash,
-        ImprovementProposal.candidate_config_hash.is_not(None)))})
+        ImprovementProposal.candidate_config_hash.is_not(None)))})  # this agent's own proposals only
     return patterns[-MAX_PATTERNS:], hashes[:MAX_DO_NOT_REPEAT]
 
 
