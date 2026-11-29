@@ -1467,6 +1467,7 @@ class ProposalGeneration(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    loop_iteration_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # I4: set at insert, or NULL
 
 
 class ImprovementProposal(Base):
@@ -1583,4 +1584,82 @@ class ImprovementExperiment(Base):
     request_digest: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     concluded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    loop_iteration_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # I4: set at insert, or NULL
+
+
+class ImprovementLoop(Base):
+    """I4: a bounded closed loop on the improvement set, seeded by one completed I3 experiment. It pins the seed's
+    inputs (agent and source, original baseline and its hash, surface, improvement dataset version, gate version,
+    repeats), an immutable budget, and records budget use, the best *measured* experiment and one stop reason.
+
+    It never approves anything: every proposal review and experiment approval stays a separate human decision (I2,
+    I3). Every candidate is a complete change of the original baseline. Held-out data is never read (I5). Pinned
+    inputs and the budget never change; a terminal loop never changes at all; rows are never deleted (trigger)."""
+    __tablename__ = "improvement_loops"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_improvement_loops"),
+                      UniqueConstraint("idempotency_key", name="uq_improvement_loops_idempotency"),
+                      ForeignKeyConstraint(["seed_experiment_id"], ["improvement_experiments.id"],
+                                           name="fk_improvement_loops_seed"),
+                      Index("ix_improvement_loops_seed", "seed_experiment_id"))
+    id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    seed_experiment_id: Mapped[str] = mapped_column(String(32))
+    diagnosis_id: Mapped[str] = mapped_column(String(32))
+    surface_version_id: Mapped[str] = mapped_column(String(32))
+    surface_hash: Mapped[str] = mapped_column(String(64))
+    baseline_config: Mapped[dict[str, Any]] = mapped_column(JsonType)  # the original baseline (never a candidate)
+    baseline_hash: Mapped[str] = mapped_column(String(64))
+    dataset_id: Mapped[str] = mapped_column(String(32))
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_version: Mapped[int] = mapped_column(Integer)
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    case_count: Mapped[int] = mapped_column(Integer)
+    gate_id: Mapped[str] = mapped_column(String(32))
+    gate_version: Mapped[int] = mapped_column(Integer)
+    gate_version_id: Mapped[str] = mapped_column(String(32))
+    gate_hash: Mapped[str] = mapped_column(String(64))
+    repeats: Mapped[int] = mapped_column(Integer)
+    deadline_s: Mapped[float] = mapped_column(Float)
+    objective: Mapped[dict[str, Any]] = mapped_column(JsonType)  # fixed by the server, never by a model
+    budget: Mapped[dict[str, Any]] = mapped_column(JsonType)  # limits; immutable
+    used: Mapped[dict[str, Any]] = mapped_column(JsonType)  # iterations, model_calls, experiments, runs (reserved)
+    status: Mapped[str] = mapped_column(String(16))  # ACTIVE | STOPPED | CANCELLED
+    stop_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    stop_detail: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    best: Mapped[dict[str, Any]] = mapped_column(JsonType)  # best measured on the improvement set (not validated)
+    created_by: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ImprovementLoopIteration(Base):
+    """I4: one iteration: the exact measured-feedback pack (content-hashed), the I2 generation it fed, the proposals
+    the generation selected and what happened to each (awaiting review, rejected, experiment, over budget), and the
+    progress decision. Feedback, its hash and the generation never change once set; a terminal iteration never
+    changes at all; rows are never deleted (trigger)."""
+    __tablename__ = "improvement_loop_iterations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_improvement_loop_iterations"),
+                      UniqueConstraint("loop_id", "index", name="uq_improvement_loop_iterations_index"),
+                      ForeignKeyConstraint(["loop_id"], ["improvement_loops.id"],
+                                           name="fk_improvement_loop_iterations_loop"))
+    id: Mapped[str] = mapped_column(String(32))
+    loop_id: Mapped[str] = mapped_column(String(32))
+    index: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))  # GENERATING | REVIEW | CONCLUDED | FAILED | CANCELLED
+    feedback: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    feedback_hash: Mapped[str] = mapped_column(String(64))
+    feedback_version: Mapped[str] = mapped_column(String(32))
+    source_experiment_ids: Mapped[list[Any]] = mapped_column(JsonType)
+    generation_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    model_calls_reserved: Mapped[int] = mapped_column(Integer)
+    model_calls_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    selected_proposal_ids: Mapped[list[Any]] = mapped_column(JsonType)
+    decisions: Mapped[dict[str, Any]] = mapped_column(JsonType)  # per selected proposal: what happened to it
+    outcome: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # progress decision
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
