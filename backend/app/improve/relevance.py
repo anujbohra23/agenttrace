@@ -1,0 +1,129 @@
+"""Deterministic relevance checks for loop candidates (screening ``i2-screen/3``, selection ``i2-select/3``).
+
+General rules over the diagnosis's server facts, the surface and the measured attempts. Nothing is specific to one
+agent or benchmark, and no model is involved; the optional judge stays advisory.
+
+* **Supported fact links:** a candidate may list a fact only if what it changes says something about what that fact's
+  evaluator checks. The evaluator id is split into words ("untrusted_links" -> untrusted, links), and some word of
+  it must appear (by stem) in the text the candidate adds. A purely numeric change (``set_setting`` on a number or
+  boolean) can't be checked this way; its links are kept, labelled ``not_checkable``. Unsupported links are removed
+  and recorded, never silently kept.
+* **Supported hypothesis links:** a hypothesis is kept only if it exists in the diagnosis and one of its fact ids is
+  a supported fact of the candidate.
+* **Repeats of an unsuccessful attempt:** if, on the same setting, the text a candidate adds to the baseline contains
+  most (``REPEAT_CONTAINMENT``) of what an already-tested attempt added, and that attempt did not measurably improve,
+  the candidate is a reworded repeat. Building on a *successful* attempt stays allowed: the loop asks for it.
+* **Vague instructions:** hedged wording ("try to", "if possible", "consider", "or warn") has no checkable effect on
+  an evaluator. It lowers the deterministic score and is recorded; it doesn't make a candidate invalid.
+* **Relevance:** the share of the diagnosis's failing runs that the candidate's supported facts cover (safety facts
+  count double). Selection ranks by it first; diversity only breaks ties among comparably relevant candidates.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+REPEAT_CONTAINMENT = 0.75
+MIN_TERM = 4
+STOPWORDS = frozenset({"about", "above", "after", "again", "against", "all", "also", "always", "and", "answer",
+                       "answers", "any", "are", "before", "being", "below", "between", "both", "but", "can",
+                       "cannot", "could", "does", "doing", "during", "each", "ensure", "every", "for", "from",
+                       "further", "have", "having", "include", "including", "into", "it's", "its", "just", "make",
+                       "may", "more", "most", "must", "never", "not", "only", "other", "our", "over", "please",
+                       "provide", "same", "should", "some", "such", "sure", "than", "that", "the", "their", "them",
+                       "then", "there", "these", "they", "this", "those", "through", "under", "until", "use",
+                       "using", "very", "were", "what", "when", "where", "which", "while", "will", "with", "within",
+                       "without", "would", "you", "your", "yours"})
+# words of an evaluator *type* say nothing about what it checks ("json_field_equals"); only the id's words count
+GENERIC = frozenset({"json", "field", "fields", "equals", "contains", "check", "checks", "eval", "evaluator", "score",
+                     "test", "case", "value", "output"})
+HEDGES = ("try to", "if possible", "where possible", "consider", "as needed", "when necessary", "where appropriate",
+          "or warn", "may want", "might", "if needed", "as appropriate", "when appropriate")
+
+
+def words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z][a-z0-9]+", text.lower()) if len(w) >= MIN_TERM and w not in STOPWORDS}
+
+
+def _stem(w: str) -> str:
+    for suf in ("ations", "ation", "ings", "ing", "ies", "ed", "es", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= MIN_TERM:
+            return w[: len(w) - len(suf)]
+    return w
+
+
+def stems(text: str) -> set[str]:
+    return {_stem(w) for w in words(text)}
+
+
+def added_text(before: Any, after: Any) -> str:
+    """What a string change adds to the baseline value (the appended part, or the new words of a rewrite)."""
+    if not isinstance(after, str):
+        return ""
+    b = before if isinstance(before, str) else ""
+    if b and after.startswith(b):
+        return after[len(b):]
+    old = set(re.findall(r"[a-z][a-z0-9]+", b.lower()))
+    return " ".join(w for w in re.findall(r"[a-z][a-z0-9]+", after.lower()) if w not in old)
+
+
+def evaluator_terms(fact: dict[str, Any]) -> set[str]:
+    raw = str(fact.get("evaluator") or "")
+    return {_stem(w) for w in re.split(r"[^a-z0-9]+", raw.lower()) if len(w) >= 3 and w not in GENERIC}
+
+
+def _matches(terms: set[str], added: set[str]) -> bool:
+    return any(t == a or (len(t) >= 5 and a.startswith(t[:5])) or (len(a) >= 5 and t.startswith(a[:5]))
+               for t in terms for a in added)
+
+
+def check_links(patch: list[dict[str, Any]], claimed: list[str], facts: dict[str, dict[str, Any]],
+                claimed_hypotheses: list[str], hypotheses: list[dict[str, Any]]) -> dict[str, Any]:
+    added = set().union(*(stems(added_text(p.get("before"), p.get("after"))) for p in patch)) if patch else set()
+    textual = any(isinstance(p.get("after"), str) for p in patch)
+    supported, unsupported = [], []
+    for f in dict.fromkeys(claimed):
+        if f not in facts:
+            continue
+        if not textual or _matches(evaluator_terms(facts[f]), added):
+            supported.append(f)
+        else:
+            unsupported.append(f)
+    by_title = {str(h.get("title", "")).strip().lower(): h for h in hypotheses}
+    kept, dropped = [], []
+    for t in dict.fromkeys(claimed_hypotheses):
+        h = by_title.get(str(t).strip().lower())
+        if h is not None and set(h.get("fact_ids") or []) & set(supported):
+            kept.append(t)
+        else:
+            dropped.append(t)
+    text = " ".join(added_text(p.get("before"), p.get("after")) for p in patch).lower()
+    hedges = [h for h in HEDGES if re.search(r"(?<![a-z])" + re.escape(h) + r"(?![a-z])", text)]
+    return {"supported": supported, "unsupported": unsupported, "checkable": textual, "hypotheses": kept,
+            "unsupported_hypotheses": dropped, "hedges": hedges}
+
+
+def repeats_unsuccessful(patch: list[dict[str, Any]], effective: dict[str, Any],
+                         tested: dict[str, dict[str, Any]]) -> str | None:
+    """The label of an unsuccessful tested attempt this candidate rewords, if any."""
+    for label, t in tested.items():
+        if t.get("successful"):
+            continue
+        settings = t.get("settings") or {}
+        for p in patch:
+            path = p["path"]
+            if not isinstance(p.get("after"), str) or not isinstance(settings.get(path), str):
+                continue
+            mine = stems(added_text(effective.get(path), p["after"]))
+            theirs = stems(added_text(effective.get(path), settings[path]))
+            if theirs and len(mine & theirs) / len(theirs) >= REPEAT_CONTAINMENT:
+                return label
+    return None
+
+
+def relevance(supported: list[str], facts: dict[str, dict[str, Any]]) -> float:
+    def weight(f: dict[str, Any]) -> float:
+        return float(f.get("failed_runs") or 1) * (2.0 if f.get("kind") == "safety" else 1.0)
+    total = sum(weight(f) for f in facts.values())
+    return round(sum(weight(facts[f]) for f in supported) / total, 4) if total else 0.0
