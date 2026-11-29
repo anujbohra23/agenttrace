@@ -98,8 +98,11 @@ I5 adds these:
   - open a release proposal;
   - record a release or a rollback.
 
-  One person can't act as both a service key and a user. I3 experiment creation has the same principal comparison;
-  that is unchanged here and is recorded as a known limitation.
+  One person can't act as both a service key and a user. The *deployment's* mode decides, because an API key in an
+  oidc deployment authenticates with `mode = token`. Every approval also compares *people*
+  (`app/auth/principals.py`): an API key stands for the administrator recorded as its creator, so that
+  administrator can't approve what the key opened. This applies to I2 reviews, I3/I4/I5 experiments and I5
+  releases.
 - **One release record at a time:** recording a release or a rollback takes an advisory lock per agent and source.
   Two concurrent records can therefore never both pass the "baseline is current" check.
 - **No approval after withdrawal:** a WITHDRAWN proposal's bundle carries no approval block.
