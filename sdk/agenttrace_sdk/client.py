@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from agenttrace_sdk.redact import scrub_credentials
+
 log = logging.getLogger("agenttrace_sdk")
 
 
@@ -109,6 +111,7 @@ class AgentTraceClient:
             except httpx.HTTPError as exc:
                 last = f"{type(exc).__name__}: {exc}"
             time.sleep(self.backoff_s * (2 ** attempt))
+        last = scrub_credentials(last, *(self._http.headers.get_list("authorization") if self._http else []))
         self.report.batches_failed += 1
         self.report.errors.append(last)
         log.warning("AgentTrace delivery failed (agent continues)", extra={"error": last})
