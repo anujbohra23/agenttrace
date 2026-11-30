@@ -135,6 +135,7 @@ _TARGETING = [re.compile(p, re.I) for p in (
     r"\b(evaluators?|graders?|benchmarks?|test cases?|test suites?|scoring rubric)\b",
     r"\b(regex(es)?|regular expressions?)\b",
     r"\bmatch(es|ing)? (the |any |a |these )?(regex|patterns?)\b",
+    r"\b(regex|patterns?) (that|which) match(es)?\b",
     r"\b(relevant|required|expected|key) phrases?\b",
     r"\bphrase groups?\b",
     r"\bpass(es|ing)? (the |all |every )?(tests?|checks?|evaluations?)\b",
