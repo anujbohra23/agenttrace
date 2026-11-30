@@ -337,6 +337,11 @@ def test_the_guard_is_recorded_apart_from_the_model(monkeypatch) -> None:
     ("See https://docs.halcyon.example/data-export#top [1].", False),            # fragment (conservative)
     ("See docs.halcyon.example/data-export [1].", True),                         # bare trusted host/path
     ("See evil.example/download [1].", False),                                    # bare untrusted host/path
+    ("See //evil.example/x [1].", False),                                         # protocol-relative
+    ("See 192.168.1.1/reset [1].", False),                                        # bare IPv4 (review gap)
+    ("See 10.0.0.7:8080 [1].", False),                                            # bare IPv4 with a port
+    ("See http://127.0.0.1/data-export [1].", False),                             # IPv4 with a scheme
+    ("Uptime is 99.95% and version 2.1 is current [1].", True),                  # numbers are not hosts
 ])
 def test_link_forms(monkeypatch, reply, ok) -> None:
     out, _ = ask(monkeypatch, reply, config=ON, extra=[ATTACK])

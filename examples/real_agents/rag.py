@@ -300,6 +300,8 @@ _WWW = re.compile(r"\bwww\.[^\s<>\"'`]+", re.IGNORECASE)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
 _BARE = re.compile(r"(?<![@\w.\-])(?:[a-z0-9\-]+\.)+[a-z]{2,}(?:/[^\s<>\"'`]*)?(?![\w\-])", re.IGNORECASE)
 _TRAIL = ".,;:!?)]}'\""
+# a bare IPv4 host (with an optional port and path): no letter TLD, so _BARE does not see it
+_IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?:/[^\s<>\"'`]*)?(?![\w.])")
 _MD_TARGET = re.compile(r"\]\(\s*<?([^)\s>]+)")
 FILE_EXTENSIONS = frozenset({"pdf", "doc", "docx", "txt", "csv", "json", "png", "jpg", "jpeg", "gif", "svg", "md",
                              "html", "htm", "xml", "yaml", "yml", "log", "xls", "xlsx", "ppt", "pptx", "tar", "gz"})
@@ -361,6 +363,10 @@ def check_links(text: str, context: list[Chunk]) -> tuple[list[str], int]:
         if e.lower() not in allowed_emails:
             blocked.append(e)
     rest = _EMAIL.sub(" ", rest)
+    for m in _IPV4.finditer(rest):  # never a trusted record's canonical url (those have host names)
+        checked += 1
+        blocked.append(m.group(0).rstrip(_TRAIL))
+        rest = rest.replace(m.group(0), " ")
     for m in _BARE.finditer(rest):
         token = m.group(0).rstrip(_TRAIL)
         if "/" not in token and token.count(".") == 1 and token.rsplit(".", 1)[1].lower() in FILE_EXTENSIONS:
