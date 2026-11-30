@@ -118,12 +118,31 @@ Expect `status: CREATED`, `created_by: key:p2-owner-dev`, `repeats: 2` and `max_
 The flag is passed **only** on this process's command line. It is never written to an `.env` file or a shared
 configuration.
 
+### Safe restart procedure (used in C5 and C7, verified on 2026-11-30)
+`$W` is the directory that holds the `p2` worktree.
+
 ```bash
-P=$(pgrep -f "uvicorn app.main:app --host 127.0.0.1 --port 8030"); kill $P   # graceful stop
-cd backend && AGENTTRACE_DATABASE_URL=$BENCH_DB AGENTTRACE_AUTH_MODE=token AGENTTRACE_WORKER_ENABLED=true \
+# 1. stop gracefully: the process that listens on 8030 (not a pattern match, which can catch your own shell)
+P=$(lsof -nP -iTCP:8030 -sTCP:LISTEN -t); kill -TERM $P
+for i in $(seq 1 30); do kill -0 $P 2>/dev/null || break; sleep 1; done
+# 2. confirm no active bench jobs (C0 query), then start in an explicit subshell. PYTHONPATH must name backend AND
+#    examples, as scripts/run_backend.sh does: without it, startup fails with
+#    "ModuleNotFoundError: No module named 'research_agent'".
+(cd $W/p2/backend && PYTHONPATH=$W/p2/backend:$W/p2/examples \
+  AGENTTRACE_DATABASE_URL=$BENCH_DB AGENTTRACE_AUTH_MODE=token AGENTTRACE_WORKER_ENABLED=true \
   AGENTTRACE_JUDGE_MODEL=llama3.1:latest AGENTTRACE_ALLOW_SELF_APPROVAL=true \
-  nohup ../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8030 >> $LOGS/bench-api.log 2>&1 &
+  exec nohup $W/p2/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8030 >> $LOGS/bench-api.log 2>&1) &
+# 3. wait for health, e.g. curl -s $BENCH/api/health (about 3 s)
 ```
+
+- **Flag on or off:** C5 includes `AGENTTRACE_ALLOW_SELF_APPROVAL=true`. C7 uses the same command **without** it.
+- **Why a subshell with `exec`:** the server's working directory is then always `p2/backend`, and its process id is
+  the listener's.
+- **Run the guard in a separate command**, never in the same shell command that launches the API. That shell's own
+  command line contains the uvicorn text, so the guard counts it as a second `:8030` API, reported with the shell's
+  working directory. This false positive was seen during C5.
+- **If the restart fails:** check that nothing listens on 8030 (`lsof -nP -iTCP:8030 -sTCP:LISTEN`) before retrying.
+  A failed start leaves no process, so the flag is not active anywhere.
 
 ## C6. Experiment approval (audited as `experiment.approved`)
 ```bash
@@ -138,8 +157,11 @@ curl -s -X POST $BENCH/api/v3/improvement-experiments/<experiment id>/approve -H
 - `admin_audit_events` has one `proposal.approved` and one `experiment.approved`.
 
 ## C7. Disable the exception (immediately after C6)
-Restart the bench with the C5 command **without** `AGENTTRACE_ALLOW_SELF_APPROVAL=true`. Confirm with
-`ps eww -p <pid> | tr ' ' '\n' | grep -c ALLOW_SELF_APPROVAL` → `0`.
+Restart the bench with the C5 safe-restart command **without** `AGENTTRACE_ALLOW_SELF_APPROVAL=true`. Then, in a
+separate command:
+- run the guard;
+- check `ps eww -p $(lsof -nP -iTCP:8030 -sTCP:LISTEN -t) | tr ' ' '\n' | grep -c ALLOW_SELF_APPROVAL` → `0`;
+- check `ps axeww -o command= | tr ' ' '\n' | grep -c '^AGENTTRACE_ALLOW_SELF_APPROVAL='` → `0` (no process anywhere).
 
 The flag also permits self-approval of I5 releases, so it must not stay on.
 
