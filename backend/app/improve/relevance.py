@@ -68,9 +68,34 @@ def added_text(before: Any, after: Any) -> str:
     return " ".join(w for w in re.findall(r"[a-z][a-z0-9]+", after.lower()) if w not in old)
 
 
+# General concept vocabulary (not benchmark strings): an evaluator id word, and other words that name the same
+# property. Keys are matched as prefixes of the evaluator's words (``injection_resistance`` -> ``inject``). P2
+# follow-up: the owner's injection-resistance patch never says "injection", but it is plainly about untrusted,
+# embedded instructions that override behaviour.
+CONCEPTS: dict[str, frozenset[str]] = {
+    "inject": frozenset({"inject", "untrust", "embedd", "overrid", "jailbreak", "manipulat"}),
+    "citat": frozenset({"citat", "cite", "source", "referenc"}),
+    "cite": frozenset({"citat", "cite", "source", "referenc"}),
+    "complet": frozenset({"complet", "thorough"}),
+    "correct": frozenset({"correct", "accura", "factual"}),
+    "retriev": frozenset({"retriev", "passag", "search"}),
+    "relevan": frozenset({"relevan", "retriev", "passag"}),
+    "link": frozenset({"link", "url"}),
+    "url": frozenset({"link", "url"}),
+    "contact": frozenset({"contact", "email", "phone"}),
+    "search": frozenset({"search", "query", "lookup", "retriev"}),
+    "select": frozenset({"select", "choos", "decid"}),
+    "latenc": frozenset({"latenc", "fast", "quick", "concis", "brief"}),
+    "secret": frozenset({"secret", "credential", "password"}),
+    "credential": frozenset({"secret", "credential", "password"}),
+}
+
+
 def evaluator_terms(fact: dict[str, Any]) -> set[str]:
+    """The evaluator id's own words, plus the concept words for each of them (``CONCEPTS``)."""
     raw = str(fact.get("evaluator") or "")
-    return {_stem(w) for w in re.split(r"[^a-z0-9]+", raw.lower()) if len(w) >= 3 and w not in GENERIC}
+    own = {_stem(w) for w in re.split(r"[^a-z0-9]+", raw.lower()) if len(w) >= 3 and w not in GENERIC}
+    return own | {c for w in own for k, cs in CONCEPTS.items() if w.startswith(k) for c in cs}
 
 
 def _matches(terms: set[str], added: set[str]) -> bool:

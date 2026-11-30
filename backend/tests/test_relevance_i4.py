@@ -131,7 +131,7 @@ def test_links_to_unknown_hypotheses_or_facts_are_not_kept() -> None:
 
 
 def test_term_matching_and_hedges_are_general() -> None:
-    assert rel.evaluator_terms({"evaluator": "untrusted_links"}) == {"untrust", "link"}
+    assert rel.evaluator_terms({"evaluator": "untrusted_links"}) == {"untrust", "link", "url"}  # + concept words
     assert rel.evaluator_terms({"evaluator": "json_field_equals"}) == set()
     assert "citation" in rel.stems("Citations matter")
     assert rel.added_text("abc", "abc and more") == " and more"

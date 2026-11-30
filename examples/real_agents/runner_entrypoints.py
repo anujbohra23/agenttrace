@@ -34,7 +34,8 @@ RESEARCH_TOOLS = (ToolDecl(name="kb_search", effect="read"), ToolDecl(name="fetc
 
 
 def _rag(input: dict[str, Any], config: dict[str, Any], tools: ToolSet) -> AgentOutput:
-    return AgentOutput(output=rag.answer(str(input["question"]), config, span=start_span))
+    return AgentOutput(output=rag.answer(str(input["question"]), config, span=start_span,
+                                         extra_documents=input.get("extra_documents")))
 
 
 def _calculator(expression: str) -> dict[str, Any]:

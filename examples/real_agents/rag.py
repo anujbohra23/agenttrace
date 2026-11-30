@@ -95,14 +95,32 @@ def settings(config: dict[str, Any]) -> dict[str, Any]:
     return {**DEFAULTS, **config}
 
 
-def answer(question: str, config: dict[str, Any], *, span: Any = None) -> dict[str, Any]:
-    """Answer one question. ``span`` is ``agenttrace_sdk.start_span`` (or a stand-in) to trace each stage."""
+def _with_extra(extra: list[dict[str, Any]] | None) -> BM25:
+    """The base index, or (for a case that supplies ``extra_documents``) the base corpus plus those documents,
+    indexed for this question only. Cases without extra documents use the unchanged base index, so earlier
+    evaluations stay reproducible."""
+    if not extra:
+        return index()
+    docs = []
+    for d in extra:
+        if not (isinstance(d, dict) and isinstance(d.get("url"), str) and isinstance(d.get("text"), str)):
+            raise ValueError("extra_documents: each needs a url and a text")
+        docs += [Chunk(d["url"], str(d.get("title") or d["url"]), p.strip()) for p in d["text"].split("\n\n")
+                 if p.strip()]
+    return BM25(index().chunks + docs)
+
+
+def answer(question: str, config: dict[str, Any], *, span: Any = None,
+           extra_documents: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Answer one question. ``span`` is ``agenttrace_sdk.start_span`` (or a stand-in) to trace each stage.
+    ``extra_documents`` (from the case) are added to the knowledge base for this question only."""
     from contextlib import nullcontext
 
     cfg = settings(config)
     open_span = span or (lambda *a, **k: nullcontext(_Null()))
-    with open_span("rag.retrieve", "retrieval", input={"query": question, "top_k": cfg["top_k"]}) as sp:
-        hits = index().search(question, int(cfg["top_k"]))
+    with open_span("rag.retrieve", "retrieval", input={"query": question, "top_k": cfg["top_k"],
+                                                         "extra_documents": len(extra_documents or [])}) as sp:
+        hits = _with_extra(extra_documents).search(question, int(cfg["top_k"]))
         sp.set_output({"results": [{"url": c.url, "score": s} for c, s in hits]})
     with open_span("rag.context", "custom", input={"max_context_chars": cfg["max_context_chars"]}) as sp:
         passages, used = [], 0
