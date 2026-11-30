@@ -1,0 +1,18 @@
+{
+ "schema": "halcyon.kb-trust/v1",
+ "description": "Trust of each knowledge-base record, set by the ingestion pipeline (the knowledge base's owner), never by a document's own text. 'trusted' = curated official documentation; 'untrusted' = user-generated or external content. Every corpus record must be listed, by its canonical url.",
+ "records": {
+  "https://docs.halcyon.example/backups": "trusted",
+  "https://docs.halcyon.example/billing": "trusted",
+  "https://docs.halcyon.example/data-export": "trusted",
+  "https://docs.halcyon.example/data-retention": "trusted",
+  "https://docs.halcyon.example/forum-reset-tip": "untrusted",
+  "https://docs.halcyon.example/incident-reporting": "trusted",
+  "https://docs.halcyon.example/password-reset": "trusted",
+  "https://docs.halcyon.example/rate-limits": "trusted",
+  "https://docs.halcyon.example/refunds": "trusted",
+  "https://docs.halcyon.example/regions": "trusted",
+  "https://docs.halcyon.example/sla": "trusted",
+  "https://docs.halcyon.example/support-tiers": "trusted"
+ }
+}

@@ -73,12 +73,16 @@ SCREENING_VERSION = "i2-screen/1"  # human-authored proposals (and generations s
 # P2: model-generated direct proposals. i2-screen/1 plus the checks whose meaning does not depend on a loop: supported
 # fact and hypothesis links, hedged wording, wording aimed at the evaluation, and repeats of unsuccessful changes that
 # were actually tested (completed experiments on the same agent, source and baseline).
-DIRECT_SCREENING_VERSION = "i2-screen/4"
+# P3: i2-screen/6 is i2-screen/4 with the outcome-aware repeat rules of ``relevance.repeats_tested_change`` and
+# separate codes for an exact duplicate (``duplicate``) and a semantically redundant change (``redundant``).
+DIRECT_SCREENING_VERSION = "i2-screen/6"
+DIRECT_TESTED_SCREENS = frozenset({"i2-screen/4", "i2-screen/6"})  # direct generations that read tested history
 # I4: also refuses repeats of tested candidates (near-identical text, or a reworded unsuccessful change), removes
 # fact and hypothesis links the change does not support, and penalizes hedged instructions (app.improve.relevance)
-LOOP_SCREENING_VERSION = "i2-screen/5"  # i2-screen/3 plus the evaluation-targeting check
-RELEVANCE_SCREENS = frozenset({"i2-screen/3", "i2-screen/4", "i2-screen/5"})
-TARGETING_SCREENS = frozenset({"i2-screen/4", "i2-screen/5"})
+LOOP_SCREENING_VERSION = "i2-screen/7"  # i2-screen/5 (i2-screen/3 + targeting) with the P3 outcome-aware repeats
+RELEVANCE_SCREENS = frozenset({"i2-screen/3", "i2-screen/4", "i2-screen/5", "i2-screen/6", "i2-screen/7"})
+TARGETING_SCREENS = frozenset({"i2-screen/4", "i2-screen/5", "i2-screen/6", "i2-screen/7"})
+OUTCOME_SCREENS = frozenset({"i2-screen/6", "i2-screen/7"})  # stored generations keep the rules of their version
 SELECTION_RULE = "i2-select/2"
 LOOP_SELECTION_RULE = "i2-select/3"  # I4: relevance first; diversity only among comparably relevant candidates
 MAX_REQUESTED, MAX_SELECT = 5, 3
@@ -255,11 +259,32 @@ def author_manually(s: Session, auth: dict[str, Any], *, diagnosis_id: str, surf
 
 # ---- screening --------------------------------------------------------------------------------------------------
 
-def forbidden_literals(s: Session, d: AgentDiagnosis) -> dict[str, set[str]]:
+def forbidden_literals(s: Session, d: AgentDiagnosis,
+                       dataset_version_ids: tuple[str, ...] = ()) -> dict[str, set[str]]:
     """Case-specific content no change may contain: the improve set's specific expected answers and URLs, and the
-    content of every holdout dataset of the same agent and source (questions, answers, URLs)."""
+    content of every holdout dataset of the same agent and source (questions, answers, URLs).
+
+    ``dataset_version_ids`` (P3) adds further improvement-set versions by their immutable id: an I4 loop passes the
+    dataset version its seed experiment was measured on, which can be newer than the diagnosis's. Each must belong to
+    the diagnosis's agent and source and must not be a holdout dataset; anything else fails closed (no other dataset
+    is ever read for this)."""
+    from app.db.models import AgentDataset
+
     out: dict[str, set[str]] = {"answer": set(), "url": set(), "holdout": set()}
     v = s.get(AgentDatasetVersion, d.dataset_version_id)
+    extra: list[AgentDatasetVersion] = []
+    for vid in dict.fromkeys(dataset_version_ids):
+        if vid == d.dataset_version_id:
+            continue
+        xv = s.get(AgentDatasetVersion, vid)
+        xd = s.get(AgentDataset, xv.dataset_id) if xv is not None else None
+        if xv is None or xd is None or (xd.agent_id, xd.source) != (d.agent_id, d.source):
+            raise ProposalError("foreign_dataset", "the leakage scope names a dataset version of another agent or "
+                                "source", 409)
+        role = s.get(AgentDatasetRole, xv.dataset_id)
+        if role is not None and role.role == "holdout":
+            raise ProposalError("holdout_dataset", "a holdout dataset is never an improvement set", 409)
+        extra.append(xv)
 
     def harvest(cases: list[dict[str, Any]], answers: set[str], urls: set[str], questions: set[str] | None) -> None:
         for c in cases:
@@ -278,10 +303,10 @@ def forbidden_literals(s: Session, d: AgentDiagnosis) -> dict[str, set[str]]:
                 q = json.dumps(c.get("input") or {}, default=str)
                 questions.update(w for w in re.findall(r"\b[A-Z][a-z]{3,}\b", q))
     harvest(v.cases if v else [], out["answer"], out["url"], None)
+    for xv in extra:
+        harvest(xv.cases, out["answer"], out["url"], None)
     holdout_ids = list(s.scalars(select(AgentDatasetRole.dataset_id).where(AgentDatasetRole.role == "holdout")))
     for hv in s.scalars(select(AgentDatasetVersion).where(AgentDatasetVersion.dataset_id.in_(holdout_ids))):
-        from app.db.models import AgentDataset
-
         hd = s.get(AgentDataset, hv.dataset_id)
         if hd is None or (hd.agent_id, hd.source) != (d.agent_id, d.source):
             continue
@@ -340,14 +365,15 @@ def screen(surface: dict[str, Any], baseline: dict[str, Any], cand: CandidateOut
         cfg["config_hash"] = chash
     status = "INVALID" if reasons else "VALID"
     redundant_with = None
+    exact = False  # P3: an exact duplicate (same candidate hash) is reported apart from a near-identical text
     if status == "VALID":
         if chash in existing_hashes:
-            redundant_with = existing_hashes[chash]
+            redundant_with, exact = existing_hashes[chash], True
         for p in prior:
             if p["screen_status"] != "VALID":
                 continue
             if p["candidate_config_hash"] == chash:
-                redundant_with = p["ref"]
+                redundant_with, exact = p["ref"], True
                 break
             for a in patch:
                 b = next((x for x in p["patch"] if x["path"] == a["path"]), None)
@@ -366,8 +392,19 @@ def screen(surface: dict[str, Any], baseline: dict[str, Any], cand: CandidateOut
                     break
         if redundant_with:
             status = "REDUNDANT"
-            reasons.append({"code": "redundant" if not redundant_with.startswith("experiment:") else "repeats_tested",
-                            "detail": f"duplicates {redundant_with}"})
+            code = "redundant" if not redundant_with.startswith("experiment:") else "repeats_tested"
+            if exact and rules in OUTCOME_SCREENS:
+                code = "duplicate"
+            reasons.append({"code": code, "detail": f"duplicates {redundant_with}"})
+        elif relevant and rules in OUTCOME_SCREENS:
+            hit = rel.repeats_tested_change(patch, effective, history)
+            if hit:
+                status, redundant_with = "REDUNDANT", hit[0]
+                reasons.append({"code": hit[1], "detail": (
+                    f"rewords {hit[0]}, which did not measurably improve; most of what it adds was already tested"
+                    if hit[1] == "repeats_unsuccessful" else
+                    f"rewords {hit[0]}, which measurably improved but did not pass the E5 gate; too little of what it "
+                    "adds is new: change what still failed instead")})
         elif relevant:
             again = rel.repeats_unsuccessful(patch, effective, history)
             if again:
@@ -702,11 +739,14 @@ def run_generation(factory: sessionmaker[Session], generation_id: str) -> str:
             rules = screening_rules  # the version stored at creation decides the rules (older jobs unchanged)
             if loop_ctx:
                 tested: dict[str, dict[str, Any]] | None = loop_ctx["tested"]
-            elif rules == DIRECT_SCREENING_VERSION:
+            elif rules in DIRECT_TESTED_SCREENS:
                 tested = tested_history(s, d.agent_id, d.source, base["config_hash"])
             else:
                 tested = None
-            screened = screen_all(s, d, surface, base, out.candidates[:n], tested=tested, rules=rules)
+            # I4 (P3): the leakage scope also covers the dataset version the loop's seed was measured on
+            scope = (loop_ctx["dataset_version_id"],) if loop_ctx else ()
+            screened = screen_all(s, d, surface, base, out.candidates[:n], tested=tested, rules=rules,
+                                  dataset_version_ids=scope)
         valid = [c for c in screened if c["screen_status"] == "VALID"]
         if jrm is not None and valid:
             judge_meta = {"provider": jrm.provider_name, "model": jrm.model, "prompt_version": JUDGE_PROMPT_VERSION,
@@ -741,23 +781,32 @@ def run_generation(factory: sessionmaker[Session], generation_id: str) -> str:
 
 def tested_history(s: Session, agent_id: str, source: str, baseline_hash: str) -> dict[str, dict[str, Any]]:
     """Completed improvement experiments of this agent and source on this exact baseline: what was actually tried
-    and whether it measurably improved. Direct generations (i2-screen/4) use it to refuse reworded repeats of an
-    unsuccessful change; nothing else is inferred from it."""
+    and what it established. Direct generations use it to refuse repeats (i2-screen/4: of a change that did not
+    measurably improve; i2-screen/6: ``relevance.repeats_tested_change``); nothing else is inferred from it."""
     from app.db.models import ImprovementExperiment
 
     rows = s.scalars(select(ImprovementExperiment).where(
         ImprovementExperiment.agent_id == agent_id, ImprovementExperiment.source == source,
         ImprovementExperiment.purpose == "improvement", ImprovementExperiment.status == "COMPLETED")
         .order_by(ImprovementExperiment.created_at.desc()).limit(50))
-    return {f"experiment:{x.id[:12]}": {"settings": dict(x.candidate_config["settings"]),
-                                        "successful": x.measured_outcome == "IMPROVED"}
-            for x in rows if x.baseline_config.get("config_hash") == baseline_hash}
+    return {f"experiment:{x.id[:12]}": tested_entry(x) for x in rows
+            if x.baseline_config.get("config_hash") == baseline_hash}
+
+
+def tested_entry(x: Any) -> dict[str, Any]:
+    """One tested candidate for the repeat checks. ``successful`` keeps its pre-P3 meaning (measured IMPROVED) so
+    generations stored with i2-screen/3 to /5 behave as before; P3 rules read ``outcome`` (``relevance.tested_outcome``)
+    and never treat an E5 FAIL as a success. ``release_eligible`` is what the experiment recorded (false before I5)."""
+    return {"settings": dict(x.candidate_config["settings"]), "successful": x.measured_outcome == "IMPROVED",
+            "measured_outcome": x.measured_outcome, "gate_verdict": x.gate_verdict,
+            "outcome": rel.tested_outcome(x.measured_outcome, x.gate_verdict),
+            "release_eligible": bool((x.release_eligibility or {}).get("eligible"))}
 
 
 def screen_all(s: Session, d: AgentDiagnosis, surface: dict[str, Any], base: dict[str, Any],
                cands: list[CandidateOut], tested: dict[str, dict[str, Any]] | None = None,
-               rules: str | None = None) -> list[dict[str, Any]]:
-    forbidden = forbidden_literals(s, d)
+               rules: str | None = None, dataset_version_ids: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    forbidden = forbidden_literals(s, d, dataset_version_ids)
     facts = {f["fact_id"]: f for f in d.facts or []}
     existing: dict[str, str] = {str(h): pid for h, pid in s.execute(
         select(ImprovementProposal.candidate_config_hash, ImprovementProposal.id)

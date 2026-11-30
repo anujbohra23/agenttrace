@@ -61,6 +61,8 @@ class BudgetIn(BaseModel):
 class StartIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seed_experiment_id: str = Field(pattern=_ID)
+    # P3: optional fresh I1 diagnosis of the seed experiment's own evaluation (validated; default: the seed's)
+    diagnosis_id: str | None = Field(default=None, pattern=_ID)
     budget: BudgetIn | None = None
     idempotency_key: str = Field(min_length=8, max_length=128)
 
@@ -76,7 +78,8 @@ def start(body: StartIn, request: Request, response: Response,
     try:
         loop, created = loops.start(db, _auth(request), seed_experiment_id=body.seed_experiment_id,
                                     budget=body.budget.model_dump(exclude_none=True) if body.budget else None,
-                                    idempotency_key=body.idempotency_key, actor=_actor(request))
+                                    idempotency_key=body.idempotency_key, actor=_actor(request),
+                                    diagnosis_id=body.diagnosis_id)
     except loops.LoopError as exc:
         if exc.status in (403, 409):
             audit.record_refusal(_factory(request), actor=_actor(request), action="loop.start_refused", code=exc.code,
@@ -86,7 +89,10 @@ def start(body: StartIn, request: Request, response: Response,
     if created:
         audit.record(db, actor=_actor(request), action="loop.started", target_type="improvement_loop",
                      target_id=loop.id, details={"seed_experiment_id": loop.seed_experiment_id, "budget": loop.budget,
-                                                 "baseline_hash": loop.baseline_hash})
+                                                 "baseline_hash": loop.baseline_hash,
+                                                 "diagnosis_id": loop.diagnosis_id,
+                                                 "diagnosis_origin": "seed" if body.diagnosis_id is None
+                                                 else "seed_evaluation"})
     else:
         response.status_code = 200
     return {**loops.to_json(db, loop), "created": created}

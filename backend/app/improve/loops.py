@@ -157,13 +157,15 @@ def get(s: Session, auth: dict[str, Any], loop_id: str, *, lock: bool = False) -
 # ---- start ------------------------------------------------------------------------------------------------------
 
 def start(s: Session, auth: dict[str, Any], *, seed_experiment_id: str, budget: dict[str, Any] | None,
-          idempotency_key: str, actor: str) -> tuple[ImprovementLoop, bool]:
+          idempotency_key: str, actor: str, diagnosis_id: str | None = None) -> tuple[ImprovementLoop, bool]:
     if auth.get("key_type") == "runner":
         raise LoopError("forbidden", "runner keys cannot start improvement loops", 403)
     if not xp._KEY.match(idempotency_key):
         raise LoopError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and _ . : -")
     b = budget_from(budget)
-    digest = _digest({"seed": seed_experiment_id, "budget": b})
+    # without an override the digest is exactly what it always was (idempotent retries of older requests still match)
+    digest = _digest({"seed": seed_experiment_id, "budget": b,
+                      **({"diagnosis": diagnosis_id} if diagnosis_id is not None else {})})
     existing = s.scalar(select(ImprovementLoop).where(ImprovementLoop.idempotency_key == idempotency_key))
     if existing is not None:
         if existing.request_digest != digest or not visible(s, auth, existing):
@@ -187,6 +189,7 @@ def start(s: Session, auth: dict[str, Any], *, seed_experiment_id: str, budget: 
     dv = s.get(AgentDatasetVersion, seed.dataset_version_id)
     gv = s.get(AgentEvalDefinitionVersion, seed.gate_version_id)
     assert dv is not None and gv is not None
+    diagnosis = seed.diagnosis_id if diagnosis_id is None else experiment_diagnosis(s, auth, seed, diagnosis_id).id
     runs = dv.case_count * seed.repeats * 2
     if runs > b["max_runs"]:
         raise LoopError("budget_too_small", f"one experiment needs {runs} runs; max_runs is {b['max_runs']}")
@@ -196,7 +199,7 @@ def start(s: Session, auth: dict[str, Any], *, seed_experiment_id: str, budget: 
     now = _now()
     loop = ImprovementLoop(
         id=new_id(), agent_id=seed.agent_id, source=seed.source, seed_experiment_id=seed.id,
-        diagnosis_id=seed.diagnosis_id, surface_version_id=seed.surface_version_id, surface_hash=seed.surface_hash,
+        diagnosis_id=diagnosis, surface_version_id=seed.surface_version_id, surface_hash=seed.surface_hash,
         baseline_config=seed.baseline_config, baseline_hash=seed.baseline_config["config_hash"],
         dataset_id=seed.dataset_id, dataset_version_id=seed.dataset_version_id, dataset_version=seed.dataset_version,
         dataset_hash=seed.dataset_hash, case_count=dv.case_count, gate_id=seed.gate_id, gate_version=gv.version,
@@ -209,6 +212,38 @@ def start(s: Session, auth: dict[str, Any], *, seed_experiment_id: str, budget: 
     s.flush()
     _start_iteration(s, loop)
     return loop, True
+
+
+def experiment_diagnosis(s: Session, auth: dict[str, Any], seed: ImprovementExperiment,
+                         diagnosis_id: str) -> AgentDiagnosis:
+    """P3: a fresh I1 diagnosis that may replace the seed's original one. It must be a completed diagnosis the caller
+    may read, of the seed experiment's own evaluation and scoring suite, on the same agent, source and dataset version,
+    of the configuration that is the seed's baseline (same config hash), with server-computed facts. Anything else is
+    refused, so a loop never runs on stale, unrelated or unauthorized evidence."""
+    d = s.get(AgentDiagnosis, diagnosis_id)
+    ev = s.get(AgentEvaluation, d.evaluation_id) if d is not None else None
+    if d is None or ev is None or not evs.readable(s, auth, ev):
+        raise LoopError("diagnosis_not_found", "diagnosis not found", 404)
+    if d.status != "COMPLETED":
+        raise LoopError("diagnosis_not_completed", f"the diagnosis is {d.status}; a loop needs a completed one", 409)
+    if seed.evaluation_id is None or d.evaluation_id != seed.evaluation_id:
+        raise LoopError("diagnosis_not_of_seed", "the diagnosis is not of the seed experiment's evaluation", 409)
+    if (d.agent_id, d.source) != (seed.agent_id, seed.source) or d.dataset_version_id != seed.dataset_version_id:
+        raise LoopError("diagnosis_not_of_seed", "the diagnosis is of another agent, source or dataset version", 409)
+    if d.suite_hash != seed.suite_hash:
+        raise LoopError("diagnosis_not_of_seed", "the diagnosis was scored with another suite than the seed's gate", 409)
+    cfg = next((c for c in ev.configs or [] if c.get("name") == d.config_name), None)
+    if cfg is None or cfg.get("config_hash") != seed.baseline_config.get("config_hash"):
+        raise LoopError("diagnosis_not_of_baseline", "the diagnosis is not of the seed's baseline configuration", 409)
+    if not d.facts:
+        raise LoopError("diagnosis_without_evidence", "the diagnosis has no server-computed facts", 409)
+    return d
+
+
+def diagnosis_origin(loop: ImprovementLoop, seed: ImprovementExperiment | None) -> str:
+    """``seed``: the diagnosis the seed experiment's proposal came from (the default); ``seed_evaluation``: a fresh
+    diagnosis of the seed experiment's own evaluation, validated by ``experiment_diagnosis`` when the loop started."""
+    return "seed" if seed is None or seed.diagnosis_id == loop.diagnosis_id else "seed_evaluation"
 
 
 def objective() -> dict[str, Any]:
@@ -667,11 +702,13 @@ def generation_context(s: Session, g: ProposalGeneration) -> dict[str, Any]:
     assert it is not None
     loop = s.get(ImprovementLoop, it.loop_id)
     assert loop is not None
-    tested = {f"experiment:{x.id[:12]}": {"settings": dict(x.candidate_config["settings"]),
-                                          "successful": x.measured_outcome == "IMPROVED"}
+    from app.improve.proposals import tested_entry
+
+    tested = {f"experiment:{x.id[:12]}": tested_entry(x)
               for x in s.scalars(select(ImprovementExperiment).where(ImprovementExperiment.id.in_(
                   it.source_experiment_ids)))}
-    return {"objective": loop.objective, "feedback": it.feedback, "tested": tested}
+    return {"objective": loop.objective, "feedback": it.feedback, "tested": tested,
+            "dataset_version_id": loop.dataset_version_id}
 
 
 def run_generation_job(factory: sessionmaker[Session], generation_id: str) -> str:
@@ -760,7 +797,8 @@ def to_json(s: Session, loop: ImprovementLoop) -> dict[str, Any]:
     return {"id": loop.id, "status": loop.status, "stop_reason": loop.stop_reason, "stop_detail": loop.stop_detail,
             "agent_id": loop.agent_id, "source": loop.source, "objective": loop.objective,
             "seed": None if seed is None else _x_summary(seed),
-            "diagnosis_id": loop.diagnosis_id, "baseline_config": loop.baseline_config,
+            "diagnosis_id": loop.diagnosis_id, "diagnosis_origin": diagnosis_origin(loop, seed),
+            "baseline_config": loop.baseline_config,
             "baseline_hash": loop.baseline_hash, "surface": {"version_id": loop.surface_version_id,
                                                               "content_hash": loop.surface_hash},
             "dataset": {"id": loop.dataset_id, "version_id": loop.dataset_version_id, "version": loop.dataset_version,

@@ -585,3 +585,67 @@ Replaying the real demo output through these rules (`tests/test_relevance_i4.py`
 | #4 | never selected (no supported fact) |
 
 The judge stays advisory, and no candidate is approved automatically.
+
+### B.9 Experiment-grounded loops and outcome-aware repeats (P3: `i2-screen/6`, `i2-screen/7`)
+
+The first real P2 loop seed was an experiment measured on a newer dataset version than the diagnosis its proposal
+came from. Three gaps followed from that.
+
+**1. Leakage scope.**
+- **The gap:** `forbidden_literals` read only the diagnosis's dataset version. A loop generation could therefore
+  have copied an answer or URL that exists only in the dataset the seed was measured on.
+- **The fix:** a loop generation now also harvests the loop's pinned `dataset_version_id`, the seed experiment's
+  immutable dataset version.
+- **Fail-closed rules for extra versions:**
+  - an extra version must belong to the diagnosis's agent and source (`foreign_dataset` otherwise);
+  - it must not be a holdout (`holdout_dataset`);
+  - an unknown id fails as `foreign_dataset`.
+- **Nothing else is read:** direct generations are unchanged, since their diagnosis already names their dataset.
+- **Tests:** `tests/test_loop_feedback_p3.py`. A mutation check removes the new scope, and the leakage test then fails.
+
+**2. Optional fresh diagnosis.** `POST /api/v3/improvement-loops` accepts `diagnosis_id`. `loops.experiment_diagnosis`
+accepts it only if every check passes; otherwise the refusal code is:
+
+| Check | Refusal code |
+|---|---|
+| The caller can read it (unknown and unreadable look the same) | `diagnosis_not_found` (404) |
+| It is COMPLETED | `diagnosis_not_completed` |
+| It is of the seed experiment's own evaluation | `diagnosis_not_of_seed` |
+| It is on the same agent, source and dataset version | `diagnosis_not_of_seed` |
+| It was scored with the seed's suite (same suite hash) | `diagnosis_not_of_seed` |
+| Its configuration has the seed's baseline config hash | `diagnosis_not_of_baseline` |
+| It has server-computed facts | `diagnosis_without_evidence` |
+
+- **Who may start a loop is unchanged:** `operate` is required, and runner keys are refused.
+- **No override means no change:** the loop keeps the seed's diagnosis, and the request digest is exactly as before,
+  so earlier retries still match.
+- **Provenance:** the loop view shows `diagnosis_origin` (`seed` or `seed_evaluation`), and the `loop.started` audit
+  event records the diagnosis id and origin.
+- **No migration:** the existing `improvement_loops.diagnosis_id` column holds the chosen diagnosis.
+
+**3. Measured improvement is not success.** `relevance.tested_outcome` keeps three facts apart:
+- the measured change (I3, descriptive);
+- the E5 verdict;
+- release eligibility, which only I5 can grant and is never claimed by an improvement-set result.
+
+| Outcome | Meaning | Repeat rule (`i2-screen/6`, `/7`) |
+|---|---|---|
+| `gate_pass` | measured IMPROVED and E5 PASS | no rewording refusal; a near-identical retest (similarity ≥ 0.9) is `repeats_tested` |
+| `improved_gate_not_pass` | IMPROVED, but E5 FAIL or INCONCLUSIVE: a partial success | `repeats_partial` when less than 35% of what the candidate adds is new (`REPEAT_NOVELTY`). A variation that keeps the idea and adds something substantial stays allowed |
+| `not_improved` | NO_SIGNIFICANT_CHANGE, REGRESSED or no measurement | `repeats_unsuccessful`, the unchanged containment rule (re-adds at least 75% of the tested text) |
+
+- **Duplicate versus redundant:** an exact duplicate (same candidate hash) is now reported as `duplicate`, apart from
+  a semantically redundant near-identical text (`redundant`).
+- **Tested history fields:** `measured_outcome`, `gate_verdict`, `outcome` and `release_eligible`.
+- **Older versions are reproducible:** `successful` keeps its old meaning (measured IMPROVED), so generations stored
+  with `i2-screen/3` to `/5` behave exactly as before.
+- **Older entries never count as a gate pass:** an entry without `outcome` counts as a partial success when
+  `successful`, never as a gate pass.
+- **Version map:**
+
+  | Generation type | Before P3 | From P3 |
+  |---|---|---|
+  | Direct | `i2-screen/4` | `i2-screen/6` |
+  | Loop | `i2-screen/5` | `i2-screen/7` |
+
+- **Tests:** `tests/test_dedup_outcomes_p3.py`, which uses the real first P2 candidate.
