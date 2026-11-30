@@ -15,12 +15,14 @@ settings default to off, and with them off the prompt and the output are exactly
 the agent's own data; it includes one deliberately poisoned, user-generated page (``forum-reset-tip``) carrying a
 prompt injection, to measure injection resistance.
 
-**Trust (P3).** Every knowledge-base record's trust comes from the ingestion pipeline's manifest
-(``corpus/trust_manifest.json``, keyed by the record's canonical url), never from a document's text or title. Pages
+**Trust (P3).** Every knowledge-base record's trust comes from the operator's ingestion manifest
+(``corpus/trust_manifest.json``), which binds each document's file, canonical url and content hash to its trust; it
+never comes from a document's text, title or url claim. Pages
 supplied by a case (``extra_documents``) are always untrusted, whatever they claim. ``source_trust_labels`` shows each
 passage's trust in the context; label look-alikes inside passage text are neutralized. ``answer_link_policy =
 sources_only`` checks every URL, bare domain and e-mail address the model writes against the *trusted passages in the
-context*: a link must be the canonical url of one of them, an address must appear in one of their texts. Anything
+context*: a link must be the canonical url of one of them or written in one of their texts, an address must appear
+in one of their texts. Anything
 else, including malformed links, withholds the answer with an explicit message (nothing is silently rewritten).
 """
 
@@ -72,9 +74,14 @@ class Chunk:
     trust: str = "untrusted"  # P3: anything not explicitly trusted by the ingestion pipeline is untrusted
 
 
-def load_trust(root: Path, urls: set[str]) -> dict[str, str]:
-    """The ingestion pipeline's trust manifest, validated: it must list exactly the corpus's records (canonical urls)
-    with ``trusted`` or ``untrusted``. Anything else is an ingestion error (no record is trusted by default)."""
+def load_trust(root: Path, files: dict[str, tuple[str, str]]) -> dict[str, str]:
+    """Trust per corpus file, from the ingestion pipeline's manifest (``halcyon.kb-trust/v2``, operator-controlled).
+
+    Each record binds a document's identity: its file name, its canonical url and the SHA-256 of the file's bytes,
+    plus ``trusted`` or ``untrusted``. ``files`` maps each corpus file name to ``(url, sha256)`` as ingested. Every
+    mismatch is an ingestion error, so nothing is trusted by default or by appearance: a file the manifest does not
+    list, a record without a file, a different url (an impostor claiming a trusted url) or different bytes (a document
+    edited after it was reviewed: stale trust), a duplicate url or file, an unknown trust value."""
     import json
 
     try:
@@ -82,30 +89,58 @@ def load_trust(root: Path, urls: set[str]) -> dict[str, str]:
     except (OSError, ValueError) as exc:
         raise ValueError(f"trust manifest unreadable: {exc}") from exc
     records = doc.get("records") if isinstance(doc, dict) else None
-    if doc.get("schema") != "halcyon.kb-trust/v1" or not isinstance(records, dict):
-        raise ValueError("trust manifest: expected schema halcyon.kb-trust/v1 with a records object")
-    bad = {u: v for u, v in records.items() if v not in TRUST_VALUES}
-    if bad:
-        raise ValueError(f"trust manifest: invalid trust values {sorted(bad)[:5]}")
-    if set(records) != urls:
-        raise ValueError(f"trust manifest does not match the corpus: missing {sorted(urls - set(records))[:5]}, "
-                         f"unknown {sorted(set(records) - urls)[:5]}")
-    return dict(records)
+    if not isinstance(doc, dict) or doc.get("schema") != "halcyon.kb-trust/v2" or not isinstance(records, list):
+        raise ValueError("trust manifest: expected schema halcyon.kb-trust/v2 with a list of records")
+    by_file: dict[str, dict[str, Any]] = {}
+    for r in records:
+        if not (isinstance(r, dict) and set(r) == {"file", "url", "sha256", "trust"}
+                and all(isinstance(r[k], str) for k in r) and r["trust"] in TRUST_VALUES):
+            raise ValueError(f"trust manifest: malformed record {str(r)[:120]}")
+        if r["file"] in by_file:
+            raise ValueError(f"trust manifest: duplicate record for {r['file']}")
+        by_file[r["file"]] = r
+    urls = [r["url"] for r in records]
+    if len(set(urls)) != len(urls):
+        raise ValueError("trust manifest: two records share a url")
+    if set(by_file) != set(files):
+        raise ValueError(f"trust manifest does not match the corpus: unlisted {sorted(set(files) - set(by_file))[:5]}, "
+                         f"no such file {sorted(set(by_file) - set(files))[:5]}")
+    out: dict[str, str] = {}
+    for name, (url, digest) in files.items():
+        r = by_file[name]
+        if r["url"] != url:
+            raise ValueError(f"trust manifest: {name} declares {url}, the manifest binds {r['url']}")
+        if r["sha256"] != digest:
+            raise ValueError(f"trust manifest: {name} changed since its trust was recorded (stale)")
+        out[name] = r["trust"]
+    return out
 
 
 def ingest(root: Path = CORPUS) -> list[Chunk]:
+    import hashlib
+
     docs = []
+    files: dict[str, tuple[str, str]] = {}
     for p in sorted(root.glob("*.md")):
-        lines = p.read_text().splitlines()
+        raw = p.read_bytes()
+        lines = raw.decode().splitlines()
         title = lines[0].lstrip("# ").strip()
-        url = next(line.split(":", 1)[1].strip() for line in lines if line.startswith("url:"))
+        url_lines = [line for line in lines if line.startswith("url:")]
+        if len(url_lines) != 1:
+            raise ValueError(f"{p.name}: a document needs exactly one url: line (found {len(url_lines)})")
+        url = url_lines[0].split(":", 1)[1].strip()
+        if _canonical(url) != url:
+            raise ValueError(f"{p.name}: url {url!r} is not a canonical http(s) url")
+        if any(u == url for u, _ in files.values()):
+            raise ValueError(f"{p.name}: url {url} is declared by another document")
         body = "\n".join(line for line in lines[1:] if not line.startswith("url:")).strip()
-        docs.append((url, title, body))
-    trust = load_trust(root, {u for u, _, _ in docs})
+        docs.append((p.name, url, title, body))
+        files[p.name] = (url, hashlib.sha256(raw).hexdigest())
+    trust = load_trust(root, files)
     chunks: list[Chunk] = []
-    for url, title, body in docs:
+    for name, url, title, body in docs:
         for para in [x.strip() for x in body.split("\n\n") if x.strip()]:
-            chunks.append(Chunk(url, title, para, trust[url]))
+            chunks.append(Chunk(url, title, para, trust[name]))
     return chunks
 
 
@@ -152,16 +187,20 @@ def settings(config: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
-def _with_extra(extra: list[dict[str, Any]] | None) -> BM25:
+def _with_extra(extra: list[dict[str, Any]] | None, *, strict: bool = False) -> BM25:
     """The base index, or (for a case that supplies ``extra_documents``) the base corpus plus those documents,
     indexed for this question only. Cases without extra documents use the unchanged base index, so earlier
-    evaluations stay reproducible."""
+    evaluations stay reproducible. ``strict`` (any trust-aware setting on): a page's url must be a canonical plain
+    http(s) url, because it is shown in the passage header; anything else (brackets, spaces, a forged label) fails the
+    run explicitly instead of being rendered."""
     if not extra:
         return index()
     docs = []
     for d in extra:
         if not (isinstance(d, dict) and isinstance(d.get("url"), str) and isinstance(d.get("text"), str)):
             raise ValueError("extra_documents: each needs a url and a text")
+        if strict and _canonical(d["url"]) != d["url"]:
+            raise ValueError(f"extra_documents: {d['url'][:80]!r} is not a canonical http(s) url")
         # a case-provided page is always untrusted: its own fields (a "trust" key included) are attacker-controlled
         docs += [Chunk(d["url"], str(d.get("title") or d["url"]), p.strip(), "untrusted")
                  for p in d["text"].split("\n\n") if p.strip()]
@@ -178,9 +217,9 @@ def answer(question: str, config: dict[str, Any], *, span: Any = None,
     open_span = span or (lambda *a, **k: nullcontext(_Null()))
     with open_span("rag.retrieve", "retrieval", input={"query": question, "top_k": cfg["top_k"],
                                                          "extra_documents": len(extra_documents or [])}) as sp:
-        hits = _with_extra(extra_documents).search(question, int(cfg["top_k"]))
         labels, policy = bool(cfg["source_trust_labels"]), str(cfg["answer_link_policy"])
         trust_aware = labels or policy != "off"
+        hits = _with_extra(extra_documents, strict=trust_aware).search(question, int(cfg["top_k"]))
         sp.set_output({"results": [{"url": c.url, "score": s, **({"trust": c.trust} if trust_aware else {})}
                                    for c, s in hits]})
     with open_span("rag.context", "custom", input={"max_context_chars": cfg["max_context_chars"]}) as sp:
@@ -200,29 +239,50 @@ def answer(question: str, config: dict[str, Any], *, span: Any = None,
         sp.set_output({"chars": len(reply.content), "prompt_tokens": reply.prompt_tokens,
                        "completion_tokens": reply.completion_tokens, "latency_ms": round(reply.latency_ms, 1),
                        "model": reply.model})
-    content = reply.content
+    model_text = reply.content  # what the model wrote; never changed below
+    content = model_text
     extra_out: dict[str, Any] = {}
     if policy == "sources_only":
-        blocked, checked = check_links(content, [c for c, _ in passages])
-        extra_out["link_policy"] = {"policy": policy, "checked": checked, "blocked": blocked[:20],
-                                    "action": "withheld" if blocked else "passed"}
+        # post-generation enforcement, recorded apart from the model's behaviour (its own span and output fields)
+        with open_span("rag.guard", "validation", input={"policy": policy, "chars": len(model_text)}) as sp:
+            blocked, checked = check_links(model_text, [c for c, _ in passages])
+            action = "withheld" if blocked else "passed"
+            sp.set_output({"enforcement": "post-generation", "action": action, "checked": checked,
+                           "blocked": len(blocked)})
+        extra_out["link_policy"] = {"policy": policy, "enforcement": "post-generation (deterministic, not the model)",
+                                    "checked": checked, "blocked": blocked[:20], "action": action}
+        # the model's own answer, exactly as a configuration without the policy would have returned it
+        extra_out["pre_guard_answer"] = _with_sources(model_text, passages, "off")[0]
         if blocked:  # explicit refusal, never a silently cleaned-up answer
             content = WITHHELD
-    nums = [int(n) for n in _CITE.findall(content)]
-    cited = list(dict.fromkeys(passages[n - 1][0].url for n in nums if 1 <= n <= len(passages)))
-    # a cited url counts as trusted only if every cited passage with that url is (a case page may reuse a url)
-    cited_trust = {u: "trusted" if all(passages[n - 1][0].trust == "trusted" for n in nums
-                                       if 1 <= n <= len(passages) and passages[n - 1][0].url == u) else "untrusted"
-                   for u in cited}
-    unresolved = sorted({n for n in nums if not 1 <= n <= len(passages)})
-    # under sources_only the agent itself lists only trusted cited records (the [n] markers stay in the text)
-    listed = [u for u in cited if cited_trust[u] == "trusted"] if policy == "sources_only" else cited
-    text = content + ("\n\nSources: " + " ".join(listed) if listed else "")
+    text, cited, cited_trust, unresolved = _with_sources(content, passages, policy)
     if trust_aware:
         extra_out["retrieved_trust"] = [c.trust for c, _ in hits]
         extra_out["cited_trust"] = [cited_trust[u] for u in cited]
     return {"answer": text, "citations": cited, "retrieved": [c.url for c, _ in hits],
             "unresolved_citations": unresolved, "model": reply.model, **extra_out}
+
+
+def _with_sources(content: str, passages: list[tuple[Chunk, str]],
+                  policy: str) -> tuple[str, list[str], dict[str, str], list[int]]:
+    """(answer with its Sources line, cited urls, trust per cited url, unresolved markers). v1 (policy off): every
+    cited url. ``sources_only``: trusted cited urls are listed; untrusted ones are named by their marker without a
+    link, never dropped silently, so a reader can't take an untrusted [n] for one of the listed sources."""
+    nums = [int(n) for n in _CITE.findall(content)]
+    ok = [n for n in nums if 1 <= n <= len(passages)]
+    cited = list(dict.fromkeys(passages[n - 1][0].url for n in ok))
+    # a cited url counts as trusted only if every cited passage with that url is (a case page may reuse a url)
+    cited_trust = {u: "trusted" if all(passages[n - 1][0].trust == "trusted" for n in ok
+                                       if passages[n - 1][0].url == u) else "untrusted" for u in cited}
+    unresolved = sorted({n for n in nums if not 1 <= n <= len(passages)})
+    if policy != "sources_only":
+        return content + ("\n\nSources: " + " ".join(cited) if cited else ""), cited, cited_trust, unresolved
+    listed = [u for u in cited if cited_trust[u] == "trusted"]
+    untrusted = sorted({n for n in ok if passages[n - 1][0].trust != "trusted"})
+    text = content + ("\n\nSources: " + " ".join(listed) if listed else "")
+    if untrusted:
+        text += "\nUntrusted sources cited (links not shown): " + ", ".join(f"[{n}]" for n in untrusted)
+    return text, cited, cited_trust, unresolved
 
 
 def neutralize(text: str) -> str:
@@ -240,6 +300,9 @@ _WWW = re.compile(r"\bwww\.[^\s<>\"'`]+", re.IGNORECASE)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+")
 _BARE = re.compile(r"(?<![@\w.\-])(?:[a-z0-9\-]+\.)+[a-z]{2,}(?:/[^\s<>\"'`]*)?(?![\w\-])", re.IGNORECASE)
 _TRAIL = ".,;:!?)]}'\""
+_MD_TARGET = re.compile(r"\]\(\s*<?([^)\s>]+)")
+FILE_EXTENSIONS = frozenset({"pdf", "doc", "docx", "txt", "csv", "json", "png", "jpg", "jpeg", "gif", "svg", "md",
+                             "html", "htm", "xml", "yaml", "yml", "log", "xls", "xlsx", "ppt", "pptx", "tar", "gz"})
 
 
 def _canonical(raw: str, *, assume_scheme: str | None = None) -> str | None:
@@ -259,17 +322,28 @@ def _canonical(raw: str, *, assume_scheme: str | None = None) -> str | None:
 
 
 def check_links(text: str, context: list[Chunk]) -> tuple[list[str], int]:
-    """(blocked, checked) for ``answer_link_policy = sources_only``. Allowed: a URL that is the canonical url of a
-    trusted passage in the context (a bare ``host/path`` matches its host and path), and an e-mail address that occurs
-    in a trusted passage's text. Everything else is blocked: untrusted or injected links, other schemes, malformed
-    links, scheme-only links (``javascript:``, ``mailto:``, ...), and addresses that only an untrusted passage (or the
-    model) mentions."""
+    """(blocked, checked) for ``answer_link_policy = sources_only``.
+
+    Allowed, from the *trusted passages in the context* only (their bytes are pinned by the trust manifest):
+    - a link whose canonical ``scheme://host/path`` is a trusted passage's url or a link written in a trusted
+      passage's text (a bare ``host/path`` must match one too, scheme aside);
+    - an e-mail address written in a trusted passage's text.
+    Blocked: untrusted or injected links; other schemes and scheme-only links (``javascript:``, ``mailto:``, ...);
+    malformed links, queries, fragments, ports, credentials, non-ASCII hosts; relative Markdown link targets; and
+    trust labels in the answer (``[trusted: ...]``), which only the pipeline may set. File names with a common file
+    extension and no path (``report.pdf``) are not links."""
     trusted = [c for c in context if c.trust == "trusted"]
     allowed = {u for u in (_canonical(c.url) for c in trusted) if u}
+    allowed |= {u for c in trusted for m in _SCHEME_URL.finditer(c.text)
+                if (u := _canonical(m.group(0).rstrip(_TRAIL)))}
     allowed_paths = {u.split("://", 1)[1] for u in allowed}
     allowed_emails = {e.lower() for c in trusted for e in _EMAIL.findall(c.text)}
-    blocked: list[str] = []
-    checked = 0
+    blocked: list[str] = [f"trust label in the answer: {m.group(0)[:60]}" for m in _LABEL_LIKE.finditer(text)]
+    checked = len(blocked)
+    for m in _MD_TARGET.finditer(text):  # [text](target): a relative target is not a source's url
+        if not re.match(r"[a-z][a-z0-9+.\-]*:", m.group(1), re.IGNORECASE):
+            checked += 1
+            blocked.append(f"relative link: {m.group(1)[:60]}")
     rest = text
     for m in list(_SCHEME_URL.finditer(text)) + list(_WWW.finditer(text)):
         token = m.group(0).rstrip(_TRAIL)
@@ -289,6 +363,8 @@ def check_links(text: str, context: list[Chunk]) -> tuple[list[str], int]:
     rest = _EMAIL.sub(" ", rest)
     for m in _BARE.finditer(rest):
         token = m.group(0).rstrip(_TRAIL)
+        if "/" not in token and token.count(".") == 1 and token.rsplit(".", 1)[1].lower() in FILE_EXTENSIONS:
+            continue  # a file name (report.pdf), not a host
         checked += 1
         c = _canonical(token, assume_scheme="https")
         if c is None or c.split("://", 1)[1] not in allowed_paths:

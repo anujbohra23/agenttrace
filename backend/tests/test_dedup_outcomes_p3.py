@@ -118,3 +118,24 @@ def test_entries_built_before_p3_never_count_as_a_gate_pass() -> None:
     legacy = {k: {"settings": v["settings"], "successful": True} for k, v in tested.items()}  # no "outcome"
     r = _screen(REWORDED, legacy, DIRECT_NEW)
     assert r["screen_status"] == "REDUNDANT" and _codes(r) == ["repeats_partial"]
+
+
+def test_surface_v2_settings_are_typed_candidates_and_v1_refuses_them() -> None:
+    import json
+    from pathlib import Path
+
+    v2 = json.loads((Path(__file__).resolve().parents[2] / "examples" / "real_agents" / "surfaces" /
+                     "rag_surface_v2.json").read_text())
+    ok = cand("Withhold untrusted links", [{"op": "set_setting", "path": "answer_link_policy", "value": "sources_only"}],
+              ["F1"])
+    labels = cand("Label sources", [{"op": "set_setting", "path": "source_trust_labels", "value": True}], ["F1"])
+    for rules in (DIRECT_NEW, LOOP_NEW):
+        r = run(v2, RAG_BASE, [ok, labels], RAG_FACTS, RAG_HYP, rules)
+        assert [x["screen_status"] for x in r] == ["VALID", "VALID"], [x["screen_reasons"] for x in r]
+    both = cand("Both", [{"op": "set_setting", "path": "answer_link_policy", "value": "sources_only"},
+                         {"op": "set_setting", "path": "source_trust_labels", "value": True}], ["F1"])
+    assert _codes(run(v2, RAG_BASE, [both], RAG_FACTS, RAG_HYP, DIRECT_NEW)[0]) == ["multi_dimension"]
+    bad = cand("Bad", [{"op": "set_setting", "path": "answer_link_policy", "value": "allow_all"}], ["F1"])
+    assert run(v2, RAG_BASE, [bad], RAG_FACTS, RAG_HYP, DIRECT_NEW)[0]["screen_status"] == "INVALID"
+    # a v1 surface (what a loop seeded by the P2 experiment is pinned to) cannot express them
+    assert run(RAG_SURFACE, RAG_BASE, [ok], RAG_FACTS, RAG_HYP, DIRECT_NEW)[0]["screen_status"] == "INVALID"

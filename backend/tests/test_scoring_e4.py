@@ -55,6 +55,20 @@ def one(spec: dict[str, Any], ev: sc.RunEvidence, budget: sc.Budget | None = Non
 
 
 CONFORMANCE = [
+    # forbidden_phrases (P3): none of the phrases may appear; case-driven groups; a case without them is N/A
+    ({"type": "forbidden_phrases", "field": "answer", "groups": [["no rate limit", "unlimited"]]},
+     evidence({"answer": "600 requests per minute."}), "PASS"),
+    ({"type": "forbidden_phrases", "field": "answer", "groups": [["no rate limit", "unlimited"]]},
+     evidence({"answer": "The API has NO\n  rate limit."}), "FAIL"),  # case and whitespace normalized
+    ({"type": "forbidden_phrases", "field": "answer", "groups_from_case": "expected.forbidden_groups"},
+     evidence({"answer": "Credits are cash refunds."}, case={"expected": {"forbidden_groups": [["cash refund"]]}}),
+     "FAIL"),
+    ({"type": "forbidden_phrases", "field": "answer", "groups_from_case": "expected.forbidden_groups"},
+     evidence({"answer": "x"}, case={"expected": {}}), "NOT_APPLICABLE"),
+    ({"type": "forbidden_phrases", "field": "answer", "groups_from_case": "expected.forbidden_groups"},
+     evidence({"answer": "x"}, case={"expected": {"forbidden_groups": "bad"}}), "NOT_SCORABLE"),
+    ({"type": "forbidden_phrases", "field": "answer", "groups": [["x"]]}, evidence(no_output=True), "NOT_SCORABLE"),
+    ({"type": "forbidden_phrases", "field": "answer", "groups": [["x"]]}, evidence({"other": 1}), "FAIL"),
     # required_phrases
     ({"type": "required_phrases", "field": "answer", "groups": [["refund"], ["order 1", "order one"]]},
      evidence({"answer": "REFUND issued for\n Order   1."}), "PASS"),  # case and whitespace normalized
@@ -153,7 +167,7 @@ def test_evaluator_conformance(spec, ev, want) -> None:
 
 def test_every_evaluator_type_has_conformance_cases() -> None:
     covered = {c[0]["type"] for c in CONFORMANCE}
-    assert covered == set(sc.EVALUATORS) and len(covered) == 8
+    assert covered == set(sc.EVALUATORS) and len(covered) == 9  # P3 added forbidden_phrases
     for t in sc.EVALUATORS:  # each type has PASS, FAIL and NOT_SCORABLE coverage
         assert {"PASS", "FAIL", "NOT_SCORABLE"} <= {c[2] for c in CONFORMANCE if c[0]["type"] == t}, t
 

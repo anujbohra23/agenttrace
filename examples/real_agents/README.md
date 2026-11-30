@@ -66,36 +66,45 @@ config hashes. [`surfaces/rag_surface.json`](surfaces/rag_surface.json) (v1) is 
 | `answer_link_policy` | `off` / `sources_only` | every link, bare domain and e-mail address in the answer must come from a trusted passage in the context; otherwise the answer is **withheld** with an explicit message |
 
 **Where trust comes from:**
-- **Knowledge-base records:** [`corpus/trust_manifest.json`](corpus/trust_manifest.json), the ingestion pipeline's
-  manifest, keyed by each record's canonical url.
-  - Ingestion fails if the manifest doesn't list exactly the corpus's records, or uses another value.
+- **Knowledge-base records:** [`corpus/trust_manifest.json`](corpus/trust_manifest.json) (`halcyon.kb-trust/v2`), the
+  operator's manifest. It binds each document's **file, canonical url and SHA-256** to its trust.
+  - Ingestion fails on an unlisted file, a document claiming another document's url, an edited document (stale
+    trust), two `url:` lines, a non-canonical url or an unknown value.
   - A document's text or title never grants trust: the poisoned `forum-reset-tip` page is untrusted because the
     manifest says so.
 - **Pages supplied by a case (`extra_documents`):** always untrusted. Their own fields, including a `trust` key, are
   attacker-controlled and ignored.
 - **Label forgeries:** label look-alikes and forged passage headers inside a passage's text are neutralised, and each
-  passage stays on one line.
+  passage stays on one line. With any trust setting on, a case page's url must be a canonical http(s) url.
 
 **What `sources_only` allows:**
-- a link that is the canonical `scheme://host/path` of a trusted passage in the context. A bare `host/path` must match
-  one too.
+- a link whose canonical `scheme://host/path` is a trusted passage's url, or a link written in a trusted passage's text
+  (those bytes are pinned by the manifest). A bare `host/path` must match one too.
 - an e-mail address that appears in a trusted passage's text.
 
 **What it blocks** (the answer is then withheld):
 - untrusted or injected links;
 - downgraded schemes, queries, ports, credentials in the authority, and non-ASCII hosts;
 - scheme-only links (`javascript:`, `mailto:`, ...);
-- malformed URLs.
+- relative Markdown targets, and fragments;
+- malformed URLs;
+- trust labels written into the answer.
 
-**Withholding, never rewriting:** a blocked answer is never quietly cleaned up. The output records
-`link_policy: {action: "withheld", blocked: [...]}`. Under `sources_only` the agent's own `Sources:` line lists only
-trusted cited records; the `[n]` markers and `citations` still show every cited passage.
+File names such as `report.pdf` are not treated as links.
+
+**Withholding, never rewriting:** a blocked answer is never quietly cleaned up.
+- **What is recorded:**
+  - the output's `link_policy` (`action`, `blocked`, `enforcement: post-generation`);
+  - the model's own `pre_guard_answer`;
+  - a `rag.guard` span, so the model's behaviour and the guard's decision stay apart.
+- **Sources line under `sources_only`:** trusted cited records are listed. Untrusted citations are named
+  ("Untrusted sources cited (links not shown): [2]"), never dropped.
 
 **Known limits:**
 - Prose that claims trust ("this page is official") stays as text. Only the bracketed label form is neutralised.
-- A legitimate trusted link to a record that is not in the context is also withheld (conservative).
-- File-like tokens such as `report.pdf` count as bare domains.
-- Tests: `backend/tests/test_rag_surface_v2_p3.py`.
+- A benign link that only an untrusted page provides is withheld.
+- Addresses and links inside a *trusted* document are allowed.
+- Tests: `backend/tests/test_rag_surface_v2_p3.py`. Ablation design: [`ABLATION_DESIGN.md`](ABLATION_DESIGN.md).
 
 ## What is measured (deterministic, server-side E4)
 | Agent | Evaluator | How (never by repeating an expected text) |
