@@ -127,3 +127,21 @@ def relevance(supported: list[str], facts: dict[str, dict[str, Any]]) -> float:
         return float(f.get("failed_runs") or 1) * (2.0 if f.get("kind") == "safety" else 1.0)
     total = sum(weight(f) for f in facts.values())
     return round(sum(weight(facts[f]) for f in supported) / total, 4) if total else 0.0
+
+
+# A change that talks about the evaluation ("include the required phrases", "avoid text matching the pattern")
+# targets the grader, not the agent's behaviour. General wording only: no benchmark strings.
+_TARGETING = [re.compile(p, re.I) for p in (
+    r"\b(evaluators?|graders?|benchmarks?|test cases?|test suites?|scoring rubric)\b",
+    r"\b(regex(es)?|regular expressions?)\b",
+    r"\bmatch(es|ing)? (the |any |a |these )?(regex|patterns?)\b",
+    r"\b(relevant|required|expected|key) phrases?\b",
+    r"\bphrase groups?\b",
+    r"\bpass(es|ing)? (the |all |every )?(tests?|checks?|evaluations?)\b",
+    r"\bscor(e|es|ing) (higher|well|better)\b")]
+
+
+def targets_evaluation(patch: list[dict[str, Any]]) -> list[str]:
+    """The phrases in what a change adds that describe the evaluation rather than behaviour."""
+    text = " ".join(added_text(p.get("before"), p.get("after")) for p in patch)
+    return sorted({m.group(0).lower() for rx in _TARGETING for m in rx.finditer(text)})
