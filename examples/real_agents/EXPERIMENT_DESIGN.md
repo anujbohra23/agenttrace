@@ -168,9 +168,48 @@ Valid options:
 3. You approve it yourself, recorded explicitly as a single-reviewer development exception in the approval note. It
    is then not presented as an independent review.
 
+### Readiness checklist (prepared on the disposable P2 bench, nothing created or approved)
+**Registered on the bench:**
+- development dataset v2, with the content hash of `cases/rag_dev_v2.jsonl` as the server computes it;
+- suite v2;
+- gate v2: gate v1's thresholds, unchanged field for field, pinning suite v2.
+
+**Not registered anywhere:** the held-out set, and no dataset has a role.
+
+**Runner key:** a new runner key, `rag-runner-v2`, bound to `halcyon-rag-src` and `halcyon-rag`.
+- Scopes: `evaluate,ingest,read_own`, which is exactly the runner's `REQUIRED_SCOPES`.
+- Expires after 14 days.
+- Its secret is kept only in a `0600` file outside every repository.
+
+**Create the experiment, once authorized:**
+- the proposal `719e3dca…`;
+- dataset version 2;
+- gate version 2;
+- `repeats: 2` (the API default is 3);
+- `max_runs: 96`, so a repeats mistake is refused rather than run;
+- `runner_key_id` set to the new key.
+
+**Development-only exception, if you choose it.** In token mode, keys created from the CLI have no recorded person.
+The server therefore treats a *second* key held by the same person as an independent approver, and records
+`basis: "separate approver"`. That is exactly the artificial reviewer to avoid. The honest single-reviewer path keeps
+**one** principal:
+1. Create one key holding `operate`, `read` and `approve`, and use it for both creating and approving.
+2. Set `AGENTTRACE_ALLOW_SELF_APPROVAL=true` on the bench API, which requires a restart.
+3. Use that same key for the experiment approval. Its authorization record then reads `self_approval: true`,
+   `basis: "self-approval allowed by AGENTTRACE_ALLOW_SELF_APPROVAL (development)"`. The I2 proposal review has no
+   same-person check in token mode, so its note must say it, for example: *"Single-reviewer development exception:
+   the proposal author is also the reviewer. Not an independent review."*
+4. Report the result as single-reviewer evidence.
+
+Steps 1 and 2 each need your explicit authorization.
+
+**The independent path:** a second person with their own `approve` key (token mode), or two signed-in users (oidc,
+where an API key also stands for the administrator who created it).
+
 ## 6. Blockers to valid evidence
 1. **An independent reviewer**, or an explicitly recorded exception.
-2. **The runner credential:** it needs rotation, or a new key, once authorized.
+2. **No approver credential exists on the bench.** No active key holds `approve`. One must be created for whoever
+   reviews, and it must not be a second key of the operator's.
 3. **Not yet registered on the bench:** development set v2, suite v2 and gate v2.
 4. **Agent code changed after the baseline** (`extra_documents`):
    - configuration hashes are unchanged, and cases without extra documents behave identically (tested);
