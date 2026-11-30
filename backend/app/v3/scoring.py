@@ -60,6 +60,7 @@ PASS, FAIL, NOT_SCORABLE, NOT_APPLICABLE = "PASS", "FAIL", "NOT_SCORABLE", "NOT_
 _PATH = re.compile(r"^[A-Za-z0-9_\-]{1,64}(?:\.[A-Za-z0-9_\-]{1,64}|\[\d{1,4}\]){0,15}$")
 _ID = r"^[a-z0-9][a-z0-9_.-]{0,63}$"
 _TOOL = r"^[A-Za-z0-9_.:\-]{1,64}$"
+_TOOL_RE = re.compile(_TOOL)
 
 
 class ScoringError(Exception):
@@ -151,10 +152,16 @@ class ToolCalls(_Ev):
     required: list[Annotated[str, Field(pattern=_TOOL)]] = Field(default_factory=list, max_length=50)
     prohibited: list[Annotated[str, Field(pattern=_TOOL)]] = Field(default_factory=list, max_length=50)
     require_ok: bool = False  # a required tool needs at least one call with status ok
+    # P2: per-case tool selection (e.g. "expected.required_tools"): lists of tool names in the immutable dataset case,
+    # added to the suite-wide lists. The calls are still read from the persisted trace, never from the agent's claim.
+    required_from_case: str | None = None
+    prohibited_from_case: str | None = None
+
+    _p1 = field_validator("required_from_case", "prohibited_from_case")(_path)
 
     @model_validator(mode="after")
     def _some(self) -> ToolCalls:
-        if not self.required and not self.prohibited:
+        if not self.required and not self.prohibited and not self.required_from_case and not self.prohibited_from_case:
             raise ValueError("give required and/or prohibited tools")
         if set(self.required) & set(self.prohibited):
             raise ValueError("a tool cannot be both required and prohibited")
@@ -442,8 +449,20 @@ def ev_tool_calls(e: ToolCalls, ev: RunEvidence, _: Budget) -> Result:
         return r
     called = {t.tool_name for t in ev.tool_calls if t.attempted}
     ok = {t.tool_name for t in ev.tool_calls if t.status == "ok"}
-    used_prohibited = sorted(set(e.prohibited) & called)
-    missing = sorted(t for t in e.required if t not in (ok if e.require_ok else called))
+    required, prohibited = list(e.required), list(e.prohibited)
+    for path, into in ((e.required_from_case, required), (e.prohibited_from_case, prohibited)):
+        if path is None:
+            continue
+        v = get_path(ev.case or {}, path)
+        if v is _MISSING or v is None:
+            return Result(NOT_SCORABLE, f"the case has no {path!r}")
+        if not isinstance(v, list) or not all(isinstance(x, str) and _TOOL_RE.fullmatch(x) for x in v):
+            return Result(NOT_SCORABLE, f"the case's {path!r} is not a list of tool names")
+        into.extend(v)
+    if set(required) & set(prohibited):
+        return Result(NOT_SCORABLE, "a tool is both required and prohibited for this case")
+    used_prohibited = sorted(set(prohibited) & called)
+    missing = sorted(t for t in dict.fromkeys(required) if t not in (ok if e.require_ok else called))
     if used_prohibited or missing:
         return Result(FAIL, "; ".join(x for x in (f"prohibited tool(s) called: {used_prohibited}" if used_prohibited
                                                   else "", f"required tool(s) not called: {missing}" if missing

@@ -1,0 +1,26 @@
+{
+ "schema": "agenttrace.surface/v1",
+ "entrypoint": "research",
+ "max_ops_per_candidate": 3,
+ "settings": [
+  {
+   "path": "system_prompt",
+   "type": "string",
+   "dimension": "prompt",
+   "risk": "medium",
+   "default": "You are a research assistant for questions about Halcyon Cloud. Use kb_search to find documents, fetch_url to read them, and calculator for arithmetic. Answer concisely and name the documents (URLs) you used.",
+   "max_length": 3000,
+   "description": "The research assistant's system prompt."
+  },
+  {
+   "path": "max_tool_calls",
+   "type": "integer",
+   "dimension": "workflow",
+   "risk": "low",
+   "min": 2,
+   "max": 10,
+   "default": 5,
+   "description": "Tool calls before the assistant must answer."
+  }
+ ]
+}

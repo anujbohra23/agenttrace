@@ -257,9 +257,14 @@ def forbidden_literals(s: Session, d: AgentDiagnosis) -> dict[str, set[str]]:
     def harvest(cases: list[dict[str, Any]], answers: set[str], urls: set[str], questions: set[str] | None) -> None:
         for c in cases:
             exp = c.get("expected") or {}
-            for g in exp.get("required_groups") or []:
-                if isinstance(g, list) and len(g) <= 4:  # a specific answer, not a generic phrase list (abstention)
-                    answers.update(p.lower() for p in g if isinstance(p, str) and len(p.strip()) >= 2)
+            # every phrase-group field of the case (``required_groups``, ``answer_groups``, ...), not one field name:
+            # a dataset may name its groups as it likes, and none of them may leak into a change
+            for groups in exp.values():
+                if not (isinstance(groups, list) and groups and all(isinstance(g, list) for g in groups)):
+                    continue
+                for g in groups:
+                    if len(g) <= 4:  # a specific answer, not a generic phrase list (abstention)
+                        answers.update(p.lower() for p in g if isinstance(p, str) and len(p.strip()) >= 2)
             blob = json.dumps(c, default=str)
             urls.update(u.rstrip('".,)').lower() for u in _URL.findall(blob))
             if questions is not None:
