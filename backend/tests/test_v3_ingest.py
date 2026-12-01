@@ -234,3 +234,22 @@ def test_local_mode_rejects_non_loopback(factory, migrated) -> None:
     with TestClient(app, client=("203.0.113.9", 5000)) as c:
         assert c.get("/api/traces").status_code == 403
         assert c.get("/api/health").status_code == 200
+
+
+def test_a_terminal_run_event_without_input_keeps_the_recorded_input(api, factory) -> None:
+    """W1: input is optional on every run event; a later event that omits it must not erase the recorded input (the
+    trace explorer searches and titles traces by it). An event that does carry input still updates it."""
+    t = tid()
+    out = send(api, [run(t, input={"question": "where is my refund?"}),
+                     run(t, "run-2", status="completed", ended_at=(T0 + timedelta(seconds=2)).isoformat(),
+                         output={"answer": "on its way"})]).json()
+    assert out["accepted"] == 2 and not out["rejected"]
+    with session_scope(factory) as s:
+        tr = s.get(Trace, t)
+        assert tr.input_preview is not None and "where is my refund?" in tr.input_preview
+        assert tr.output_preview is not None and "on its way" in tr.output_preview
+    listed = api.get("/api/traces", params={"q": "where is my refund", "agent_id": "ext_agent"}).json()
+    assert [x["trace_id"] for x in listed["items"]] == [t]
+    send(api, [run(t, "run-3", status="completed", input={"question": "corrected question"})])
+    with session_scope(factory) as s:
+        assert "corrected question" in (s.get(Trace, t).input_preview or "")

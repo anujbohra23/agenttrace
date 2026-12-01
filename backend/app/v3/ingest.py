@@ -399,7 +399,8 @@ def _apply(s: Session, ev: Any, source: str, default_agent: str, *, trusted: boo
         tr.agent_id, tr.agent_version, tr.name = ev.agent_id, ev.agent_version, ev.name
         tr.workflow_id, tr.environment, tr.source = ev.workflow_id, ev.environment, source
         tr.started_at = ev.started_at
-        tr.input_preview = to_preview(redact_obj(ev.input), 2000)
+        if ev.input is not None:  # a later run event without input (e.g. the terminal one) keeps the recorded input
+            tr.input_preview = to_preview(redact_obj(ev.input), 2000)
         if ev.output is not None:
             tr.output_preview = to_preview(redact_obj(ev.output), 2000)
         if ev.status != "running" or tr.status == "RUNNING":
