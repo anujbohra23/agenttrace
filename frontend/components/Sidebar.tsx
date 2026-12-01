@@ -1,114 +1,183 @@
 "use client";
 
+// W0: the application navigation, desktop sidebar and mobile menu, both rendered from lib/nav.ts.
+
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, Play, Rocket, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2 } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Activity, ChevronRight, Menu, X } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { resolve, visibleSections, type Section } from "@/lib/nav";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
+import ThemeToggle from "@/components/ThemeToggle";
 import { useResource } from "@/lib/hooks";
 import { cn } from "@/lib/cn";
 
-const NAV = [
-  { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Health of all agent runs" },
-  { href: "/onboarding", label: "Get started", icon: Rocket, hint: "Connect an external agent, step by step" },
-  { href: "/agents", label: "Agents", icon: Bot, hint: "Connected agents and their capabilities" },
-  { href: "/policies", label: "Policies", icon: ShieldCheck, hint: "Behavioural policies and refund simulator" },
-  { href: "/incidents", label: "Incidents", icon: Siren, hint: "Policy violations and handoff corruption" },
-  { href: "/optimize", label: "Optimize", icon: Sparkles, hint: "Generic optimizer for adapter-backed agents" },
-  { href: "/playground", label: "Playground", icon: Play, hint: "Run the research agent" },
-  { href: "/runs", label: "Run explorer", icon: ListTree, hint: "Every recorded trace" },
-  { href: "/datasets", label: "Datasets", icon: Database, hint: "Versioned evaluation cases for external agents" },
-  { href: "/agent-evaluations", label: "Agent evaluations", icon: ClipboardCheck, hint: "Evaluations, scores and gate verdicts for external agents" },
-  { href: "/evaluations", label: "Evaluations", icon: Beaker, hint: "Score runs on a frozen dataset" },
-  { href: "/experiments", label: "Experiments", icon: FlaskConical, hint: "A/B compare configurations" },
-  { href: "/diagnoses", label: "Diagnoses", icon: Stethoscope, hint: "Why did a run fail?" },
-  { href: "/autopilot", label: "Autopilot", icon: Wand2, hint: "Investigate, improve, verify, approve" },
-  { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Versions, promotions, rollback" },
-];
-// S1.3c: shown to administrators only (the API refuses everyone else anyway)
-const ADMIN_NAV = { href: "/admin", label: "Administration", icon: UserCog, hint: "Members, invitations, API keys, audit" };
-
-// S1.4: screens that only drive the built-in demo agents (synthetic data); hidden when the deployment disables them
-const DEMO_ONLY = new Set(["/playground", "/evaluations", "/experiments", "/autopilot", "/optimize", "/configurations"]);
-
-function useNav() {
+function useSections(): Section[] {
   const { can, me } = useAuth();
-  const demo = me?.features?.demo_agents !== false;
-  const nav = demo ? NAV : NAV.filter((n) => !DEMO_ONLY.has(n.href));
-  return can("admin") ? [...nav, ADMIN_NAV] : nav;
+  return visibleSections({ demo: me?.features?.demo_agents !== false, admin: can("admin") });
+}
+
+function useChromeHidden(): boolean {
+  const path = usePathname();
+  const { me } = useAuth();
+  return path === "/signin" || (me?.mode === "oidc" && !me.authenticated); // nothing to navigate to before sign-in
 }
 
 function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
   return (
     <div className="flex items-center gap-2 text-[11px] text-muted">
-      <span className={cn("h-1.5 w-1.5 rounded-full", ok === undefined ? "bg-faint" : ok ? "bg-ok" : "bg-bad")} />
+      <span aria-hidden className={cn("h-1.5 w-1.5 rounded-full", ok === undefined ? "bg-faint" : ok ? "bg-ok" : "bg-bad")} />
       {label}
     </div>
   );
 }
 
+function Brand() {
+  return (
+    <Link href="/" className="flex items-center gap-2 rounded-lg px-2">
+      <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2">
+        <Activity className="h-4 w-4 text-on-accent" aria-hidden />
+      </div>
+      <div>
+        <div className="text-sm font-semibold leading-tight">AgentTrace</div>
+        <div className="text-[11px] leading-tight text-faint">observe · evaluate · improve</div>
+      </div>
+    </Link>
+  );
+}
+
+/** The grouped links. The legacy group is collapsed unless the current page is in it. */
+export function NavLinks({ sections, path, onNavigate }: { sections: Section[]; path: string; onNavigate?: () => void }) {
+  const current = resolve(path).item?.href ?? null;
+  const inLegacy = sections.some((s) => s.id === "legacy" && s.items.some((i) => i.href === current));
+  const [legacyOpen, setLegacyOpen] = useState(inLegacy);
+  useEffect(() => { if (inLegacy) setLegacyOpen(true); }, [inLegacy]);
+  const baseId = useId();
+  return (
+    <div className="flex flex-col gap-4">
+      {sections.map((s) => {
+        const legacy = s.id === "legacy";
+        const open = !legacy || legacyOpen;
+        const headingId = `${baseId}-${s.id}`;
+        return (
+          <div key={s.id} role="group" aria-labelledby={headingId}>
+            {legacy ? (
+              <button type="button" id={headingId} aria-expanded={open} aria-controls={`${headingId}-list`}
+                onClick={() => setLegacyOpen((o) => !o)}
+                className="mb-1 flex w-full items-center gap-1 rounded-md px-2.5 text-left text-[11px] font-medium uppercase tracking-wide text-faint hover:text-muted">
+                <ChevronRight aria-hidden className={cn("h-3 w-3 transition-transform", open && "rotate-90")} />{s.label}
+              </button>
+            ) : (
+              <div id={headingId} className="mb-1 px-2.5 text-[11px] font-medium uppercase tracking-wide text-faint">{s.label}</div>
+            )}
+            {open && (
+              <ul id={`${headingId}-list`} className="flex flex-col gap-0.5">
+                {s.items.map(({ href, label, icon: Icon, hint }) => {
+                  const active = href === current;
+                  return (
+                    <li key={href}>
+                      <Link href={href} title={hint} aria-current={active ? "page" : undefined} onClick={onNavigate}
+                        className={cn("group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors",
+                          active ? "bg-panel-2 font-medium text-fg" : "text-muted hover:bg-panel-2/60 hover:text-fg")}>
+                        <Icon aria-hidden className={cn("h-4 w-4", active ? "text-accent" : "text-faint group-hover:text-muted")} />
+                        <span>{label}</span>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function SystemStatus() {
+  const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
+  const c = ready.data?.checks;
+  return (
+    <div className="space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5" aria-label="System status">
+      <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">System</div>
+      {ready.error ? <Dot ok={false} label="API unreachable" /> : <>
+        <Dot ok={c?.database?.ok} label="PostgreSQL" />
+        <Dot ok={c?.llm_provider?.ok} label={c?.llm_provider?.ok ? `Ollama · ${c.llm_provider.default_model ?? ""}` : "Ollama offline"} />
+        <Dot ok={c?.retrieval_models?.ok} label={`Retrieval models · ${c?.retrieval_models?.state ?? "…"}`} />
+        <Dot ok={c?.worker?.ok} label="Background worker" />
+      </>}
+    </div>
+  );
+}
+
+/** Mobile: a top bar with a menu button that opens the same navigation as a modal drawer. */
 export function MobileNav() {
   const path = usePathname();
-  const { me } = useAuth();
-  const nav = useNav();
-  if (path === "/signin" || (me?.mode === "oidc" && !me.authenticated)) return null;
+  const sections = useSections();
+  const hidden = useChromeHidden();
+  const [open, setOpen] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const title = resolve(path).title;
+
+  useEffect(() => { setOpen(false); }, [path]);
+  useEffect(() => {
+    if (!open) return;
+    closeRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setOpen(false); toggleRef.current?.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open]);
+
+  if (hidden) return null;
+  const close = () => { setOpen(false); toggleRef.current?.focus(); };
   return (
-    <nav aria-label="Main" className="sticky top-0 z-10 flex gap-1 overflow-x-auto border-b border-line bg-panel/95 px-3 py-2 backdrop-blur md:hidden">
-      {nav.map(({ href, label, icon: Icon }) => {
-        const active = href === "/" ? path === "/" : path.startsWith(href);
-        return <Link key={href} href={href} className={cn("flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs", active ? "bg-panel-2 text-fg" : "text-muted")}><Icon className="h-3.5 w-3.5" />{label}</Link>;
-      })}
-    </nav>
+    <div className="md:hidden">
+      <div className="sticky top-0 z-20 flex h-12 items-center gap-2 border-b border-line bg-panel/95 px-3 backdrop-blur">
+        <button ref={toggleRef} type="button" aria-label="Open navigation" aria-expanded={open} aria-controls="mobile-nav"
+          onClick={() => setOpen(true)} className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-panel-2 hover:text-fg">
+          <Menu className="h-5 w-5" aria-hidden />
+        </button>
+        <div className="min-w-0 truncate text-sm font-medium">{title}</div>
+      </div>
+      {open && (
+        <div className="fixed inset-0 z-40 flex" role="dialog" aria-modal="true" aria-label="Navigation" id="mobile-nav">
+          <div className="flex h-full w-72 max-w-[85vw] flex-col gap-4 overflow-y-auto border-r border-line bg-panel px-3 py-4">
+            <div className="flex items-center justify-between">
+              <Brand />
+              <button ref={closeRef} type="button" aria-label="Close navigation" onClick={close}
+                className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-panel-2 hover:text-fg">
+                <X className="h-5 w-5" aria-hidden />
+              </button>
+            </div>
+            <nav aria-label="Main"><NavLinks sections={sections} path={path} onNavigate={() => setOpen(false)} /></nav>
+            <div className="mt-auto space-y-2"><ThemeToggle /><DevModeBadge /><UserMenu /></div>
+          </div>
+          <button type="button" aria-label="Close navigation" tabIndex={-1} onClick={close} className="flex-1 bg-black/50" />
+        </div>
+      )}
+    </div>
   );
 }
 
 export default function Sidebar() {
   const path = usePathname();
-  const { me } = useAuth();
-  const signedOut = me?.mode === "oidc" && !me.authenticated;
-  if (path === "/signin" || signedOut) return null; // nothing to navigate to before sign-in
-  return <SidebarNav path={path} />;
-}
-
-function SidebarNav({ path }: { path: string }) {
-  const nav = useNav();
-  const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
-  const c = ready.data?.checks;
+  const sections = useSections();
+  const hidden = useChromeHidden();
+  if (hidden) return null;
   return (
-    <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-line bg-panel/60 px-3 py-4 md:flex">
-      <Link href="/" className="mb-6 flex items-center gap-2 px-2">
-        <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-accent to-accent-2"><Activity className="h-4 w-4 text-[#0b0d12]" /></div>
-        <div>
-          <div className="text-sm font-semibold leading-tight">AgentTrace</div>
-          <div className="text-[11px] leading-tight text-faint">observe · evaluate · diagnose</div>
-        </div>
-      </Link>
-      <nav className="flex flex-col gap-0.5" aria-label="Main">
-        {nav.map(({ href, label, icon: Icon, hint }) => {
-          const active = href === "/" ? path === "/" : path.startsWith(href);
-          return (
-            <Link key={href} href={href} title={hint}
-              className={cn("group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors",
-                active ? "bg-panel-2 text-fg" : "text-muted hover:bg-panel-2/60 hover:text-fg")}>
-              <Icon className={cn("h-4 w-4", active ? "text-accent" : "text-faint group-hover:text-muted")} />
-              <span>{label}</span>
-            </Link>
-          );
-        })}
-      </nav>
+    <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col gap-4 overflow-y-auto border-r border-line bg-panel/60 px-3 py-4 md:flex">
+      <Brand />
+      <nav aria-label="Main"><NavLinks sections={sections} path={path} /></nav>
       <div className="mt-auto space-y-2">
+        <ThemeToggle />
         <DevModeBadge />
         <UserMenu />
-      </div>
-      <div className="mt-2 space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5">
-        <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">System</div>
-        {ready.error ? <Dot ok={false} label="API unreachable" /> : <>
-          <Dot ok={c?.database.ok} label="PostgreSQL" />
-          <Dot ok={c?.llm_provider.ok} label={c?.llm_provider.ok ? `Ollama · ${c.llm_provider.default_model ?? ""}` : "Ollama offline"} />
-          <Dot ok={c?.retrieval_models.ok} label={`Retrieval models · ${c?.retrieval_models.state ?? "…"}`} />
-          <Dot ok={c?.worker.ok} label="Background worker" />
-        </>}
+        <SystemStatus />
       </div>
     </aside>
   );

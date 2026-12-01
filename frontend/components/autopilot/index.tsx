@@ -118,13 +118,13 @@ export function ParetoChart({ pareto, recommendedId }: { pareto: Pareto; recomme
     <div>
       <ResponsiveContainer width="100%" height={260}>
         <ScatterChart margin={{ left: 0, right: 16, top: 12, bottom: 16 }}>
-          <CartesianGrid stroke="#232836" />
-          <XAxis type="number" dataKey="x" name="latency" unit="s" stroke="#5c6478" fontSize={11} tickLine={false}
-            label={{ value: basis, position: "insideBottom", offset: -8, fill: "#8b93a7", fontSize: 11 }} />
-          <YAxis type="number" dataKey="y" name="success" domain={[0, 1]} stroke="#5c6478" fontSize={11} tickLine={false}
+          <CartesianGrid stroke="var(--color-line)" />
+          <XAxis type="number" dataKey="x" name="latency" unit="s" stroke="var(--color-faint)" fontSize={11} tickLine={false}
+            label={{ value: basis, position: "insideBottom", offset: -8, fill: "var(--color-muted)", fontSize: 11 }} />
+          <YAxis type="number" dataKey="y" name="success" domain={[0, 1]} stroke="var(--color-faint)" fontSize={11} tickLine={false}
             tickFormatter={(v) => `${Math.round(v * 100)}%`} />
           <ZAxis range={[90, 90]} />
-          <Tooltip cursor={{ strokeDasharray: "3 3" }} contentStyle={{ background: "#171b24", border: "1px solid #2e3445", borderRadius: 8, fontSize: 12 }}
+          <Tooltip cursor={{ strokeDasharray: "3 3" }} contentStyle={{ background: "var(--color-panel-2)", border: "1px solid var(--color-line-2)", borderRadius: 8, fontSize: 12 }}
             formatter={(v: number, n: string) => (n === "success" ? pct(v, 0) : `${num(v, 1)} s`)}
             labelFormatter={() => ""} content={({ payload }) => {
               const p = payload?.[0]?.payload as (typeof pts)[number] | undefined;
@@ -134,7 +134,7 @@ export function ParetoChart({ pareto, recommendedId }: { pareto: Pareto; recomme
                 <div className={p.nd ? "text-ok" : "text-faint"}>{p.nd ? "non-dominated" : "dominated"}{p.id === recommendedId ? " · recommended" : ""}</div></div>;
             }} />
           <Legend wrapperStyle={{ fontSize: 11 }} verticalAlign="top" />
-          <Scatter name="Baseline" data={base} fill="#8b93a7" isAnimationActive={false} />
+          <Scatter name="Baseline" data={base} fill="var(--color-muted)" isAnimationActive={false} />
           <Scatter name="Candidates" data={cands} fill={SERIES.baseline} isAnimationActive={false} />
         </ScatterChart>
       </ResponsiveContainer>

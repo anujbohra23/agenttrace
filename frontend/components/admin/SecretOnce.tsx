@@ -43,7 +43,7 @@ export function SecretOnce({ secret, keyName, onClose }: { secret: string; keyNa
         </label>
         <div className="mt-4 flex justify-end">
           <button type="button" onClick={onClose} disabled={!stored}
-                  className="inline-flex h-9 items-center rounded-lg bg-accent px-3.5 text-sm font-medium text-[#0b0d12] disabled:opacity-50">
+                  className="inline-flex h-9 items-center rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent disabled:opacity-50">
             Done
           </button>
         </div>

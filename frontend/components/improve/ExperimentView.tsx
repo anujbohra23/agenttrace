@@ -6,7 +6,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th } from "@/components/ui";
+import { ApprovalBadge, Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th, type Tone } from "@/components/ui";
+import { statusToneOf } from "@/lib/status";
 import { EvidenceBar, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { LoopStart } from "@/components/improve/LoopStart";
 import { ValidationStart } from "@/components/improve/ReleaseViews";
@@ -19,8 +20,9 @@ const show = (v: unknown) => (v === undefined || v === null ? "(unset)" : typeof
 const pct = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`);
 const signed = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(3)}`);
 
-export function statusTone(s: string): "ok" | "bad" | "warn" | "info" | "neutral" {
-  return s === "COMPLETED" ? "ok" : s === "FAILED" ? "bad" : s === "RUNNING" ? "info" : s === "CANCELLED" ? "neutral" : "warn";
+/** Execution status of an experiment, in the shared status vocabulary (lib/status.ts). */
+export function statusTone(s: string): Tone {
+  return statusToneOf(s);
 }
 
 export function MeasuredBadge({ outcome }: { outcome: MeasuredOutcome | null }) {
@@ -84,7 +86,8 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
             ["Origin", <Badge key="o" tone={origin.tone}>{origin.text}</Badge>],
             ["1. Proposal approved by", x.proposal.approved_by],
             ["2. Experiment approved by", x.authorization ? <span key="a">{x.authorization.experiment.approved_by}
-              {x.authorization.experiment.self_approval && <Badge tone="warn" className="ml-1" title={x.authorization.experiment.basis}>self-approval (development)</Badge>}
+              {" "}<ApprovalBadge approvedBy={x.authorization.experiment.approved_by} selfApproval={x.authorization.experiment.self_approval}
+                basis={x.authorization.experiment.basis} />
               <span className="text-xs text-muted"> · {x.authorization.experiment.basis}</span></span> : "not yet approved"],
           ]} />
           <div className="flex flex-wrap gap-2">
