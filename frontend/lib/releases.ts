@@ -72,12 +72,15 @@ export const releasesApi = {
   validations: (sourceExperimentId: string) =>
     api.get<{ items: Validation[] }>(`/v3/heldout-validations?source_experiment_id=${e(sourceExperimentId)}`),
   validation: (id: string) => api.get<Validation>(`/v3/heldout-validations/${e(id)}`),
+  /** W0: decision records only (most recent first); never held-out cases. */
+  recentValidations: () => api.get<{ items: Validation[] }>("/v3/heldout-validations"),
   cancelValidation: (id: string, note?: string) => api.post<Validation>(`/v3/heldout-validations/${e(id)}/cancel`, { note }),
   propose: (validationId: string, idempotencyKey: string) =>
     api.post<ReleaseProposal>("/v3/release-proposals", { validation_id: validationId, idempotency_key: idempotencyKey }),
   proposals: (validationId: string) =>
     api.get<{ items: ReleaseProposal[] }>(`/v3/release-proposals?validation_id=${e(validationId)}`),
   proposal: (id: string) => api.get<ReleaseProposal>(`/v3/release-proposals/${e(id)}`),
+  recentProposals: () => api.get<{ items: ReleaseProposal[] }>("/v3/release-proposals"),
   review: (id: string, decision: "approve" | "reject", note?: string) =>
     api.post<ReleaseProposal>(`/v3/release-proposals/${e(id)}/${decision}`, { note }),
   released: (id: string, configHash: string, note?: string) =>

@@ -44,7 +44,7 @@ export default function SpanTree({ spans, totalMs, selected, onSelect, running }
   const ticks = [0, 0.25, 0.5, 0.75, 1];
 
   return (
-    <div className="text-sm" role="tree" aria-label="Span hierarchy and timeline">
+    <div className="overflow-x-auto text-sm" role="tree" aria-label="Span hierarchy and timeline">
       <div className="grid grid-cols-[minmax(240px,1fr)_minmax(200px,1.3fr)] border-b border-line px-3 py-2 text-[11px] text-faint">
         <div>Span</div>
         <div className="relative h-4">

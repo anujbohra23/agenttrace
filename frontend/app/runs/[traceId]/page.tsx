@@ -74,7 +74,10 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
             {t.experiment_id && <Link href={`/experiments/${t.experiment_id}`}><Badge tone="accent">part of an experiment</Badge></Link>}
             {t.eval_run_id && <Link href={`/evaluations/${t.eval_run_id}`}><Badge tone="accent">part of an evaluation run</Badge></Link>}
           </div>
-          <h1 className="mt-1.5 text-xl font-semibold leading-snug tracking-tight">{t.input_preview}</h1>
+          {/* W0: a trace without a recorded input (e.g. some SDK runs) still gets a page heading */}
+          <h1 className="mt-1.5 text-xl font-semibold leading-snug tracking-tight">
+            {t.input_preview || <span className="text-muted">{t.name || "Trace"} · no recorded input</span>}
+          </h1>
         </div>
         <div className="flex items-center gap-2">
           {t.evaluation && <OutcomeBadge passed={t.evaluation.passed} correctness={t.evaluation.correctness} />}

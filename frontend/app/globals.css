@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* W0: design tokens. Dark is the default theme and the existing visual identity. Light is selected explicitly
+   (data-theme="light") or by the system preference when the user chose "system" (no data-theme attribute).
+   Utilities reference these variables (bg-bg, text-muted, border-line…), so both themes share every component.
+   tests/unit/theme.test.ts checks text contrast for each theme against WCAG AA. */
 @theme {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
@@ -10,13 +14,56 @@
   --color-line-2: #2e3445;
   --color-fg: #e6e8ee;
   --color-muted: #8b93a7;
-  --color-faint: #5c6478;
+  --color-faint: #7f879c;
   --color-accent: #7c8cff;
   --color-accent-2: #a78bfa;
+  --color-on-accent: #0b0d12;
   --color-ok: #34d399;
   --color-bad: #f87171;
   --color-warn: #fbbf24;
   --color-info: #60a5fa;
+}
+
+:root { color-scheme: dark; }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #f6f7f9;
+  --color-panel: #ffffff;
+  --color-panel-2: #eef0f4;
+  --color-line: #dfe3ea;
+  --color-line-2: #c9cfda;
+  --color-fg: #151821;
+  --color-muted: #4a5266;
+  --color-faint: #5f677a;
+  --color-accent: #4553d1;
+  --color-accent-2: #7046d6;
+  --color-on-accent: #ffffff;
+  --color-ok: #0b7a50;
+  --color-bad: #c22f2f;
+  --color-warn: #8a5a00;
+  --color-info: #1d64c4;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --color-bg: #f6f7f9;
+    --color-panel: #ffffff;
+    --color-panel-2: #eef0f4;
+    --color-line: #dfe3ea;
+    --color-line-2: #c9cfda;
+    --color-fg: #151821;
+    --color-muted: #4a5266;
+    --color-faint: #5f677a;
+    --color-accent: #4553d1;
+    --color-accent-2: #7046d6;
+    --color-on-accent: #ffffff;
+    --color-ok: #0b7a50;
+    --color-bad: #c22f2f;
+    --color-warn: #8a5a00;
+    --color-info: #1d64c4;
+  }
 }
 
 html, body { background: var(--color-bg); color: var(--color-fg); }
@@ -25,4 +72,13 @@ body { font-feature-settings: "cv11", "ss01"; }
 ::selection { background: color-mix(in oklab, var(--color-accent) 35%, transparent); }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
 
+/* W0: grid children never force the page wider than the viewport (wide tables scroll inside their card). */
+.grid > * { min-width: 0; }
+main pre { max-width: 100%; overflow-x: auto; }
+main h1, main h2, main h3 { overflow-wrap: anywhere; }
+
 .prose-preview { white-space: pre-wrap; word-break: break-word; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

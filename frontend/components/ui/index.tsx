@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
-import { AlertTriangle, Check, CheckCircle2, CircleDashed, Copy, Info, Loader2, XCircle, Clock } from "lucide-react";
+import { AlertTriangle, Ban, Check, CheckCircle2, CircleDashed, CircleSlash, Copy, HelpCircle, Info, Loader2, ShieldAlert, ShieldCheck, ThumbsUp, XCircle } from "lucide-react";
+import { KIND_TONE, statusKind, statusText, type StatusKind, type Tone } from "@/lib/status";
 import { cn } from "@/lib/cn";
 import { label } from "@/lib/format";
 import { useAuth, type Scope } from "@/lib/auth";
@@ -13,12 +14,12 @@ export function Card({ className, children, ...rest }: { className?: string; chi
 
 export function CardHeader({ title, subtitle, right, className }: { title: ReactNode; subtitle?: ReactNode; right?: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex items-start justify-between gap-4 border-b border-line px-5 py-3.5", className)}>
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-line px-5 py-3.5", className)}>
       <div className="min-w-0">
         <h3 className="text-sm font-semibold text-fg">{title}</h3>
         {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
       </div>
-      {right && <div className="flex shrink-0 items-center gap-2">{right}</div>}
+      {right && <div className="flex max-w-full flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
 }
@@ -36,7 +37,6 @@ export function PageHeader({ title, description, right, eyebrow }: { title: stri
   );
 }
 
-type Tone = "neutral" | "ok" | "bad" | "warn" | "info" | "accent" | "violet";
 const TONES: Record<Tone, string> = {
   neutral: "border-line-2 bg-panel-2 text-muted",
   ok: "border-ok/30 bg-ok/10 text-ok",
@@ -47,32 +47,57 @@ const TONES: Record<Tone, string> = {
   violet: "border-accent-2/30 bg-accent-2/10 text-accent-2",
 };
 
-export function Badge({ tone = "neutral", children, className, title }: { tone?: Tone; children: ReactNode; className?: string; title?: string }) {
+export function Badge({ tone = "neutral", children, className, title, ...rest }: { tone?: Tone; children: ReactNode; className?: string; title?: string } & Omit<React.HTMLAttributes<HTMLSpanElement>, "title" | "className">) {
   return (
-    <span title={title} className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium", TONES[tone], className)}>
+    <span {...rest} title={title} className={cn("inline-flex items-center gap-1 whitespace-nowrap rounded-md border px-1.5 py-0.5 text-[11px] font-medium", TONES[tone], className)}>
       {children}
     </span>
   );
 }
 
+export type { Tone };
+
+/** W0: the shared status vocabulary (lib/status.ts). Kept under this name for existing callers. */
 export function statusTone(s: string | null | undefined): Tone {
-  if (s === "COMPLETED" || s === "OK") return "ok";
-  if (s === "FAILED" || s === "ERROR" || s === "TIMED_OUT") return "bad";
-  if (s === "RUNNING") return "info";
-  return "neutral";
+  return KIND_TONE[statusKind(s)];
 }
 
-export function StatusBadge({ status, className }: { status: string | null | undefined; className?: string }) {
-  const Icon = status === "COMPLETED" || status === "OK" ? CheckCircle2
-    : status === "FAILED" || status === "ERROR" ? XCircle
-    : status === "TIMED_OUT" ? Clock
-    : status === "RUNNING" ? Loader2 : CircleDashed;
-  const text = status === "TIMED_OUT" ? "Timed out" : status ? status[0] + status.slice(1).toLowerCase() : "—";
+const KIND_ICON: Record<StatusKind, typeof CheckCircle2> = {
+  draft: CircleDashed, approved: ThumbsUp, running: Loader2, completed: CheckCircle2, failed: XCircle,
+  inconclusive: HelpCircle, ineligible: Ban, cancelled: CircleSlash, unknown: CircleDashed,
+};
+
+/** Any lifecycle or outcome status: the server's value as text, colour and icon from its kind. */
+export function StatusBadge({ status, className, title }: { status: string | null | undefined; className?: string; title?: string }) {
+  const kind = statusKind(status);
+  const Icon = KIND_ICON[kind];
   return (
-    <Badge tone={statusTone(status)} className={className}>
-      <Icon className={cn("h-3 w-3", status === "RUNNING" && "animate-spin")} aria-hidden />
-      {text}
+    <Badge tone={KIND_TONE[kind]} className={className} title={title}>
+      <Icon className={cn("h-3 w-3", kind === "running" && "animate-spin")} aria-hidden />
+      <span data-status-kind={kind}>{statusText(status)}</span>
     </Badge>
+  );
+}
+
+/** W0: who authorized something. A self-approval under the development exception is never shown as independent. */
+export function ApprovalBadge({ approvedBy, selfApproval, basis }: { approvedBy: string | null | undefined; selfApproval: boolean; basis?: string }) {
+  if (!approvedBy) return <Badge tone="neutral"><CircleDashed className="h-3 w-3" aria-hidden />not approved</Badge>;
+  return selfApproval
+    ? <Badge tone="warn" title={basis ?? "Approved by its own creator under the development exception"} data-approval="self">
+        <ShieldAlert className="h-3 w-3" aria-hidden />self-approved · development exception</Badge>
+    : <Badge tone="ok" title={basis ?? "Approved by a principal other than the creator"} data-approval="independent">
+        <ShieldCheck className="h-3 w-3" aria-hidden />independent approval</Badge>;
+}
+
+/** W0: text that came from an agent, a trace or a retrieved document. Rendered as plain text only: React escapes it,
+ *  nothing is parsed as HTML and URLs inside it are never turned into links. */
+export function UntrustedText({ text, label: l = "Untrusted content", maxH = "max-h-64" }: { text: string | null | undefined; label?: string; maxH?: string }) {
+  if (text === null || text === undefined || text === "") return null;
+  return (
+    <figure data-untrusted="true">
+      <figcaption className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">{l} · shown as text; links are not clickable</figcaption>
+      <pre className={cn("prose-preview overflow-auto rounded-lg border border-line bg-bg px-3 py-2 font-mono text-[11.5px] leading-relaxed text-muted", maxH)}>{text}</pre>
+    </figure>
   );
 }
 
@@ -99,7 +124,7 @@ export function Button({ children, onClick, disabled, variant = "primary", size 
     title = denied;
   }
   const v = {
-    primary: "bg-accent text-[#0b0d12] hover:bg-accent/90 border-transparent",
+    primary: "bg-accent text-on-accent hover:bg-accent/90 border-transparent",
     secondary: "bg-panel-2 text-fg hover:bg-line border-line-2",
     ghost: "bg-transparent text-muted hover:text-fg hover:bg-panel-2 border-transparent",
     danger: "bg-bad/15 text-bad hover:bg-bad/25 border-bad/30",
@@ -115,7 +140,7 @@ export function Button({ children, onClick, disabled, variant = "primary", size 
 }
 
 export function ButtonLink({ href, children, variant = "secondary", size = "md" }: { href: string; children: ReactNode; variant?: "primary" | "secondary" | "ghost"; size?: "sm" | "md" }) {
-  const v = { primary: "bg-accent text-[#0b0d12] hover:bg-accent/90 border-transparent", secondary: "bg-panel-2 text-fg hover:bg-line border-line-2", ghost: "text-muted hover:text-fg border-transparent" }[variant];
+  const v = { primary: "bg-accent text-on-accent hover:bg-accent/90 border-transparent", secondary: "bg-panel-2 text-fg hover:bg-line border-line-2", ghost: "text-muted hover:text-fg border-transparent" }[variant];
   return <Link href={href} className={cn("inline-flex items-center gap-1.5 rounded-lg border font-medium transition-colors", size === "sm" ? "h-7 px-2.5 text-xs" : "h-9 px-3.5 text-sm", v)}>{children}</Link>;
 }
 

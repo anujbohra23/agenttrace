@@ -48,7 +48,7 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
           <Select label="Status" value={filters.status ?? ""} onChange={(v) => set("status", v)} className="w-36" options={[
             { value: "", label: "Any" }, { value: "running", label: "running" }, { value: "completed", label: "completed" },
             { value: "incomplete", label: "incomplete" }, { value: "abandoned", label: "abandoned" }]} />
-          <form className="flex items-end gap-2" onSubmit={(e) => { e.preventDefault(); set("sha", sha.trim()); set("pr", pr.trim()); }}>
+          <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); set("sha", sha.trim()); set("pr", pr.trim()); }}>
             <label className="text-xs text-muted">Commit<input aria-label="Filter by commit" value={sha} onChange={(e) => setSha(e.target.value)} className={`${input} mt-1 block w-32`} placeholder="sha prefix" /></label>
             <label className="text-xs text-muted">PR<input aria-label="Filter by pull request" value={pr} onChange={(e) => setPr(e.target.value)} className={`${input} mt-1 block w-20`} inputMode="numeric" /></label>
             <button type="submit" className="h-9 rounded-lg border border-line-2 px-3 text-sm">Filter</button>
@@ -59,7 +59,7 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
       {list.error ? <div className="p-4"><ErrorBox error={list.error} onRetry={list.reload} /></div>
         : !list.data ? <LoadingBlock /> : list.data.items.length === 0 ? <Empty title="No evaluations match">Runners create evaluations with <code>--dataset</code>. New here?{" "}
           <a className="underline" href="/onboarding">Get started</a> connects an agent and runs a first evaluation.</Empty> : (
-        <table className="w-full" data-testid="evaluations-table">
+        <div className="overflow-x-auto"><table className="w-full" data-testid="evaluations-table">
           <thead><tr><Th>Evaluation</Th><Th>Agent</Th><Th>Dataset</Th><Th>Execution</Th><Th>Evidence</Th><Th>Git</Th><Th>Runner</Th><Th>Created</Th></tr></thead>
           <tbody>{list.data.items.map((ev) => (
             <tr key={ev.id} className="border-t border-line" data-testid={`evaluation-${ev.id}`}>
@@ -73,7 +73,7 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
               <Td className="text-xs">{ev.runner.key_name}</Td>
               <Td className="text-xs text-muted">{ago(ev.created_at)}</Td>
             </tr>))}</tbody>
-        </table>)}
+        </table></div>)}
     </Card>
   );
 }
@@ -85,7 +85,7 @@ function Verdicts() {
       <CardHeader title="Verdicts" subtitle={<>Decided by AgentTrace under a versioned gate <Prov kind="server" /></>} />
       {list.error ? <div className="p-4"><ErrorBox error={list.error} /></div> : !list.data ? <LoadingBlock /> :
         list.data.items.length === 0 ? <Empty title="No verdicts yet" /> : (
-        <table className="w-full" data-testid="verdicts-table">
+        <div className="overflow-x-auto"><table className="w-full" data-testid="verdicts-table">
           <thead><tr><Th>Verdict</Th><Th>Gate</Th><Th>Baseline</Th><Th>Candidate</Th><Th>Pass rate (base → cand)</Th><Th>Decided</Th></tr></thead>
           <tbody>{list.data.items.map((v) => (
             <tr key={v.id} className="border-t border-line">
@@ -96,7 +96,7 @@ function Verdicts() {
               <Td className="text-xs">{rate(v.summary?.baseline?.pass_rate)} → {rate(v.summary?.candidate?.pass_rate)}</Td>
               <Td className="text-xs text-muted">{ago(v.created_at)}</Td>
             </tr>))}</tbody>
-        </table>)}
+        </table></div>)}
     </Card>
   );
 }

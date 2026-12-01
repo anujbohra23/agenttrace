@@ -48,7 +48,7 @@ function SideBySide({ d }: { d: VerdictRecord }) {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card><CardHeader title="Baseline vs candidate" subtitle={<>Per side, from the server scorings <Prov kind="server" /></>} />
-        <table className="w-full text-sm" data-testid="side-by-side"><thead><tr><Th /><Th>Baseline · {m.baseline.config}</Th><Th>Candidate · {m.candidate.config}</Th></tr></thead>
+        <div className="overflow-x-auto"><table className="w-full text-sm" data-testid="side-by-side"><thead><tr><Th /><Th>Baseline · {m.baseline.config}</Th><Th>Candidate · {m.candidate.config}</Th></tr></thead>
           <tbody>
             {row("Execution", (s) => s.evaluation_status)}
             {row("Pass rate (per case)", (s) => rate(s.pass_rate))}
@@ -59,7 +59,7 @@ function SideBySide({ d }: { d: VerdictRecord }) {
             {row("Verified, not scorable", (s) => s.verified_not_scorable)}
             {row("Safety-failure cases", (s) => s.safety_failure_cases.length ? <span className="text-bad">{s.safety_failure_cases.join(", ")}</span> : "none")}
             {row("Flaky cases", (s) => s.flaky_cases.length ? s.flaky_cases.join(", ") : "none")}
-          </tbody></table></Card>
+          </tbody></table></div></Card>
       <Card><CardHeader title="Comparison" subtitle="Cases are the unit; repeats are aggregated per case first" />
         <div className="px-4 pb-4" data-testid="comparison"><KV items={[
           ["Paired cases", c.paired_cases], ["Unpaired cases", c.unpaired_cases.length ? c.unpaired_cases.join(", ") : "none"],
@@ -94,7 +94,7 @@ function Cases({ id }: { id: string }) {
       <CardHeader title="Cases" subtitle="Each repeat links to its trace; hover for every evaluator's result"
         right={<Tabs value={only} onChange={setOnly} tabs={FILTERS} />} />
       {cases.error ? <div className="p-4"><ErrorBox error={cases.error} /></div> : !cases.data ? <LoadingBlock /> : cases.data.cases.length === 0 ? <Empty title="No cases match this filter" /> : (
-        <table className="w-full" data-testid="cases-table">
+        <div className="overflow-x-auto"><table className="w-full" data-testid="cases-table">
           <thead><tr><Th>Case</Th><Th>Change</Th><Th>Baseline</Th><Th>Candidate</Th><Th>Flags</Th><Th /></tr></thead>
           <tbody>{cases.data.cases.map((c) => (<Fragment key={c.case_id}>
             <tr className="border-t border-line" data-testid={`case-${c.case_id}`}>
@@ -116,7 +116,7 @@ function Cases({ id }: { id: string }) {
                     <ul>{r.results.map((x) => <li key={x.id}><b>{x.id}</b> <span className="text-muted">({x.kind})</span> {x.outcome}: {x.reason}</li>)}</ul>
                   </div>))}</div>))}</div></Td></tr>}
           </Fragment>))}</tbody>
-        </table>)}
+        </table></div>)}
     </Card>
   );
 }

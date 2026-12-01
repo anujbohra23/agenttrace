@@ -150,6 +150,8 @@ export const experimentsApi = {
   create: (b: { proposal_id: string; gate_id: string; repeats?: number; idempotency_key: string }) =>
     api.post<Experiment>("/v3/improvement-experiments", b),
   get: (id: string) => api.get<Experiment>(`/v3/improvement-experiments/${e(id)}`),
+  /** W0: most recent first, across agents (the server applies source visibility). */
+  recent: (limit = 25) => api.get<{ items: Experiment[] }>(`/v3/improvement-experiments?limit=${limit}`),
   approve: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/approve`, { note }),
   cancel: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/cancel`, { note }),
 };
@@ -211,6 +213,8 @@ export const loopsApi = {
     api.post<Loop>("/v3/improvement-loops", b),
   bySeed: (seedId: string) => api.get<{ items: LoopListItem[] }>(`/v3/improvement-loops?seed_experiment_id=${e(seedId)}`),
   get: (id: string) => api.get<Loop>(`/v3/improvement-loops/${e(id)}`),
+  /** W0: most recent first, across agents (the server applies source visibility). */
+  recent: (limit = 25) => api.get<{ items: (LoopListItem & { agent_id: string })[] }>(`/v3/improvement-loops?limit=${limit}`),
   feedback: (id: string, index: number) =>
     api.get<{ loop_id: string; iteration: number; feedback_version: string | null; feedback_hash: string | null;
       source_experiment_ids: string[]; feedback: Record<string, unknown> | null }>(

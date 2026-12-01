@@ -6,7 +6,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th } from "@/components/ui";
+import { ApprovalBadge, Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th, type Tone } from "@/components/ui";
+import { statusToneOf } from "@/lib/status";
 import { EvidenceBar, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { LoopStart } from "@/components/improve/LoopStart";
 import { ValidationStart } from "@/components/improve/ReleaseViews";
@@ -19,8 +20,9 @@ const show = (v: unknown) => (v === undefined || v === null ? "(unset)" : typeof
 const pct = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${Math.round(v * 100)}%`);
 const signed = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(3)}`);
 
-export function statusTone(s: string): "ok" | "bad" | "warn" | "info" | "neutral" {
-  return s === "COMPLETED" ? "ok" : s === "FAILED" ? "bad" : s === "RUNNING" ? "info" : s === "CANCELLED" ? "neutral" : "warn";
+/** Execution status of an experiment, in the shared status vocabulary (lib/status.ts). */
+export function statusTone(s: string): Tone {
+  return statusToneOf(s);
 }
 
 export function MeasuredBadge({ outcome }: { outcome: MeasuredOutcome | null }) {
@@ -84,7 +86,8 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
             ["Origin", <Badge key="o" tone={origin.tone}>{origin.text}</Badge>],
             ["1. Proposal approved by", x.proposal.approved_by],
             ["2. Experiment approved by", x.authorization ? <span key="a">{x.authorization.experiment.approved_by}
-              {x.authorization.experiment.self_approval && <Badge tone="warn" className="ml-1" title={x.authorization.experiment.basis}>self-approval (development)</Badge>}
+              {" "}<ApprovalBadge approvedBy={x.authorization.experiment.approved_by} selfApproval={x.authorization.experiment.self_approval}
+                basis={x.authorization.experiment.basis} />
               <span className="text-xs text-muted"> · {x.authorization.experiment.basis}</span></span> : "not yet approved"],
           ]} />
           <div className="flex flex-wrap gap-2">
@@ -199,7 +202,7 @@ function Measured({ x }: { x: Experiment }) {
         ["Latency (runner-reported, median)", `baseline ${m.baseline.latency.median_s ?? "—"} s · candidate ${m.candidate.latency.median_s ?? "—"} s`],
         ["Unverified / missing runs", `baseline ${m.baseline.evidence.unverified} / ${m.baseline.evidence.missing} · candidate ${m.candidate.evidence.unverified} / ${m.candidate.evidence.missing}`],
       ]} />
-      <table className="w-full text-xs" data-testid="evaluators">
+      <div className="overflow-x-auto"><table className="w-full text-xs" data-testid="evaluators">
         <thead><tr><Th>Evaluator</Th><Th>Kind</Th><Th>Baseline failed</Th><Th>Candidate failed</Th><Th>Change</Th></tr></thead>
         <tbody>{ids.map((k) => {
           const b = m.baseline.evaluators[k]; const cd = m.candidate.evaluators[k];
@@ -207,7 +210,7 @@ function Measured({ x }: { x: Experiment }) {
           return <tr key={k}><Td className="font-mono">{k}</Td><Td>{(b ?? cd).kind}</Td><Td>{b?.FAIL ?? 0}</Td><Td>{cd?.FAIL ?? 0}</Td>
             <Td><span className={d < 0 ? "text-ok" : d > 0 ? "text-bad" : "text-muted"}>{d === 0 ? "=" : d > 0 ? `+${d} failures` : `${d} failures`}</span></Td></tr>;
         })}</tbody>
-      </table>
+      </table></div>
       <p className="text-[11px] text-muted">{c.method}. Sign test p = {c.sign_test_p ?? "—"}.</p>
     </div>
   );

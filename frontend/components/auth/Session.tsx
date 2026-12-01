@@ -47,7 +47,7 @@ function Modal({ title, icon, children, testId }: { title: string; icon: ReactNo
   );
 }
 
-const primaryBtn = "inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-sm font-medium text-[#0b0d12] hover:bg-accent/90";
+const primaryBtn = "inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-sm font-medium text-on-accent hover:bg-accent/90";
 const secondaryBtn = "inline-flex h-9 items-center rounded-lg border border-line-2 bg-panel-2 px-3.5 text-sm hover:bg-line";
 
 /** Shown when any API call answers 401 in oidc mode: the session expired, was revoked, or the user was disabled. */
