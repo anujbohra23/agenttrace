@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from app.auth.principals import same_person
 from app.core.config import get_settings
 from app.core.ids import new_id
 from app.db.models import (
@@ -147,7 +148,7 @@ def candidate_from(surface: dict[str, Any], baseline: dict[str, Any], ops: list[
 def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, gate_version: int | None,
            dataset_id: str | None, dataset_version: int | None, repeats: int, deadline_s: float,
            max_runs: int | None, runner_key_id: str | None, idempotency_key: str,
-           actor: str) -> tuple[ImprovementExperiment, bool]:
+           actor: str, loop_iteration_id: str | None = None) -> tuple[ImprovementExperiment, bool]:
     if not _KEY.match(idempotency_key):
         raise ExperimentError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and _ . : -")
     request = {"proposal_id": proposal_id, "gate_id": gate_id, "gate_version": gate_version, "dataset_id": dataset_id,
@@ -164,6 +165,10 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     d = s.get(AgentDiagnosis, p.diagnosis_id) if p else None
     if p is None or g is None or d is None or not evs.readable(s, auth, s.get(AgentEvaluation, d.evaluation_id)):
         raise ExperimentError("not_found", "proposal not found", 404)
+    if g.loop_iteration_id != loop_iteration_id:
+        # I4: a loop's proposals are tested only by their loop, under its budget (never a second, unbudgeted copy)
+        raise ExperimentError("loop_proposal", "this proposal belongs to an improvement loop; its loop creates its "
+                              "experiment once the proposal is approved", 409)
     if p.review_status != "APPROVED_FOR_EXPERIMENT" or p.screen_status != "VALID" or not p.candidate_config:
         raise ExperimentError("proposal_not_approved", "only a VALID proposal approved for an experiment can be "
                               f"tested (this one is {p.screen_status}, {p.review_status})", 409)
@@ -222,7 +227,7 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
            "repeats": repeats, "max_runs": max_runs or needed, "deadline_s": deadline_s,
            "pinned_runner_key_id": runner_key_id, "status": "CREATED", "measure_rule": MEASURE_RULE,
            "created_by": actor[:64], "idempotency_key": idempotency_key, "request_digest": digest,
-           "created_at": _now()}
+           "created_at": _now(), "loop_iteration_id": loop_iteration_id}
     inserted = s.scalar(insert(ImprovementExperiment).values(**row)
                         .on_conflict_do_nothing(index_elements=["idempotency_key"])
                         .returning(ImprovementExperiment.id))
@@ -246,7 +251,8 @@ def approve(s: Session, auth: dict[str, Any], experiment_id: str, *, actor: str,
     p = s.get(ImprovementProposal, x.proposal_id)
     if p is None or p.review_status != "APPROVED_FOR_EXPERIMENT":
         raise ExperimentError("proposal_not_approved", "the proposal is no longer approved for an experiment", 409)
-    self_approval = actor == x.created_by
+    # the same principal, or one person behind both (an API key stands for the administrator who created it)
+    self_approval = same_person(s, actor, x.created_by)
     basis = "separate approver"
     if self_approval:
         settings = get_settings()
@@ -337,7 +343,9 @@ def _running(s: Session, auth: dict[str, Any], experiment_id: str) -> Improvemen
         raise ExperimentError("not_found", "experiment not found", 404)
     expire_if_stale(s, x)
     if x.status != "RUNNING":
-        raise ExperimentError("not_running", f"the experiment is {x.status}", 409)
+        # the runner stops on this (I4): CANCELLED, or FAILED after its lease expired; nothing more may run
+        raise ExperimentError("not_running", f"the experiment is {x.status}", 409,
+                              details={"status": x.status, "status_reason": x.status_reason})
     return x
 
 
@@ -529,7 +537,13 @@ def to_json(s: Session, x: ImprovementExperiment) -> dict[str, Any]:
     ev = s.get(AgentEvaluation, x.evaluation_id) if x.evaluation_id else None
     origin = "ai_generated" if x.proposal_author.startswith("model:") else "human_authored"
     sv = s.get(AgentEvalDefinitionVersion, x.surface_version_id)
-    return {"id": x.id, "status": x.status, "status_reason": x.status_reason,
+    loop = None
+    if x.loop_iteration_id is not None:
+        from app.db.models import ImprovementLoopIteration
+
+        it = s.get(ImprovementLoopIteration, x.loop_iteration_id)
+        loop = {"id": it.loop_id, "iteration": it.index} if it else None
+    return {"id": x.id, "status": x.status, "status_reason": x.status_reason, "loop": loop,
             "proposal": {"id": x.proposal_id, "content_hash": x.proposal_hash, "author": x.proposal_author,
                          "origin": origin, "approved_by": x.proposal_approved_by, "generation_id": x.generation_id},
             "diagnosis_id": x.diagnosis_id, "agent_id": x.agent_id, "source": x.source,

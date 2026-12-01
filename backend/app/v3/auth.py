@@ -58,7 +58,9 @@ EVALUATE_READ_PATHS = (re.compile(r"^/api/v3/datasets$"), re.compile(r"^/api/v3/
                        re.compile(r"^/api/v3/gates/[0-9a-f]{32}/versions(?:/[0-9]{1,9})?$"),
                        re.compile(r"^/api/v3/verdicts$"), re.compile(r"^/api/v3/verdicts/[0-9a-f]{32}$"),
                        re.compile(r"^/api/v3/verdicts/[0-9a-f]{32}/cases$"),
-                       re.compile(r"^/api/v3/improvement-experiments/[0-9a-f]{32}$"))
+                       re.compile(r"^/api/v3/improvement-experiments/[0-9a-f]{32}$"),
+                       re.compile(r"^/api/v3/improvement-experiments$"),  # I4: filtered to the key's own source
+                       re.compile(r"^/api/v3/improvement-loops/[0-9a-f]{32}$"))  # I4: a reduced view (status, ids)
 # E4/E5: writes that need `evaluate` (runner keys) but that people and service keys with `operate` may also make:
 # computing scores and verdicts from evidence that already exists (never creating evaluations or uploading runs).
 OPERATE_ALSO_PATHS = (re.compile(r"^/api/v3/evaluations/[0-9a-f]{32}/scores$"), re.compile(r"^/api/v3/verdicts$"),

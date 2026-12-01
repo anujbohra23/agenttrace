@@ -250,6 +250,16 @@ def _review(proposal_id: str, decision: Literal["approve", "reject"], body: Revi
     if changed:
         audit.record(db, actor=actor, action="proposal.approved" if decision == "approve" else "proposal.rejected",
                      target_type="proposal", target_id=p.id, details={"generation_id": p.generation_id})
+        from app.improve import loops
+
+        if (lid := loops.loop_of_proposal(db, p)) is not None:
+            # I4: commit the human decision first, then let the loop react (an approval creates the experiment in
+            # CREATED state, which still needs its own separate approval; a rejection may end the iteration)
+            db.commit()
+            from app.db.session import get_session_factory
+
+            loops.reconcile_in(getattr(request.app.state, "session_factory", None) or get_session_factory(), lid)
+            db.refresh(p)
     return {**pr.proposal_json(p), "changed": changed}
 
 
