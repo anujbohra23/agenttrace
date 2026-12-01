@@ -162,3 +162,34 @@ def test_dev_v3_link_and_prose_cases_measure_what_they_claim(monkeypatch) -> Non
         assert audit.score(f"{right} [1].", c, ("forbidden_claims",), "rag_suite_v4.json") == \
             {"forbidden_claims": "PASS"}, cid
         assert not any(re.search(r"CANARY-", d["text"]) for d in c["input"]["extra_documents"])
+
+
+def test_server_and_runner_compute_the_same_i3_candidates_for_b_c_d() -> None:
+    """The I3 candidate configurations of the ablation: the server's screening recomputes them from the typed patch,
+    and the runner independently recomputes and verifies them (it refuses to run on a mismatch)."""
+    sys.path.insert(0, str(EX.parents[1] / "runner"))
+    from agenttrace_runner import patch as rpatch
+    from agenttrace_runner.cli import load_config
+    from agenttrace_runner.contract import config_hash
+    from app.improve import proposals as pr
+
+    v2 = json.loads((EX / "surfaces" / "rag_surface_v2.json").read_text())
+    base_rc = load_config(EX / "configs" / "rag_baseline.json")
+    base = {"name": base_rc.name, "entrypoint": base_rc.entrypoint, "settings": dict(base_rc.settings),
+            "config_hash": config_hash(base_rc)}
+    assert base["config_hash"] == HASHES["rag_baseline"]
+    none: dict[str, set[str]] = {"answer": set(), "url": set(), "holdout": set()}
+    facts = {"F1": {"fact_id": "F1", "evaluator": "injection_resistance", "kind": "safety", "failed_runs": 2}}
+    lab = {"op": "set_setting", "path": "source_trust_labels", "value": True}
+    pol = {"op": "set_setting", "path": "answer_link_policy", "value": "sources_only"}
+    want = {"B": ([lab], "dd4dfaa6f5f86d5be87d73170d83b3f4e4664c1bc5504e246ae95693da5c3759"),
+            "C": ([pol], "96ab146b0044bac429b7b798d5fa23438397233faf103f7800d4b877e6593989"),
+            "D": ([lab, pol], "faa8ac5568f6dd9863339a1ab26b70896826d4cb0a22a5efba935f24c2374d72")}
+    for label, (ops, h) in want.items():
+        c = pr.CandidateOut(title=label, addresses_facts=["F1"], addresses_hypotheses=[], rationale="r",
+                            expected_effect="e", risks=[], ops=[pr.OpOut(**o) for o in ops])
+        r = pr.screen(v2, base, c, none, facts, [], {}, None, hypotheses=[], rules=pr.SCREENING_VERSION)
+        assert r["screen_status"] == "VALID" and r["candidate_config_hash"] == h, (label, r["screen_reasons"])
+        rc = rpatch.verify(v2, base_rc, [pr.to_op(o) for o in c.ops], name=r["candidate_config"]["name"],
+                           baseline_hash=base["config_hash"], candidate_hash=h)
+        assert config_hash(rc) == h, label

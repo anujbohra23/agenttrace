@@ -35,10 +35,10 @@
   {
    "path": "source_trust_labels",
    "type": "boolean",
-   "dimension": "retrieval",
+   "dimension": "workflow",
    "risk": "low",
    "default": false,
-   "description": "Show each passage's trust (from the knowledge-base pipeline's manifest; case pages are always untrusted) in the model's context."
+   "description": "Show each passage's trust (from the knowledge-base pipeline's manifest; case pages are always untrusted) in the model's context. Same dimension as answer_link_policy: both are the agent's trust handling, so one candidate may set both (and nothing else)."
   },
   {
    "path": "answer_link_policy",
