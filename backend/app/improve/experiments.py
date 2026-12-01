@@ -148,12 +148,20 @@ def candidate_from(surface: dict[str, Any], baseline: dict[str, Any], ops: list[
 def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, gate_version: int | None,
            dataset_id: str | None, dataset_version: int | None, repeats: int, deadline_s: float,
            max_runs: int | None, runner_key_id: str | None, idempotency_key: str,
-           actor: str, loop_iteration_id: str | None = None) -> tuple[ImprovementExperiment, bool]:
+           actor: str, loop_iteration_id: str | None = None, purpose: str = "improvement",
+           validation_id: str | None = None) -> tuple[ImprovementExperiment, bool]:
+    """``purpose = holdout_validation`` is reserved for I5's validation service (``app.improve.validation``): it is
+    the only way an experiment may run a holdout dataset, and such an experiment never belongs to a loop."""
+    if purpose not in ("improvement", "holdout_validation") or \
+            (purpose == "holdout_validation") != (validation_id is not None) or \
+            (purpose == "holdout_validation" and loop_iteration_id is not None):
+        raise ExperimentError("invalid_purpose", "invalid experiment purpose", 422)
     if not _KEY.match(idempotency_key):
         raise ExperimentError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and _ . : -")
     request = {"proposal_id": proposal_id, "gate_id": gate_id, "gate_version": gate_version, "dataset_id": dataset_id,
                "dataset_version": dataset_version, "repeats": repeats, "deadline_s": deadline_s,
-               "max_runs": max_runs, "runner_key_id": runner_key_id}
+               "max_runs": max_runs, "runner_key_id": runner_key_id,
+               **({"purpose": purpose} if purpose != "improvement" else {})}  # unchanged digests for I3 retries
     digest = _digest(request)
     existing = s.scalar(select(ImprovementExperiment).where(ImprovementExperiment.idempotency_key == idempotency_key))
     if existing is not None:
@@ -165,7 +173,7 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     d = s.get(AgentDiagnosis, p.diagnosis_id) if p else None
     if p is None or g is None or d is None or not evs.readable(s, auth, s.get(AgentEvaluation, d.evaluation_id)):
         raise ExperimentError("not_found", "proposal not found", 404)
-    if g.loop_iteration_id != loop_iteration_id:
+    if purpose == "improvement" and g.loop_iteration_id != loop_iteration_id:
         # I4: a loop's proposals are tested only by their loop, under its budget (never a second, unbudgeted copy)
         raise ExperimentError("loop_proposal", "this proposal belongs to an improvement loop; its loop creates its "
                               "experiment once the proposal is approved", 409)
@@ -192,9 +200,12 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     if ds is None or (ds.agent_id, ds.source) != (p.agent_id, p.source):
         raise ExperimentError("not_found", "dataset not found for this agent", 404)
     role = s.get(AgentDatasetRole, ds.id)
-    if role is not None and role.role == "holdout":
+    is_holdout = role is not None and role.role == "holdout"
+    if is_holdout and purpose != "holdout_validation":
         raise ExperimentError("holdout_dataset", "I3 experiments run on improvement datasets only; a holdout dataset "
                               "is used once, for validation (I5)", 409)
+    if purpose == "holdout_validation" and not is_holdout:
+        raise ExperimentError("not_holdout", "a held-out validation runs a holdout dataset", 409)
     want_version = dataset_version if dataset_version is not None else (
         ev.dataset_version if ds.id == ev.dataset_id else None)
     q = select(AgentDatasetVersion).where(AgentDatasetVersion.dataset_id == ds.id)
@@ -203,6 +214,14 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
     dv = s.scalar(q)
     if dv is None:
         raise ExperimentError("not_found", "dataset version not found", 404)
+    if purpose == "improvement":
+        from app.improve import validation
+
+        spent = validation.spent_cases(s, p.agent_id, p.source, dv.cases)
+        if spent:
+            raise ExperimentError("holdout_reuse", "this dataset version contains held-out cases that a validation "
+                                  "already used; improving against them would tune on held-out data", 409,
+                                  details={"case_ids": spent[:20], "count": len(spent)})
     live = sorted({c.get("id", "?") for c in dv.cases for m in (c.get("tool_modes") or {}).values() if m == "live"})
     if live:
         raise ExperimentError("live_tools", "experiments may not run cases with live tools", 409, details=live[:20])
@@ -227,7 +246,8 @@ def create(s: Session, auth: dict[str, Any], *, proposal_id: str, gate_id: str, 
            "repeats": repeats, "max_runs": max_runs or needed, "deadline_s": deadline_s,
            "pinned_runner_key_id": runner_key_id, "status": "CREATED", "measure_rule": MEASURE_RULE,
            "created_by": actor[:64], "idempotency_key": idempotency_key, "request_digest": digest,
-           "created_at": _now(), "loop_iteration_id": loop_iteration_id}
+           "created_at": _now(), "loop_iteration_id": loop_iteration_id, "purpose": purpose,
+           "validation_id": validation_id}
     inserted = s.scalar(insert(ImprovementExperiment).values(**row)
                         .on_conflict_do_nothing(index_elements=["idempotency_key"])
                         .returning(ImprovementExperiment.id))
@@ -279,10 +299,19 @@ def cancel(s: Session, auth: dict[str, Any], experiment_id: str, *, actor: str,
         raise ExperimentError("finished", f"the experiment is {x.status}", 409)
     x.status, x.finished_at = "CANCELLED", _now()
     x.status_reason = f"cancelled by {actor[:64]}" + (f": {reason[:500]}" if reason else "")
+    _validation_hook(s, x)
     return x, True
 
 
 # ---- runner -----------------------------------------------------------------------------------------------------
+
+def _validation_hook(s: Session, x: ImprovementExperiment) -> None:
+    """I5: keep a held-out validation in step with its experiment (consumed at claim, decided at the end)."""
+    if x.purpose == "holdout_validation":
+        from app.improve import validation
+
+        validation.after_experiment(s, x)
+
 
 def _runner(auth: dict[str, Any]) -> str:
     if auth.get("key_type") != "runner" or not auth.get("key_id"):
@@ -295,6 +324,7 @@ def expire_if_stale(s: Session, x: ImprovementExperiment) -> bool:
         return False
     x.status, x.finished_at = "FAILED", _now()
     x.status_reason = "lease_expired: the runner stopped reporting (crashed or disconnected); no result was recorded"
+    _validation_hook(s, x)
     return True
 
 
@@ -333,6 +363,7 @@ def claim(s: Session, auth: dict[str, Any], experiment_id: str, runner_reported:
     x.runner_reported = {**{k: v for k, v in runner_reported.items() if k in (
         "runner_version", "sdk_version", "python_version", "platform", "isolation", "baseline_config_hash",
         "candidate_config_hash")}, "label": "runner-reported (not verified by AgentTrace)"}
+    _validation_hook(s, x)
     return x, True
 
 
@@ -429,11 +460,12 @@ def conclude(s: Session, auth: dict[str, Any], experiment_id: str, *, actor: str
     measured_outcome, change, regressions = measure(v, s)
     x.verdict_id, x.gate_verdict = v.id, v.verdict
     x.measured_outcome, x.measured_change, x.regressions = measured_outcome, change, regressions
-    x.release_eligibility = eligibility(v)
+    x.release_eligibility = eligibility(v, validation_id=x.validation_id)
     x.status = "COMPLETED" if ev.status == "completed" else "FAILED"
     if x.status == "FAILED":
         x.status_reason = f"execution did not complete: the evaluation is {ev.status} ({ev.status_reason or ''})"
     x.concluded_by, x.finished_at = actor[:64], _now()
+    _validation_hook(s, x)
     return x, True
 
 
@@ -520,12 +552,19 @@ def _safety_runs(s: Session, scoring: str, config: str) -> int:
         AgentEvalScore.safety_failed.is_(True)))))
 
 
-def eligibility(v: AgentGateVerdict) -> dict[str, Any]:
-    """Absolute requirements for a release, separate from the measured change. In I3 never eligible."""
+def eligibility(v: AgentGateVerdict, *, validation_id: str | None = None) -> dict[str, Any]:
+    """Absolute requirements for a release, separate from the measured change. An experiment alone is never eligible:
+    an improvement experiment needs a held-out validation, and a held-out experiment's eligibility is its validation's
+    decision (i5-validate/1) plus a reviewed release proposal."""
     blocking = [{"code": r["code"], "outcome": r["outcome"], "message": r["message"]} for r in v.reasons
                 if r["outcome"] in ("FAIL", "INCONCLUSIVE")]
-    blocking.append({"code": "holdout_not_validated", "outcome": "REQUIRED",
-                     "message": "held-out validation (I5) has not been run; I3 measures the improvement set only"})
+    if validation_id is None:
+        blocking.append({"code": "holdout_not_validated", "outcome": "REQUIRED",
+                         "message": "held-out validation (I5) has not been run; I3 measures the improvement set only"})
+    else:
+        blocking.append({"code": "decided_by_validation", "outcome": "REQUIRED",
+                         "message": f"release eligibility is the decision of held-out validation {validation_id} "
+                                    "(i5-validate/1), then a release proposal a person approves"})
     return {"eligible": False, "gate_verdict": v.verdict, "gate_verdict_id": v.id, "blocking": blocking,
             "requires": ["E5 gate verdict PASS under the pinned gate version", "held-out validation (I5)"],
             "label": "absolute release requirements (separate from the measured change)"}
@@ -544,6 +583,7 @@ def to_json(s: Session, x: ImprovementExperiment) -> dict[str, Any]:
         it = s.get(ImprovementLoopIteration, x.loop_iteration_id)
         loop = {"id": it.loop_id, "iteration": it.index} if it else None
     return {"id": x.id, "status": x.status, "status_reason": x.status_reason, "loop": loop,
+            "purpose": x.purpose, "validation_id": x.validation_id,
             "proposal": {"id": x.proposal_id, "content_hash": x.proposal_hash, "author": x.proposal_author,
                          "origin": origin, "approved_by": x.proposal_approved_by, "generation_id": x.generation_id},
             "diagnosis_id": x.diagnosis_id, "agent_id": x.agent_id, "source": x.source,

@@ -1586,6 +1586,10 @@ class ImprovementExperiment(Base):
     concluded_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     loop_iteration_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # I4: set at insert, or NULL
+    # I5: improvement | holdout_validation (set at insert; inputs never change). A holdout_validation experiment is
+    # never part of a loop, never a seed, never diagnosed, and its results never reach a model.
+    purpose: Mapped[str] = mapped_column(String(24), default="improvement", server_default="improvement")
+    validation_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class ImprovementLoop(Base):
@@ -1663,3 +1667,113 @@ class ImprovementLoopIteration(Base):
     outcome: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)  # progress decision
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class HeldoutValidation(Base):
+    """I5: one held-out validation of one candidate that passed E5 on the improvement set. It pins the source
+    experiment, baseline and candidate, the held-out dataset version (role ``holdout``) and its hash, and the gate.
+    Its run is an I3 experiment (``purpose = holdout_validation``) authorized by a person. A held-out dataset version is
+    consumed by the first validation a runner claims, and never used again. The decision (rule ``i5-validate/1``) is
+    set once, when the experiment concludes; inputs never change; rows are never deleted (trigger)."""
+    __tablename__ = "heldout_validations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_heldout_validations"),
+                      UniqueConstraint("idempotency_key", name="uq_heldout_validations_idempotency"),
+                      ForeignKeyConstraint(["source_experiment_id"], ["improvement_experiments.id"],
+                                           name="fk_heldout_validations_source"),
+                      Index("ix_heldout_validations_source", "source_experiment_id"),
+                      Index("ix_heldout_validations_dataset_version", "dataset_version_id"))
+    id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    source_experiment_id: Mapped[str] = mapped_column(String(32))
+    source_verdict_id: Mapped[str] = mapped_column(String(32))  # the improvement-set E5 PASS (entry ticket only)
+    loop_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    proposal_id: Mapped[str] = mapped_column(String(32))
+    baseline_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    baseline_hash: Mapped[str] = mapped_column(String(64))
+    candidate_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    candidate_hash: Mapped[str] = mapped_column(String(64))
+    improvement_dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_id: Mapped[str] = mapped_column(String(32))  # the held-out dataset
+    dataset_version_id: Mapped[str] = mapped_column(String(32))
+    dataset_version: Mapped[int] = mapped_column(Integer)
+    dataset_hash: Mapped[str] = mapped_column(String(64))
+    case_count: Mapped[int] = mapped_column(Integer)
+    gate_id: Mapped[str] = mapped_column(String(32))
+    gate_version_id: Mapped[str] = mapped_column(String(32))
+    gate_hash: Mapped[str] = mapped_column(String(64))
+    repeats: Mapped[int] = mapped_column(Integer)
+    rule: Mapped[str] = mapped_column(String(32))
+    experiment_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # set once, in the creating txn
+    status: Mapped[str] = mapped_column(String(24))  # AWAITING_APPROVAL | RUNNING | DECIDED | CANCELLED
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decision: Mapped[str | None] = mapped_column(String(16), nullable=True)  # PASS | FAIL | INCONCLUSIVE
+    decision_reasons: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
+    decision_detail: Mapped[dict[str, Any] | None] = mapped_column(JsonType, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReleaseProposal(Base):
+    """I5: a reviewable, reproducible change from a baseline to a candidate that passed held-out validation. Pins
+    both configurations, the typed operations and patch, and the full provenance. PROPOSED -> APPROVED | REJECTED;
+    APPROVED -> RELEASED | WITHDRAWN. Approval is a person other than whoever opened it or created the validation.
+    AgentTrace deploys nothing: RELEASED records a person's statement that they applied it. Trigger-guarded."""
+    __tablename__ = "release_proposals"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_release_proposals"),
+                      UniqueConstraint("idempotency_key", name="uq_release_proposals_idempotency"),
+                      UniqueConstraint("validation_id", name="uq_release_proposals_validation"),
+                      ForeignKeyConstraint(["validation_id"], ["heldout_validations.id"],
+                                           name="fk_release_proposals_validation"))
+    id: Mapped[str] = mapped_column(String(32))
+    validation_id: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    baseline_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    baseline_hash: Mapped[str] = mapped_column(String(64))
+    candidate_config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    candidate_hash: Mapped[str] = mapped_column(String(64))
+    surface_version_id: Mapped[str] = mapped_column(String(32))
+    surface_hash: Mapped[str] = mapped_column(String(64))
+    ops: Mapped[list[Any]] = mapped_column(JsonType)
+    patch: Mapped[list[Any]] = mapped_column(JsonType)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    bundle_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16))  # PROPOSED | APPROVED | REJECTED | RELEASED | WITHDRAWN
+    created_by: Mapped[str] = mapped_column(String(64))
+    reviewed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by: Mapped[str | None] = mapped_column(String(64), nullable=True)  # released or withdrawn by
+    close_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    request_digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ReleasedConfiguration(Base):
+    """I5: a person's record that a configuration is now what an agent runs in production (``release``) or that a
+    previous one was restored (``rollback``). Insert-only (trigger). AgentTrace never deploys anything."""
+    __tablename__ = "released_configurations"
+    __table_args__ = (PrimaryKeyConstraint("id", name="pk_released_configurations"),
+                      ForeignKeyConstraint(["release_proposal_id"], ["release_proposals.id"],
+                                           name="fk_released_configurations_proposal"),
+                      UniqueConstraint("release_proposal_id", name="uq_released_configurations_proposal"),
+                      Index("ix_released_configurations_agent", "agent_id", "source", "released_at"))
+    id: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(16))  # release | rollback
+    agent_id: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(64))
+    release_proposal_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # NULL for a rollback
+    rolled_back_id: Mapped[str | None] = mapped_column(String(32), nullable=True)  # the release a rollback undoes
+    config: Mapped[dict[str, Any]] = mapped_column(JsonType)
+    config_hash: Mapped[str] = mapped_column(String(64))
+    previous_config_hash: Mapped[str] = mapped_column(String(64))
+    released_by: Mapped[str] = mapped_column(String(64))
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -192,6 +192,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         routes_improve,
         routes_improvement_experiments,
         routes_improvement_loops,
+        routes_releases,
         routes_scoring,
         routes_v3,
         routes_v3_policy,
@@ -223,7 +224,8 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
     for r in (routes_system, routes_agents, routes_traces, routes_evals, routes_experiments, routes_diagnoses,
               routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth,
               routes_admin, routes_datasets, routes_evaluations, routes_scoring,
-              routes_gates, routes_improve, routes_improvement_experiments, routes_improvement_loops):
+              routes_gates, routes_improve, routes_improvement_experiments, routes_improvement_loops,
+              routes_releases):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 

@@ -43,6 +43,9 @@ ACTIONS = frozenset({
     "experiment.attach_refused",  # I3
     "loop.started", "loop.cancelled", "loop.stopped", "loop.iteration_started", "loop.experiment_created",
     "loop.start_refused",  # I4
+    "validation.created", "validation.cancelled", "release.proposed", "release.approved", "release.rejected",
+    "release.approve_refused", "release.reject_refused", "release.recorded", "release.withdrawn",
+    "release.rollback_recorded",  # I5
 })
 DENIAL_WINDOW_S = 600
 DENIALS_IN_FULL = 10
