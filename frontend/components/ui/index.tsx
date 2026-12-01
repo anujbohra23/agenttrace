@@ -14,12 +14,12 @@ export function Card({ className, children, ...rest }: { className?: string; chi
 
 export function CardHeader({ title, subtitle, right, className }: { title: ReactNode; subtitle?: ReactNode; right?: ReactNode; className?: string }) {
   return (
-    <div className={cn("flex items-start justify-between gap-4 border-b border-line px-5 py-3.5", className)}>
+    <div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-line px-5 py-3.5", className)}>
       <div className="min-w-0">
         <h3 className="text-sm font-semibold text-fg">{title}</h3>
         {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
       </div>
-      {right && <div className="flex shrink-0 items-center gap-2">{right}</div>}
+      {right && <div className="flex max-w-full flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
 }

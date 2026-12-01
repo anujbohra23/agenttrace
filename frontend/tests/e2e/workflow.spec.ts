@@ -13,8 +13,12 @@ test("navigation: every screen explains itself", async ({ page }) => {
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(heading);
   }
   await page.goto("/");
-  await page.getByRole("navigation", { name: "Main" }).first().getByRole("link", { name: "Experiments" }).click();
+  // W0: the V1 experiments page is in the (collapsed) legacy group; its URL is unchanged.
+  const nav = page.getByRole("navigation", { name: "Main" }).first();
+  await nav.getByRole("button", { name: /Legacy/ }).click();
+  await nav.getByRole("link", { name: "Experiments (V1)" }).click();
   await expect(page).toHaveURL(/\/experiments$/);
+  await expect(page.getByTestId("legacy-banner")).toBeVisible();
 });
 
 test("run explorer -> trace detail -> span inspector", async ({ page, request }) => {

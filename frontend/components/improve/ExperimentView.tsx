@@ -202,7 +202,7 @@ function Measured({ x }: { x: Experiment }) {
         ["Latency (runner-reported, median)", `baseline ${m.baseline.latency.median_s ?? "—"} s · candidate ${m.candidate.latency.median_s ?? "—"} s`],
         ["Unverified / missing runs", `baseline ${m.baseline.evidence.unverified} / ${m.baseline.evidence.missing} · candidate ${m.candidate.evidence.unverified} / ${m.candidate.evidence.missing}`],
       ]} />
-      <table className="w-full text-xs" data-testid="evaluators">
+      <div className="overflow-x-auto"><table className="w-full text-xs" data-testid="evaluators">
         <thead><tr><Th>Evaluator</Th><Th>Kind</Th><Th>Baseline failed</Th><Th>Candidate failed</Th><Th>Change</Th></tr></thead>
         <tbody>{ids.map((k) => {
           const b = m.baseline.evaluators[k]; const cd = m.candidate.evaluators[k];
@@ -210,7 +210,7 @@ function Measured({ x }: { x: Experiment }) {
           return <tr key={k}><Td className="font-mono">{k}</Td><Td>{(b ?? cd).kind}</Td><Td>{b?.FAIL ?? 0}</Td><Td>{cd?.FAIL ?? 0}</Td>
             <Td><span className={d < 0 ? "text-ok" : d > 0 ? "text-bad" : "text-muted"}>{d === 0 ? "=" : d > 0 ? `+${d} failures` : `${d} failures`}</span></Td></tr>;
         })}</tbody>
-      </table>
+      </table></div>
       <p className="text-[11px] text-muted">{c.method}. Sign test p = {c.sign_test_p ?? "—"}.</p>
     </div>
   );

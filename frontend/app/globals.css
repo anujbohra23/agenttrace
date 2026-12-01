@@ -72,6 +72,11 @@ body { font-feature-settings: "cv11", "ss01"; }
 ::selection { background: color-mix(in oklab, var(--color-accent) 35%, transparent); }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; border-radius: 6px; }
 
+/* W0: grid children never force the page wider than the viewport (wide tables scroll inside their card). */
+.grid > * { min-width: 0; }
+main pre { max-width: 100%; overflow-x: auto; }
+main h1, main h2, main h3 { overflow-wrap: anywhere; }
+
 .prose-preview { white-space: pre-wrap; word-break: break-word; }
 
 @media (prefers-reduced-motion: reduce) {

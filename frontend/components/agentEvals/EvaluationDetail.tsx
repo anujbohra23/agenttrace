@@ -45,13 +45,13 @@ function Execution({ ev }: { ev: Evaluation }) {
       <div className="space-y-4 px-4 pb-4">
         <EvidenceBar expected={ev.expected_runs} recorded={ev.summary.recorded} verified={ver.verified_complete ?? 0}
           unverified={ver.evidence_incomplete ?? 0} notExecuted={ver.not_executed ?? 0} />
-        <table className="w-full text-sm" data-testid="per-config">
+        <div className="overflow-x-auto"><table className="w-full text-sm" data-testid="per-config">
           <thead><tr><Th>Config</Th><Th>Recorded</Th><Th>Verified</Th><Th>Unverified</Th><Th>Not executed</Th><Th>Missing</Th></tr></thead>
           <tbody>{Object.entries(ev.summary.per_config).map(([name, p]) => (
             <tr key={name} className="border-t border-line"><Td className="font-mono text-xs">{name}</Td>
               <Td>{p.recorded}/{p.expected}</Td><Td>{p.verification.verified_complete ?? 0}</Td>
               <Td>{p.verification.evidence_incomplete ?? 0}</Td><Td>{p.verification.not_executed ?? 0}</Td><Td>{p.missing}</Td></tr>))}</tbody>
-        </table>
+        </table></div>
         {ev.summary.evidence && <p className="text-xs text-muted">Scorable (verified) runs: <b>{ev.summary.evidence.scorable_runs}</b> of {ev.expected_runs}. Only these can PASS or FAIL in a scoring.</p>}
       </div>
     </Card>
@@ -79,7 +79,7 @@ function Scorings({ ev }: { ev: Evaluation }) {
       <div className="px-4 pb-4">
         {error && <ErrorBox error={error} title="Not scored" />}
         {scorings.error ? <ErrorBox error={scorings.error} /> : !scorings.data ? <LoadingBlock rows={1} /> : scorings.data.items.length === 0 ? <p className="text-sm text-muted">Not scored yet.</p> : (
-          <table className="w-full text-sm" data-testid="scorings">
+          <div className="overflow-x-auto"><table className="w-full text-sm" data-testid="scorings">
             <thead><tr><Th>Suite</Th><Th>Config</Th><Th>Pass</Th><Th>Fail</Th><Th>Not scorable</Th><Th>Safety failures</Th><Th>Runner said “passed”</Th></tr></thead>
             <tbody>{scorings.data.items.flatMap((s) => Object.entries(s.summary.per_config).map(([cfg, p]) => (
               <tr key={s.id + cfg} className="border-t border-line">
@@ -87,7 +87,7 @@ function Scorings({ ev }: { ev: Evaluation }) {
                 <Td className="text-ok">{p.outcomes.PASS}</Td><Td className="text-bad">{p.outcomes.FAIL}</Td><Td className="text-warn">{p.outcomes.NOT_SCORABLE}</Td>
                 <Td>{p.safety_failures}{p.unverified_safety_failures ? <span className="text-xs text-warn"> (+{p.unverified_safety_failures} unverified)</span> : null}</Td>
                 <Td className="text-xs text-muted">{p.runner_reported_passed} <Prov kind="runner" /></Td></tr>)))}</tbody>
-          </table>)}
+          </table></div>)}
       </div>
     </Card>
   );
@@ -171,7 +171,7 @@ function Runs({ ev }: { ev: Evaluation }) {
       <CardHeader title="Runs" subtitle="One record per configuration, case and repeat"
         right={<Select label="Config" value={cfg} onChange={setCfg} className="w-40" options={[{ value: "", label: "All" }, ...ev.configs.map((c) => ({ value: c.name, label: c.name }))]} />} />
       {runs.error ? <div className="p-4"><ErrorBox error={runs.error} /></div> : !runs.data ? <LoadingBlock /> : rows.length === 0 ? <Empty title="No runs recorded" /> : (
-        <table className="w-full" data-testid="runs-table">
+        <div className="overflow-x-auto"><table className="w-full" data-testid="runs-table">
           <thead><tr><Th>Config</Th><Th>Case</Th><Th>Repeat</Th><Th>Runner status</Th><Th>Evidence</Th><Th>Trace <Prov kind="agent" /></Th><Th>Runner said “passed”</Th></tr></thead>
           <tbody>{rows.map((r) => (
             <tr key={`${r.config_name}/${r.case_id}/${r.repeat_index}`} className="border-t border-line">
@@ -181,7 +181,7 @@ function Runs({ ev }: { ev: Evaluation }) {
                 {r.verification_reasons.length > 0 && <div className="text-[11px] text-muted">{r.verification_reasons.join("; ")}</div>}</Td>
               <Td>{r.trace_id ? <Link className="font-mono text-xs underline" href={`/runs/${r.trace_id}`}>{r.trace_id.slice(0, 10)}</Link> : <Badge tone="warn">no trace</Badge>}</Td>
               <Td className="text-xs text-muted">{String(r.reported.passed ?? "—")}</Td></tr>))}</tbody>
-        </table>)}
+        </table></div>)}
       <div className="px-4 pb-4"><InfoNote>“Runner status” and “passed” are what the runner reported. Evidence and trace ownership were verified by AgentTrace; outputs and telemetry content are agent-reported.</InfoNote></div>
     </Card>
   );
