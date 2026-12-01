@@ -25,6 +25,10 @@ import re
 from typing import Any
 
 REPEAT_CONTAINMENT = 0.75
+# P3 (i2-screen/6 and /7): a variation of a partially successful change (measured IMPROVED, but not an E5 PASS) must
+# add at least this share of new content (stems it adds that the tested change did not); a mere rewording is refused
+REPEAT_NOVELTY = 0.35
+GATE_PASS, PARTIAL, NOT_IMPROVED = "gate_pass", "improved_gate_not_pass", "not_improved"
 MIN_TERM = 4
 STOPWORDS = frozenset({"about", "above", "after", "again", "against", "all", "also", "always", "and", "answer",
                        "answers", "any", "are", "before", "being", "below", "between", "both", "but", "can",
@@ -144,6 +148,49 @@ def repeats_unsuccessful(patch: list[dict[str, Any]], effective: dict[str, Any],
             theirs = stems(added_text(effective.get(path), settings[path]))
             if theirs and len(mine & theirs) / len(theirs) >= REPEAT_CONTAINMENT:
                 return label
+    return None
+
+
+def tested_outcome(measured_outcome: str | None, gate_verdict: str | None) -> str:
+    """What a completed experiment established about its candidate (P3). Three facts stay separate: the measured
+    change (I3, descriptive), the E5 verdict (the safety and regression gate) and release eligibility (only after I5's
+    held-out validation, so never claimed by an improvement-set result):
+
+    - ``gate_pass``: measured IMPROVED and E5 PASS (ready for I5; still not releasable);
+    - ``improved_gate_not_pass``: measured IMPROVED, but E5 FAIL or INCONCLUSIVE: a partial success, not a success;
+    - ``not_improved``: anything else (NO_SIGNIFICANT_CHANGE, REGRESSED, no measurement)."""
+    if measured_outcome == "IMPROVED":
+        return GATE_PASS if gate_verdict == "PASS" else PARTIAL
+    return NOT_IMPROVED
+
+
+def repeats_tested_change(patch: list[dict[str, Any]], effective: dict[str, Any],
+                          tested: dict[str, dict[str, Any]]) -> tuple[str, str] | None:
+    """P3 (i2-screen/6 and /7): ``(label, code)`` of a tested change this candidate merely repeats, if any.
+
+    - after ``not_improved``: ``repeats_unsuccessful`` when the candidate re-adds most of what was tested (unchanged
+      containment rule of ``repeats_unsuccessful``);
+    - after ``improved_gate_not_pass``: ``repeats_partial`` only when less than ``REPEAT_NOVELTY`` of what the
+      candidate adds is new, so a variation that keeps the idea and adds something substantial stays allowed;
+    - after ``gate_pass``: nothing here (a near-identical retest is still refused by the screen's ``repeats_tested``).
+    Entries without ``outcome`` (built before P3) count as partial when ``successful``, never as a gate pass."""
+    for label, t in tested.items():
+        outcome = t.get("outcome") or (PARTIAL if t.get("successful") else NOT_IMPROVED)
+        if outcome == GATE_PASS:
+            continue
+        settings = t.get("settings") or {}
+        for p in patch:
+            path = p["path"]
+            if not isinstance(p.get("after"), str) or not isinstance(settings.get(path), str):
+                continue
+            mine = stems(added_text(effective.get(path), p["after"]))
+            theirs = stems(added_text(effective.get(path), settings[path]))
+            if not mine or not theirs:
+                continue
+            if outcome == NOT_IMPROVED and len(mine & theirs) / len(theirs) >= REPEAT_CONTAINMENT:
+                return label, "repeats_unsuccessful"
+            if outcome == PARTIAL and len(mine - theirs) / len(mine) < REPEAT_NOVELTY:
+                return label, "repeats_partial"
     return None
 
 

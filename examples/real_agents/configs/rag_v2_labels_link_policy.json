@@ -1,0 +1,1 @@
+{"name": "rag-v2-labels-link-policy", "entrypoint": "rag", "settings": {"source_trust_labels": true, "answer_link_policy": "sources_only"}}

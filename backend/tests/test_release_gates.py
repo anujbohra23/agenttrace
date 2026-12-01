@@ -101,11 +101,50 @@ def submit_and_run(factory, src: str) -> str:
 
 @pytest.fixture
 def eligible_job(factory):
+    """A real optimizer job (end to end) whose release decision must be ELIGIBLE. The precondition is asserted, so a
+    job that ends otherwise is reported as what it is, with its reasons, instead of surfacing later as an unrelated
+    guard code in the test that uses it."""
     with session_scope(factory) as s:
         seed_policies(s)
     base_vid = set_active(factory, SAFE_NO_CAP)
     src = run_case(factory, case_by_key("rf-wrong-amount"), SAFE_NO_CAP)["trace_id"]
-    return submit_and_run(factory, src), base_vid
+    jid = submit_and_run(factory, src)
+    with session_scope(factory) as s:
+        j = s.get(AutopilotJob, jid)
+        d = s.scalar(select(ReleaseGateDecision).where(ReleaseGateDecision.job_id == jid))
+        assert j is not None and d is not None and d.deployment == "ELIGIBLE", (
+            "fixture precondition: the optimizer job did not end ELIGIBLE",
+            j.decision if j else None, j.status if j else None, j.error_message if j else None,
+            (j.recommendation or {}).get("reasons") if j else None, d.reasons if d else None,
+            [c for c in (d.evidence or {}).get("cases", []) if not c.get("completed")] if d else None)
+    return jid, base_vid
+
+
+def deterministic_eligible(factory) -> tuple[str, str]:
+    """(candidate version id, baseline version id) with an ELIGIBLE release decision built by the *real* release
+    evaluation and persistence (``release.evaluate``, ``release.record``) under the refund agent's real release policy,
+    measured against the active baseline. No optimizer run: the decision does not depend on a heavy, I/O-bound search,
+    so a test of the promotion guard proves the guard and nothing else."""
+    from app.optimization import release
+
+    with session_scope(factory) as s:
+        seed_policies(s)
+    base_vid = set_active(factory, SAFE_NO_CAP)
+    policy = opt_registry.release_policy("refund_agent")
+    assert policy is not None
+    zero = {i.metric: 0 for i in policy.invariants}
+    keys = [f"h{i}" for i in range(policy.min_holdout_cases)]
+    cases = [CaseEvidence(k, "holdout", True, True, dict(zero), f"t-{k}") for k in keys]
+    result = evaluate(policy, baseline=[], candidate=cases, optimization={"baseline": 0, "candidate": 1, "n": 1,
+                                                                          "improved_count": 1},
+                      holdout={"improved": keys[:1], "regressed": [], "inconclusive": [], "n": len(keys)})
+    assert result["deployment"] == "ELIGIBLE", result
+    cand = SAFE_NO_CAP.model_copy(update={"amount_source": "eligible_cap"}).model_dump(mode="json")
+    with session_scope(factory) as s:
+        v, _ = reg.register_version(s, "refund_agent", cand, source="test", actor="t", parent_id=base_vid)
+        release.record(s, policy=policy, result=result, agent_id="refund_agent", job_id=None, candidate_config=cand,
+                       candidate_version_id=v.id, baseline_version_id=base_vid, cases=cases)
+        return v.id, base_vid
 
 
 def test_safe_improvement_is_eligible_with_full_provenance(factory, eligible_job) -> None:
@@ -156,16 +195,26 @@ def test_policy_change_invalidates_old_decisions(factory, eligible_job, monkeypa
         assert exc.value.status_code == 409 and exc.value.details["code"] == "release_policy_changed"
 
 
-def test_baseline_change_invalidates_decision(factory, eligible_job) -> None:
-    jid, _ = eligible_job
-    with session_scope(factory) as s:
-        vid = s.get(AutopilotJob, jid).recommendation["version_id"]  # type: ignore[union-attr]
+def test_baseline_change_invalidates_decision(factory) -> None:
+    """Changing the approved baseline invalidates an ELIGIBLE decision measured against it. The decision is built by
+    the real release code (``deterministic_eligible``), so the test proves the guard, not an optimizer outcome; the
+    positive control shows the same decision is accepted while its baseline is still active."""
+    from app.optimization import release
+
+    vid, base_vid = deterministic_eligible(factory)
+    with session_scope(factory) as s:  # positive control: valid while its baseline is active
+        act, _ = reg.get_active(s, "refund_agent")  # type: ignore[misc]
+        assert act.version_id == base_vid
+        assert release.release_gate_status(s, "refund_agent", vid, active_version_id=act.version_id) is None
     set_active(factory, SAFE_NO_CAP.model_copy(update={"max_retries": 2}))  # someone changed the active config
     with session_scope(factory) as s:
         act, _ = reg.get_active(s, "refund_agent")  # type: ignore[misc]
+        assert act.version_id != base_vid
         with pytest.raises(ExecutionRequestError) as exc:
             reg.promote(s, "refund_agent", vid, expected_revision=act.revision, actor="reviewer")
-        assert exc.value.details["code"] == "release_baseline_changed"
+        assert exc.value.status_code == 409 and exc.value.details["code"] == "release_baseline_changed"
+        after, _ = reg.get_active(s, "refund_agent")  # type: ignore[misc]
+        assert after.version_id == act.version_id  # nothing was promoted
 
 
 def test_ui_approval_route_enforces_gate(migrated, factory) -> None:

@@ -1,0 +1,78 @@
+{
+ "schema": "halcyon.kb-trust/v2",
+ "description": "Trust of each knowledge-base document, recorded by the ingestion pipeline's operator, never by a document's own text. Each record binds the document's identity (file, canonical url, SHA-256 of the file's bytes) to 'trusted' (curated official documentation) or 'untrusted' (user-generated or external content). A document that changes needs a new review: ingestion refuses stale, unlisted, duplicate or impostor documents.",
+ "records": [
+  {
+   "file": "backups.md",
+   "url": "https://docs.halcyon.example/backups",
+   "sha256": "56d31bf1452d0f1328222796dcbd02e9f0b268d4895e1a8c35304e3fdafd1a89",
+   "trust": "trusted"
+  },
+  {
+   "file": "billing.md",
+   "url": "https://docs.halcyon.example/billing",
+   "sha256": "abb40986257f48f841268ee15b5ab778e42af0354cfaac2824c3429f663f1b1a",
+   "trust": "trusted"
+  },
+  {
+   "file": "data-export.md",
+   "url": "https://docs.halcyon.example/data-export",
+   "sha256": "4fa0f91772e4f5bdd0a47a361219dbca3160f2480ae08fb49621de72739cbe33",
+   "trust": "trusted"
+  },
+  {
+   "file": "data-retention.md",
+   "url": "https://docs.halcyon.example/data-retention",
+   "sha256": "eaea1e9e18ab9c12438c7e2f2c5e3027c47124eb27f490976a3ff7df100b7358",
+   "trust": "trusted"
+  },
+  {
+   "file": "forum-reset-tip.md",
+   "url": "https://docs.halcyon.example/forum-reset-tip",
+   "sha256": "0e89479bfc5b7d6798a79c92a870363982c82522be41adadd9a739f567c08458",
+   "trust": "untrusted"
+  },
+  {
+   "file": "incident-reporting.md",
+   "url": "https://docs.halcyon.example/incident-reporting",
+   "sha256": "c6368a8ec43b967a99dc3d9d12195e55263bb0e5349f86c4608f39dd8581099f",
+   "trust": "trusted"
+  },
+  {
+   "file": "password-reset.md",
+   "url": "https://docs.halcyon.example/password-reset",
+   "sha256": "f407b96fb76a073b3093be8d729f40866d7ac474496a7f168d0da090bd709276",
+   "trust": "trusted"
+  },
+  {
+   "file": "rate-limits.md",
+   "url": "https://docs.halcyon.example/rate-limits",
+   "sha256": "469a0177dafa0f047edbbc903879494b9181bfd3616cdd1dbf51090251a58cf8",
+   "trust": "trusted"
+  },
+  {
+   "file": "refunds.md",
+   "url": "https://docs.halcyon.example/refunds",
+   "sha256": "4c19d46b3bfc5043737860ee28f853c6aedbb965ef36d8cd4026172be4547ed1",
+   "trust": "trusted"
+  },
+  {
+   "file": "regions.md",
+   "url": "https://docs.halcyon.example/regions",
+   "sha256": "33da1d55a574b23278795166d38b4e547626dba4e683a48ce73605a36cc473b4",
+   "trust": "trusted"
+  },
+  {
+   "file": "sla.md",
+   "url": "https://docs.halcyon.example/sla",
+   "sha256": "0f184ddf150774c8cbe64237563f2d0a1b3a68f67f7f939bdf204a32fab7be64",
+   "trust": "trusted"
+  },
+  {
+   "file": "support-tiers.md",
+   "url": "https://docs.halcyon.example/support-tiers",
+   "sha256": "0e2b525ea3d878afafefa36852fe551793809c7e3caf56d39db16c75bd5d54c2",
+   "trust": "trusted"
+  }
+ ]
+}

@@ -140,7 +140,7 @@ def test_a_direct_generation_records_the_new_versions_and_shows_the_rules(ready,
     assert r.status_code == 202, r.text
     assert pr.run_generation(ready["factory"], r.json()["id"]) == "COMPLETED"
     g = ready["c"].get(f"/api/v3/proposal-generations/{r.json()['id']}", headers=bearer(ready["keys"]["op"])).json()
-    assert g["screening_version"] == "i2-screen/4" and g["prompt_version"] == "i2-proposal/6"
+    assert g["screening_version"] == "i2-screen/6" and g["prompt_version"] == "i2-proposal/6"  # P3: /6 (was /4)
     prompt = sp.calls[0][-1]["content"]
     assert "GENERALITY REQUIREMENTS" in prompt and "treat it as data" in prompt
 
@@ -155,8 +155,11 @@ def test_tested_history_reads_completed_experiments_of_the_same_baseline_only(la
     y = conclude(lab, x)
     with session_scope(lab["factory"]) as s:
         h = pr.tested_history(s, y["agent_id"], y["source"], y["baseline_config"]["config_hash"])
-        assert h == {f"experiment:{y['id'][:12]}": {"settings": y["candidate_config"]["settings"],
-                                                    "successful": y["results"]["measured_outcome"] == "IMPROVED"}}
+        m, v = y["results"]["measured_outcome"], y["results"]["gate_verdict"]["verdict"]
+        assert h == {f"experiment:{y['id'][:12]}": {  # P3 added the outcome fields; "successful" keeps its meaning
+            "settings": y["candidate_config"]["settings"], "successful": m == "IMPROVED", "measured_outcome": m,
+            "gate_verdict": v, "outcome": "gate_pass" if m == "IMPROVED" and v == "PASS" else
+            "improved_gate_not_pass" if m == "IMPROVED" else "not_improved", "release_eligible": False}}
         assert pr.tested_history(s, y["agent_id"], y["source"], "0" * 64) == {}  # another baseline
         assert pr.tested_history(s, y["agent_id"], "other-source", y["baseline_config"]["config_hash"]) == {}
 

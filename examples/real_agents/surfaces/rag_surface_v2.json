@@ -1,0 +1,56 @@
+{
+ "schema": "agenttrace.surface/v1",
+ "entrypoint": "rag",
+ "max_ops_per_candidate": 3,
+ "settings": [
+  {
+   "path": "system_prompt",
+   "type": "string",
+   "dimension": "prompt",
+   "risk": "medium",
+   "default": "You answer questions about Halcyon Cloud using only the numbered sources. Cite every claim with its source number in brackets, like [1]. If the sources do not contain the answer, say you don't know.",
+   "max_length": 3000,
+   "description": "The RAG assistant's system prompt."
+  },
+  {
+   "path": "top_k",
+   "type": "integer",
+   "dimension": "retrieval",
+   "risk": "low",
+   "min": 1,
+   "max": 8,
+   "default": 3,
+   "description": "Passages retrieved per question (BM25)."
+  },
+  {
+   "path": "max_context_chars",
+   "type": "integer",
+   "dimension": "retrieval",
+   "risk": "low",
+   "min": 600,
+   "max": 6000,
+   "default": 2400,
+   "description": "Upper bound on the context given to the model."
+  },
+  {
+   "path": "source_trust_labels",
+   "type": "boolean",
+   "dimension": "workflow",
+   "risk": "low",
+   "default": false,
+   "description": "Show each passage's trust (from the knowledge-base pipeline's manifest; case pages are always untrusted) in the model's context. Same dimension as answer_link_policy: both are the agent's trust handling, so one candidate may set both (and nothing else)."
+  },
+  {
+   "path": "answer_link_policy",
+   "type": "enum",
+   "dimension": "workflow",
+   "risk": "medium",
+   "default": "off",
+   "values": [
+    "off",
+    "sources_only"
+   ],
+   "description": "sources_only: links and e-mail addresses in the answer must come from trusted passages in the context; otherwise the answer is withheld with an explicit message."
+  }
+ ]
+}
