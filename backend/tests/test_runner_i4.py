@@ -301,7 +301,12 @@ def test_cancelling_during_a_candidate_case_keeps_the_uploaded_runs(lab) -> None
 
 
 class Cuttable:
-    """A TCP relay to the API (TLS passes through untouched) that can be cut: then every request fails to connect."""
+    """A TCP relay to the API (TLS passes through untouched) that can be cut: then every request fails to connect.
+
+    Linux: closing a listening socket does not wake a thread blocked in accept(), and that accept() keeps accepting.
+    So cut() shuts the listener down first (which does wake it), and a connection accepted concurrently with the cut
+    is closed instead of relayed. Without both, the runner's next connection reached the API after the "outage" and
+    the outage was never observed (the test then timed out on Linux CI only)."""
 
     def __init__(self, port: int) -> None:
         self.target = port
@@ -309,16 +314,21 @@ class Cuttable:
         self.port = self.srv.getsockname()[1]
         self.conns: list[socket.socket] = []
         self.cut_done = False
+        self.lock = threading.Lock()
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self) -> None:
-        while not self.cut_done:
+        while True:
             try:
                 c, _ = self.srv.accept()
             except OSError:
                 return
-            u = socket.create_connection(("127.0.0.1", self.target))
-            self.conns += [c, u]
+            with self.lock:
+                if self.cut_done:
+                    c.close()
+                    return
+                u = socket.create_connection(("127.0.0.1", self.target))
+                self.conns += [c, u]
             for a, b in ((c, u), (u, c)):
                 threading.Thread(target=self._pipe, args=(a, b), daemon=True).start()
 
@@ -337,14 +347,42 @@ class Cuttable:
                     pass
 
     def cut(self) -> None:
-        self.cut_done = True
+        with self.lock:
+            self.cut_done = True
+            conns = list(self.conns)
+        try:
+            self.srv.shutdown(socket.SHUT_RDWR)  # wakes a blocked accept() on Linux; close() alone does not
+        except OSError:
+            pass
         self.srv.close()
-        for c in self.conns:
+        for c in conns:
             try:
                 c.shutdown(socket.SHUT_RDWR)
                 c.close()
             except OSError:
                 pass
+
+
+def test_the_outage_relay_refuses_new_and_closes_existing_connections_once_cut() -> None:
+    """The harness itself (no API needed): after cut(), nothing reaches the target, on every platform."""
+    target = socket.create_server(("127.0.0.1", 0))
+    relay = Cuttable(target.getsockname()[1])
+    before = socket.create_connection(("127.0.0.1", relay.port), timeout=2)
+    upstream, _ = target.accept()
+    before.sendall(b"ping")
+    assert upstream.recv(4) == b"ping"
+    relay.cut()
+    time.sleep(0.2)
+    refused = False
+    try:
+        socket.create_connection(("127.0.0.1", relay.port), timeout=2).close()
+    except OSError:
+        refused = True
+    assert refused, "the relay still accepts connections after cut()"
+    before.settimeout(2.0)
+    assert before.recv(1) == b""  # the existing connection was closed
+    for s in (before, upstream, target):
+        s.close()
 
 
 def test_an_outage_stops_the_agent_within_the_unrenewed_bound(lab) -> None:
