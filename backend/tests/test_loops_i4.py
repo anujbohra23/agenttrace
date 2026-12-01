@@ -126,8 +126,8 @@ def test_start_pins_the_seed_and_builds_a_measured_feedback_pack(seeded) -> None
     assert loop["used"] == {"iterations": 1, "model_calls": 2, "experiments": 0, "runs": 0}  # one generation reserved
     assert loop["best"]["experiment_id"] == seeded["seed"]["id"] and loop["best"]["key"] is not None
     it = loop["iterations"][0]
-    assert it["status"] == "GENERATING" and it["generation"]["prompt_version"] == "i2-proposal/5"
-    assert it["generation"]["screening_version"] == "i2-screen/3" and it["generation"]["select_k"] == 2
+    assert it["status"] == "GENERATING" and it["generation"]["prompt_version"] == "i2-proposal/7"
+    assert it["generation"]["screening_version"] == "i2-screen/5" and it["generation"]["select_k"] == 2
     fb = api(seeded, "get", f"/api/v3/improvement-loops/{loop['id']}/iterations/1/feedback").json()
     pack = fb["feedback"]
     assert fb["feedback_hash"] == it["feedback_hash"] and fb["source_experiment_ids"] == [seeded["seed"]["id"]]

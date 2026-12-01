@@ -41,3 +41,37 @@ def bounded(value: Any) -> Any:
     except (TypeError, ValueError):
         return str(v)[:MAX_CHARS]
     return v
+
+
+_BEARER = re.compile(r"(Bearer\s+)[^\s'\"]+(?:\\n[^\s'\"]+)*", re.IGNORECASE)
+_KEY_LIKE = re.compile(r"atk_[A-Za-z0-9_-]{6,}")
+_KEY_SHAPE = re.compile(r"^[\x21-\x7e]{1,512}$")  # printable, no whitespace or control characters
+
+
+def scrub_credentials(text: str, *secrets: str | None) -> str:
+    """Remove credentials from an error message before it is recorded or logged: the given secrets (and any part of
+    them), any ``Bearer ...`` value (HTTP libraries put the whole header, newlines included, in their errors) and
+    anything shaped like an AgentTrace key."""
+    out = str(text)
+    for sec in secrets:
+        if sec:
+            for part in {sec, *sec.split()}:
+                if len(part) >= 6:
+                    out = out.replace(part, "<redacted>").replace(repr(part)[1:-1], "<redacted>")
+    out = _BEARER.sub(r"\1<redacted>", out)
+    return _KEY_LIKE.sub("atk_<redacted>", out)
+
+
+def checked_api_key(api_key: str | None) -> str | None:
+    """The key without surrounding whitespace (a trailing newline from a key file is common). Raises ValueError,
+    without showing the value, if it still contains whitespace or control characters: such a key can never
+    authenticate, and HTTP libraries would echo it in their errors."""
+    if api_key is None:
+        return None
+    key = api_key.strip()
+    if not key:
+        return None
+    if not _KEY_SHAPE.match(key):
+        raise ValueError("api_key must be a single token without whitespace or control characters (the value is not "
+                         "shown); check the key file")
+    return key

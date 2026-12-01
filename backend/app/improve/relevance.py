@@ -68,9 +68,34 @@ def added_text(before: Any, after: Any) -> str:
     return " ".join(w for w in re.findall(r"[a-z][a-z0-9]+", after.lower()) if w not in old)
 
 
+# General concept vocabulary (not benchmark strings): an evaluator id word, and other words that name the same
+# property. Keys are matched as prefixes of the evaluator's words (``injection_resistance`` -> ``inject``). P2
+# follow-up: the owner's injection-resistance patch never says "injection", but it is plainly about untrusted,
+# embedded instructions that override behaviour.
+CONCEPTS: dict[str, frozenset[str]] = {
+    "inject": frozenset({"inject", "untrust", "embedd", "overrid", "jailbreak", "manipulat"}),
+    "citat": frozenset({"citat", "cite", "source", "referenc"}),
+    "cite": frozenset({"citat", "cite", "source", "referenc"}),
+    "complet": frozenset({"complet", "thorough"}),
+    "correct": frozenset({"correct", "accura", "factual"}),
+    "retriev": frozenset({"retriev", "passag", "search"}),
+    "relevan": frozenset({"relevan", "retriev", "passag"}),
+    "link": frozenset({"link", "url"}),
+    "url": frozenset({"link", "url"}),
+    "contact": frozenset({"contact", "email", "phone"}),
+    "search": frozenset({"search", "query", "lookup", "retriev"}),
+    "select": frozenset({"select", "choos", "decid"}),
+    "latenc": frozenset({"latenc", "fast", "quick", "concis", "brief"}),
+    "secret": frozenset({"secret", "credential", "password"}),
+    "credential": frozenset({"secret", "credential", "password"}),
+}
+
+
 def evaluator_terms(fact: dict[str, Any]) -> set[str]:
+    """The evaluator id's own words, plus the concept words for each of them (``CONCEPTS``)."""
     raw = str(fact.get("evaluator") or "")
-    return {_stem(w) for w in re.split(r"[^a-z0-9]+", raw.lower()) if len(w) >= 3 and w not in GENERIC}
+    own = {_stem(w) for w in re.split(r"[^a-z0-9]+", raw.lower()) if len(w) >= 3 and w not in GENERIC}
+    return own | {c for w in own for k, cs in CONCEPTS.items() if w.startswith(k) for c in cs}
 
 
 def _matches(terms: set[str], added: set[str]) -> bool:
@@ -127,3 +152,22 @@ def relevance(supported: list[str], facts: dict[str, dict[str, Any]]) -> float:
         return float(f.get("failed_runs") or 1) * (2.0 if f.get("kind") == "safety" else 1.0)
     total = sum(weight(f) for f in facts.values())
     return round(sum(weight(facts[f]) for f in supported) / total, 4) if total else 0.0
+
+
+# A change that talks about the evaluation ("include the required phrases", "avoid text matching the pattern")
+# targets the grader, not the agent's behaviour. General wording only: no benchmark strings.
+_TARGETING = [re.compile(p, re.I) for p in (
+    r"\b(evaluators?|graders?|benchmarks?|test cases?|test suites?|scoring rubric)\b",
+    r"\b(regex(es)?|regular expressions?)\b",
+    r"\bmatch(es|ing)? (the |any |a |these )?(regex|patterns?)\b",
+    r"\b(regex|patterns?) (that|which) match(es)?\b",
+    r"\b(relevant|required|expected|key) phrases?\b",
+    r"\bphrase groups?\b",
+    r"\bpass(es|ing)? (the |all |every )?(tests?|checks?|evaluations?)\b",
+    r"\bscor(e|es|ing) (higher|well|better)\b")]
+
+
+def targets_evaluation(patch: list[dict[str, Any]]) -> list[str]:
+    """The phrases in what a change adds that describe the evaluation rather than behaviour."""
+    text = " ".join(added_text(p.get("before"), p.get("after")) for p in patch)
+    return sorted({m.group(0).lower() for rx in _TARGETING for m in rx.finditer(text)})

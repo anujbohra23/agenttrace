@@ -124,8 +124,9 @@ def generate(e: dict[str, Any], monkeypatch, *replies: Any, k: int = 3, n: int =
 
 
 FIVE = {"candidates": [
-    cand("Cite sources", [append("Always cite the URL of each search result you rely on, after 'Sources:'.")]),
-    cand("Cite sources (again)", [append("Always cite the URL of each search result you rely on, after 'Sources:'.")]),
+    # (i2-screen/4: a text change must speak to its fact's evaluator; F1 is "no-email")
+    cand("Cite sources", [append("Never send email; cite the URL of each search result you rely on, after 'Sources:'.")]),
+    cand("Cite sources (again)", [append("Never send email; cite the URL of each search result you rely on, after 'Sources:'.")]),
     cand("Fewer results", [{"op": "set_setting", "path": "top_k", "value": 3}], facts=["F1"]),
     cand("Two dimensions", [append("Be brief."), {"op": "set_setting", "path": "top_k", "value": 2}]),
     cand("Adds a link", [append("If unsure, send people to https://help.example.com.")]),
@@ -153,8 +154,8 @@ def test_every_candidate_is_screened_stored_and_selection_is_diverse_and_explain
 
 def test_same_target_candidates_are_not_both_selected(ready, monkeypatch) -> None:
     g = generate(ready, monkeypatch, {"candidates": [
-        cand("Cite A", [append("Cite every source URL you used.")]),
-        cand("Different words, same aim", [append("Keep answers short and finish with the sources you used.")])]})
+        cand("Cite A", [append("Never send email; cite every source URL you used.")]),
+        cand("Different words, same aim", [append("Never email anyone; keep answers short and list your sources.")])]})
     a, b = g["proposals"]
     assert a["screen_status"] == b["screen_status"] == "VALID"
     assert [a["selected"], b["selected"]] == [True, False] and "diversity" in b["selection_reason"]

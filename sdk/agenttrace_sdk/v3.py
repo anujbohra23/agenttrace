@@ -26,7 +26,7 @@ from typing import Any, Literal, TypeVar
 import httpx
 
 from agenttrace_sdk.client import DeliveryReport
-from agenttrace_sdk.redact import bounded
+from agenttrace_sdk.redact import bounded, checked_api_key, scrub_credentials
 
 SDK_VERSION = "0.4.0"
 SCHEMA_VERSION = "3.0"
@@ -51,6 +51,8 @@ class V3Client:
         self.max_buffer = max_buffer
         self.max_retries = max_retries
         self.backoff_s = backoff_s
+        api_key = checked_api_key(api_key)
+        self._secret = api_key
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._http = http_client or httpx.Client(timeout=timeout_s, headers=headers)
         if http_client is not None and api_key:
@@ -74,9 +76,9 @@ class V3Client:
             r = self._http.post(f"{self.endpoint}/api/v3/agents/register", json=body)
             if r.status_code < 300:
                 return r.json()
-            self.report.errors.append(f"register: HTTP {r.status_code}: {r.text[:200]}")
+            self.report.errors.append(scrub_credentials(f"register: HTTP {r.status_code}: {r.text[:200]}", self._secret))
         except httpx.HTTPError as exc:
-            self.report.errors.append(f"register: {type(exc).__name__}: {exc}")
+            self.report.errors.append(scrub_credentials(f"register: {type(exc).__name__}: {exc}", self._secret))
         return None
 
     # ---- buffering / delivery -------------------------------------------------------------------------
@@ -126,7 +128,7 @@ class V3Client:
                 last = f"{type(exc).__name__}: {exc}"
             time.sleep(self.backoff_s * (2 ** attempt))
         self.report.batches_failed += 1
-        self.report.errors.append(last)
+        self.report.errors.append(scrub_credentials(last, self._secret))
 
 
 @dataclass
