@@ -19,6 +19,10 @@ import { TelemetryBadge } from "@/components/v3/Integrity";
 import FindingsPanel from "@/components/v3/Findings";
 import LineagePanel from "@/components/v3/Lineage";
 import ReplayLab from "@/components/v3/ReplayLab";
+import GuardrailPanel from "@/components/trace/GuardrailPanel";
+import EvidencePanel from "@/components/trace/EvidencePanel";
+import RawTrace from "@/components/trace/RawTrace";
+import { configIdentity, guardEvidence, tracesApi } from "@/lib/traces";
 
 export default function TracePage({ params }: { params: Promise<{ traceId: string }> }) {
   const { traceId } = use(params);
@@ -28,6 +32,9 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
   const [selected, setSelected] = useState<string | null>(null);
   const [diagError, setDiagError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const evalRuns = useResource(() => tracesApi.evaluationRuns(traceId), [traceId]);
+  const guard = useMemo(() => (data ? guardEvidence(data) : null), [data]);
+  const identity = useMemo(() => (data ? configIdentity(data) : []), [data]);
 
   const earliestError = useMemo(() => {
     if (!data) return null;
@@ -63,11 +70,13 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
 
   return (
     <div className="mx-auto max-w-[1400px]">
-      <Link href="/runs" className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-fg"><ArrowLeft className="h-3 w-3" />Run explorer</Link>
+      <Link href="/runs" className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-fg"><ArrowLeft className="h-3 w-3" aria-hidden />All traces</Link>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 max-w-4xl">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-            <span>{t.name}</span><span className="text-faint">v{t.agent_version}</span>·<span>trace</span><IdChip id={t.trace_id} n={12} />
+            <Link href={`/agents/${encodeURIComponent(t.agent_id)}`} className="font-medium text-fg hover:underline">{t.agent_id}</Link>
+            <span className="text-faint">v{t.agent_version}</span>{t.source && <span className="text-faint" title="the source that sent this trace">· {t.source}</span>}
+            ·<span>{t.name}</span>·<span>trace</span><IdChip id={t.trace_id} n={12} />
             <SyntheticBadge fault={t.synthetic_fault} />
             <TelemetryBadge status={t.telemetry_status} issues={t.telemetry_issues} />
             {t.environment && t.environment !== "legacy_unknown" && <Badge tone={t.environment === "sandbox" || t.environment === "replay" ? "violet" : "neutral"} title={`source: ${t.source ?? "unknown"}`}>{t.environment}</Badge>}
@@ -104,6 +113,17 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
         ))}
       </div>
 
+      {identity.length > 0 && (
+        <dl className="mb-5 flex flex-wrap gap-x-6 gap-y-1.5 rounded-xl border border-line bg-panel px-4 py-2.5 text-xs" data-testid="config-identity">
+          {identity.map((i) => (
+            <div key={`${i.label}-${i.value}`} className="flex min-w-0 items-center gap-1.5" title={i.basis}>
+              <dt className="text-faint">{i.label}</dt>
+              <dd className="min-w-0 truncate font-mono text-fg">{/^[0-9a-f]{64}$/.test(i.value) ? <IdChip id={i.value} n={12} title={`${i.value} · ${i.basis}`} /> : i.value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
       {running && <div className="mb-5"><InfoNote>This execution is running. Spans appear here as they are recorded (refreshing every 1.5 s).</InfoNote></div>}
 
       {(t.status !== "COMPLETED" && !running) && (
@@ -123,6 +143,8 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           <div>The run completed, but {t.failed_tool_execution_count ? <><b>{t.failed_tool_execution_count}</b> tool execution{t.failed_tool_execution_count === 1 ? "" : "s"} failed ({t.error_span_count} error span{t.error_span_count === 1 ? "" : "s"})</> : <><b>{t.error_span_count}</b> span(s) recorded problems</>}: <span className="text-warn">{label(earliestError.error_category)}</span> in <button className="font-mono text-accent hover:underline" onClick={() => setSelected(earliestError.span_id)}>{earliestError.name}</button>. {earliestError.error_message}</div>
         </div>
       )}
+
+      {guard?.present && <div className="mb-5"><GuardrailPanel g={guard} judgments={evalRuns} onSpan={setSelected} /></div>}
 
       <div className="grid gap-5 xl:grid-cols-[1fr_400px]">
         <Card className="min-w-0">
@@ -148,6 +170,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
             </Card>)}
         </div>
         <div className="space-y-5">
+          <EvidencePanel detail={data} runs={evalRuns} />
           <Card>
             <CardHeader title="Where the time went" subtitle="Total time inside each span kind (nested kinds overlap)" />
             <ul className="space-y-2.5 px-5 py-4">
@@ -172,6 +195,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
           {t.eval_run_id && <ButtonLink href={`/evaluations/${t.eval_run_id}`}><Beaker className="h-4 w-4" />Open evaluation run</ButtonLink>}
         </div>
       </div>
+      <div className="mt-5"><RawTrace detail={data} /></div>
     </div>
   );
 }

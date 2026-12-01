@@ -4,7 +4,7 @@ const API = "http://127.0.0.1:8000/api";
 
 test("navigation: every screen explains itself", async ({ page }) => {
   const screens: [string, RegExp][] = [
-    ["/", /Agent health at a glance/], ["/playground", /Run the research agent/], ["/runs", /Every recorded execution/],
+    ["/", /Agent health at a glance/], ["/playground", /Run the research agent/], ["/runs", /^Traces$/],
     ["/evaluations", /Score the agent on a frozen dataset/], ["/experiments", /Did the change actually help/],
     ["/diagnoses", /Why did a run fail/],
   ];

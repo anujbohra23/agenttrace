@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -206,3 +207,56 @@ def get_scores(evaluation_id: str, scoring_id: str, request: Request,
     scores = list(db.scalars(select(AgentEvalScore).where(AgentEvalScore.scoring_id == scoring.id)
                              .order_by(AgentEvalScore.config_name, AgentEvalScore.case_id, AgentEvalScore.repeat_index)))
     return sc.scoring_json(scoring, scores)
+
+
+@router.get("/traces/{trace_id}/evaluation-runs")
+def trace_evaluation_runs(trace_id: str, request: Request,
+                          db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """W1: the evaluation runs that recorded this trace, with every server-side judgment of them and the improvement
+    experiment that owns the evaluation. Read-only. Visibility is exactly that of the evaluation (``evaluation_for``)
+    and of the experiment (``improve.experiments.visible``); anything not visible is omitted, never summarized.
+    An empty list means no recorded evaluation run references this trace (not that one passed)."""
+    from app.api.deps import ensure_trace_readable
+    from app.db.models import AgentEvalRun, ImprovementExperiment, Trace
+    from app.improve import experiments as xp
+
+    ensure_trace_readable(request, db, trace_id)
+    if not re.fullmatch(r"[0-9a-f]{32}", trace_id) or db.get(Trace, trace_id) is None:
+        raise not_found("trace")
+    auth = _auth(request)
+    own_only = auth.get("evaluate_only") or auth.get("key_type") == "runner"
+    items: list[dict[str, Any]] = []
+    runs = db.scalars(select(AgentEvalRun).where(AgentEvalRun.trace_id == trace_id)
+                      .order_by(AgentEvalRun.recorded_at, AgentEvalRun.id))
+    for run in runs:
+        ev = db.get(AgentEvaluation, run.evaluation_id)
+        if ev is None or (own_only and ev.runner_key_id != auth.get("key_id")):
+            continue
+        scores = db.execute(
+            select(AgentEvalScore, AgentEvalScoring)
+            .join(AgentEvalScoring, AgentEvalScoring.id == AgentEvalScore.scoring_id)
+            .where(AgentEvalScore.run_id == run.id, AgentEvalScoring.evaluation_id == ev.id)
+            .order_by(AgentEvalScoring.created_at)).all()
+        experiment = None
+        x = db.scalars(select(ImprovementExperiment).where(ImprovementExperiment.evaluation_id == ev.id)).first()
+        if x is not None and xp.visible(db, auth, x):
+            role = ("baseline" if run.config_name == (x.baseline_config or {}).get("name")
+                    else "candidate" if run.config_name == (x.candidate_config or {}).get("name") else None)
+            experiment = {"id": x.id, "status": x.status, "purpose": x.purpose, "role": role,
+                          "gate_verdict": x.gate_verdict, "verdict_id": x.verdict_id,
+                          "measured_outcome": x.measured_outcome}
+        items.append({
+            "run": {"evaluation_id": ev.id, "config_name": run.config_name, "case_id": run.case_id,
+                    "repeat_index": run.repeat_index, "runner_status": run.runner_status,
+                    "verification": run.verification, "recorded_at": run.recorded_at},
+            "evaluation": {"id": ev.id, "status": ev.status, "agent_id": ev.agent_id, "source": ev.source,
+                           "dataset": {"id": ev.dataset_id, "version": ev.dataset_version}},
+            "scorings": [{"scoring_id": scoring.id, "suite": {"id": scoring.suite_id, "version": scoring.suite_version,
+                                                              "content_hash": scoring.suite_hash},
+                          "created_at": scoring.created_at, "outcome": score.outcome, "evidence": score.evidence,
+                          "safety_failed": score.safety_failed, "results": score.results,
+                          "runner_reported_passed": score.runner_reported_passed,
+                          "computed_by": "agenttrace (server-side)"} for score, scoring in scores],
+            "experiment": experiment,
+        })
+    return {"trace_id": trace_id, "items": items}
