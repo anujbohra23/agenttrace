@@ -127,7 +127,8 @@ function Datasets() {
             <CardHeader title="Datasets" />
             <div className="px-2 pb-2">
               {list.error ? <ErrorBox error={list.error} /> : !list.data ? <Skeleton className="h-24" /> : list.data.items.length === 0
-                ? <Empty title="No datasets yet" /> : list.data.items.map((d) => (
+                ? <Empty title="No datasets yet">A dataset holds the cases your agent is evaluated on. See{" "}
+                  <a className="underline" href="/onboarding">Get started</a> for an example JSONL file.</Empty> : list.data.items.map((d) => (
                   <button key={d.id} type="button" onClick={() => router.push(`/datasets?id=${d.id}`)} data-testid={`dataset-${d.name}`}
                           className={`block w-full rounded-md px-2 py-2 text-left text-sm hover:bg-panel-2 ${selected === d.id ? "bg-panel-2" : ""}`}>
                     <div className="font-medium">{d.name}</div>
