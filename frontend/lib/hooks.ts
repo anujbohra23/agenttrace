@@ -55,3 +55,18 @@ export function useResource<T>(fetcher: (() => Promise<T>) | null, deps: unknown
 }
 
 export const isActive = (s: string | undefined | null) => s === "PENDING" || s === "RUNNING";
+
+/** W1: whether a CSS media query matches (false on the server and where matchMedia is unavailable). One layout is
+ *  rendered at a time, so content never exists twice in the DOM. */
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(query);
+    const update = () => setMatches(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, [query]);
+  return matches;
+}
