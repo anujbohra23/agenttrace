@@ -115,6 +115,7 @@ export interface MeasuredChange {
 }
 export interface Experiment {
   id: string; status: ExperimentStatus; status_reason: string | null; loop?: { id: string; iteration: number } | null;
+  purpose?: "improvement" | "holdout_validation"; validation_id?: string | null;
   proposal: { id: string; content_hash: string; author: string; origin: "ai_generated" | "human_authored";
     approved_by: string; generation_id: string };
   diagnosis_id: string; agent_id: string; source: string;
