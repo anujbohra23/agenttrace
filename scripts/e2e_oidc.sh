@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # OIDC browser tests (S1.3b/S1.3c): a disposable oidc-mode stack (fake provider, backend in oidc mode, production UI)
-# and the Playwright specs auth-oidc, auth-ui, admin-ui, datasets-ui, agent-evals-ui and improve-auth-ui. Used by CI (.github/workflows/e2e-oidc.yml) and locally.
+# and the Playwright specs auth-oidc, auth-ui, admin-ui, datasets-ui, agent-evals-ui, improve-auth-ui and loop-auth-ui. Used by CI (.github/workflows/e2e-oidc.yml) and locally.
 #
 #   E2E_DATABASE_URL=postgresql+psycopg://…/an_EMPTY_database ./scripts/e2e_oidc.sh
 #
@@ -43,4 +43,5 @@ curl -sf "http://127.0.0.1:$API/api/health" >/dev/null || { tail -50 "$LOGS/api.
   "http://127.0.0.1:$API" "$LOGS/seed.json")
 E2E_OIDC=1 E2E_IDP_URL="http://127.0.0.1:$IDP" E2E_API_URL="http://127.0.0.1:$API" PLAYWRIGHT_BASE_URL="http://localhost:$UI" \
   E2E_SEED_FILE="$LOGS/seed.json" npx playwright test tests/e2e/auth-oidc.spec.ts tests/e2e/auth-ui.spec.ts \
-  tests/e2e/admin-ui.spec.ts tests/e2e/datasets-ui.spec.ts tests/e2e/agent-evals-ui.spec.ts tests/e2e/improve-auth-ui.spec.ts
+  tests/e2e/admin-ui.spec.ts tests/e2e/datasets-ui.spec.ts tests/e2e/agent-evals-ui.spec.ts tests/e2e/improve-auth-ui.spec.ts \
+  tests/e2e/loop-auth-ui.spec.ts

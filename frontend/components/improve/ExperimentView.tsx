@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th } from "@/components/ui";
 import { EvidenceBar, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
+import { LoopStart } from "@/components/improve/LoopStart";
 import { ApiError } from "@/lib/api";
 import { experimentsApi, originLabel, type Experiment, type MeasuredOutcome } from "@/lib/improve";
 import { ago } from "@/lib/format";
@@ -61,7 +62,8 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
         eyebrow={<span className="flex flex-wrap gap-1">
           <Link className="underline" href={`/agent-evaluations/diagnoses/${x.diagnosis_id}`}>Diagnosis</Link> →
           <Link className="underline" href={`/agent-evaluations/proposals/${x.proposal.generation_id}`}>Proposal</Link> →
-          <span>Experiment {x.id.slice(0, 12)}</span></span>}
+          <span>Experiment {x.id.slice(0, 12)}</span>
+          {x.loop && <> → <Link className="underline" href={`/agent-evaluations/loops/${x.loop.id}`}>Optimization loop (iteration {x.loop.iteration})</Link></>}</span>}
         title="Real-agent experiment"
         description={<span className="inline-flex flex-wrap items-center gap-2">
           <Badge tone={statusTone(x.status)} title="Execution status only (not whether the candidate improved)">execution: {x.status.toLowerCase()}</Badge>
@@ -167,6 +169,8 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
                 {g.cases.length > 0 && <span className="text-xs text-muted"> ({g.cases.join(", ")})</span>}</li>)}</ul>}
         </div>
       </Card>
+
+      {!x.loop && <LoopStart seedId={x.id} canSeed={x.status === "COMPLETED" && r.measured_change !== null} />}
     </div>
   );
 }

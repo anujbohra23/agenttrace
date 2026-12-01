@@ -212,9 +212,14 @@ def execute(req: RunRequest, s: ExecutorSettings, registry: Mapping[str, Entrypo
     except KeyboardInterrupt:
         # cancelled while the agent ran (run_case_process already killed its process group): close the trace.
         # The case token is revoked by the `finally` below either way.
-        if _trace_status(s.http, s.endpoint, req.trace_id) in (None, "RUNNING"):
-            close_trace(ep, req, s, started_at=started,
-                        reason=RunError(category="cancelled", message="the runner was cancelled during this case"))
+        # If AgentTrace is unreachable (the cancellation may be *because* it is), the trace cannot be closed now: it
+        # stays open on the server, which marks it incomplete when it ends, and the stop must not be lost to the error.
+        try:
+            if _trace_status(s.http, s.endpoint, req.trace_id) in (None, "RUNNING"):
+                close_trace(ep, req, s, started_at=started,
+                            reason=RunError(category="cancelled", message="the runner was cancelled during this case"))
+        except (httpx.HTTPError, CredentialRejected):
+            pass
         raise
     finally:
         if name is not None:

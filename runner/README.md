@@ -170,6 +170,45 @@ It also writes `candidate.json` and `experiment.json`.
 - A crash resumes: run the same command again, and the evaluation continues where it stopped.
 - The candidate exists only in memory and in the output directory. Your configuration files are never written.
 
+## Stopping when AgentTrace cancels, and optimization loops (I4)
+
+While `experiment` runs, a heartbeat asks AgentTrace every 15 s (`AGENTTRACE_RUNNER_HEARTBEAT_S`, 0.2–60) whether the
+experiment may continue. Each heartbeat has a 10 s request timeout. The runner stops through the same path as an
+operator's SIGINT/SIGTERM:
+- it kills the in-flight case's process group (SIGKILL) or removes its container;
+- it closes the trace (when AgentTrace is reachable) and the relay, and deletes the work directory;
+- it starts no further case and keeps every run already uploaded;
+- it finalizes the evaluation as `cancelled`. The experiment gets no verdict, so a stop never yields a PASS.
+
+When the runner stops depends on whether it can reach AgentTrace:
+
+| Situation | What the runner learns | When it stops |
+|---|---|---|
+| Connected; someone cancels the experiment or its loop | 409 `not_running` (CANCELLED) | within one heartbeat + one request timeout (about 25 s) |
+| Connected; the key is revoked, or the experiment is no longer visible | 401 / 403 / 404 | same bound |
+| Connected; the server failed the experiment (lease expired) | 409 (FAILED) | same bound |
+| **Outage:** no answer, timeouts or 5xx | nothing: it cannot hear of a cancellation | once no heartbeat has been accepted for `MAX_UNRENEWED_S` (60 s; `AGENTTRACE_RUNNER_MAX_UNRENEWED_S`, 1–900, never below two heartbeats), and at the latest when the last known lease (900 s) ends: about 85 s after the last accepted heartbeat with the defaults |
+
+One or two lost heartbeats do not stop a run. After an outage stop, AgentTrace still shows the experiment RUNNING until its lease
+expires (it then fails it) or a person cancels it. The run gets no verdict either way. These bounds cover the
+processes the runner started in the case's process group (or container). A process that left that group, or native
+code that ignores signals, is not covered; see the trust model.
+
+`loop` runs the experiments of an improvement loop that a person has approved, one at a time:
+
+```bash
+agenttrace-runner loop --loop <loop id> --registry ... --baseline-config ... --surface ... \
+  --endpoint https://agenttrace.example.com --api-key-file runner.key [--wait] [--poll-s 30]
+```
+
+It reads the loop with the runner key (a reduced view: experiment ids and statuses) and runs each APPROVED
+experiment through `agenttrace-runner experiment` in a child process, so every check above applies unchanged.
+It never approves anything, and it never runs a CREATED experiment (not yet authorized). With `--wait` it keeps
+polling until the loop has stopped or been cancelled. A signal stops the current child, which finalizes its evaluation as cancelled.
+
+**Exit codes:** 0 (every experiment it ran concluded, whatever the verdict, or none was approved), 1 (an
+experiment did not complete), 2 (the loop could not be read, or invalid options), 130 (cancelled).
+
 ## How a case runs
 
 1. **Entrypoints are allow-listed.** They come only from the registry the operator names (`module:ATTRIBUTE`). Case
