@@ -174,9 +174,12 @@ def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: st
               environment: str = "live", agent_version: str = "unknown", config_version: str | None = None,
               parent_traceparent: str | None = None, agent_id: str | None = None,
               synthetic_fault: str | None = None, trace_id: str | None = None,
-              attributes: dict[str, Any] | None = None) -> Iterator[SpanHandle]:
+              attributes: dict[str, Any] | None = None, config_hash: str | None = None) -> Iterator[SpanHandle]:
     """A run (trace) with a root agent span. Use ``parent_traceparent`` to link a run started by another service.
     ``synthetic_fault`` labels a deliberately injected test failure so it is never mistaken for an observed one.
+
+    ``config_hash`` (optional, the 64-hex hash of the configuration this run uses, e.g. a released one) lets
+    AgentTrace attribute production runs to a released configuration exactly (I5); ``config_version`` is a free label.
 
     ``trace_id`` (optional, 32 lowercase hex) lets a caller such as an evaluation runner pre-allocate the trace id,
     so it can still close the trace if this process dies. ``attributes`` (optional) are recorded on the root
@@ -185,12 +188,15 @@ def trace_run(client: V3Client, name: str, *, input: Any = None, workflow_id: st
         parent_traceparent = None  # malformed headers are ignored, never trusted
     if trace_id is not None and not _TRACE_ID.match(trace_id):
         raise ValueError("trace_id must be 32 lowercase hex characters")
+    if config_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", config_hash):
+        raise ValueError("config_hash must be 64 lowercase hex characters")
     trace_id, span_id = trace_id or secrets.token_hex(16), secrets.token_hex(8)
     aid = agent_id or client.agent_id
     started = _now()
     base = {"trace_id": trace_id, "agent_id": aid, "agent_version": agent_version, "name": name,
             "workflow_id": workflow_id, "environment": environment, "started_at": started,
             "input": bounded(input), "config_version": config_version, "parent_traceparent": parent_traceparent,
+            **({"config_hash": config_hash} if config_hash is not None else {}),
             "synthetic_fault": synthetic_fault}
     client.emit({"type": "run", "event_id": client._event_id("run"), "status": "running", **base})
     h = SpanHandle(span_id, trace_id)
