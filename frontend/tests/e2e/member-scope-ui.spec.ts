@@ -29,7 +29,10 @@ async function shot(page: Page, name: string) {
   if (!SHOTS) return;
   mkdirSync(SHOTS, { recursive: true });
   await page.waitForLoadState("networkidle");
-  await page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: false });
+  // the page content only: the sidebar's system status describes the test machine, not the pilot
+  const box = await page.locator("main").first().boundingBox();
+  if (!box) throw new Error("no main element to capture");
+  await page.screenshot({ path: join(SHOTS, `${name}.png`), clip: { x: box.x, y: 0, width: box.width, height: 900 } });
 }
 
 test.afterEach(async ({ request }) => {
@@ -49,14 +52,23 @@ test("a scoped tester is offered only their own sources' pages and records", asy
   const anyTrace = Object.values(s.traces)[0];
   await expect(page.getByText(anyTrace.slice(0, 8)).first()).toBeVisible();
   await shot(page, "01-traces");
+  const refused: string[] = [];  // no panel offered to a scoped tester may call a route the API refuses them
+  page.on("response", (r) => { if (r.url().includes("/api/") && r.status() === 403) refused.push(r.url()); });
   await page.goto(`/runs/${anyTrace}`);
-  await expect(page.getByText(anyTrace.slice(0, 8)).first()).toBeVisible();
-  await shot(page, "02-trace");
+  await expect(page.getByRole("tree", { name: "Span hierarchy and timeline" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Diagnose this run/ })).toHaveCount(0);
   await page.goto(`/agent-evaluations/${s.evaluation}`);
   await expect(page.getByTestId("evidence-bar")).toBeVisible();
-  await shot(page, "03-evaluation");
+  await shot(page, "02-evaluation");
+  await page.goto(`/agent-evaluations/verdicts/${s.verdict}`);
+  await expect(page.getByTestId("reasons")).toContainText("new_safety_failure");
+  await shot(page, "03-verdict");
+  await page.goto("/release");
+  await page.waitForLoadState("networkidle");
   await page.goto("/settings/keys");
   await expect(page.getByTestId("member-key-create")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expect(refused).toEqual([]);
 });
 
 test("another tester sees none of those records, and the API refuses what the UI hides", async ({ browser }) => {

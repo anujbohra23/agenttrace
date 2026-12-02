@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Beaker, Stethoscope, XCircle } from "lucide-react";
 import { api, newKey, type Diagnosis, type TraceDetail } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
+import { isScoped, useAuth } from "@/lib/auth";
 import { datetime, int, label, ms } from "@/lib/format";
 import { KIND_COLORS } from "@/lib/colors";
 import { Badge, Button, ButtonLink, Card, CardHeader, ErrorBox, IdChip, InfoNote, LoadingBlock, OutcomeBadge, StatusBadge, SyntheticBadge } from "@/components/ui";
@@ -33,6 +34,9 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
   const [diagError, setDiagError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const evalRuns = useResource(() => tracesApi.evaluationRuns(traceId), [traceId]);
+  // P4-C: members limited to their own sources are not offered trace diagnosis, lineage localization or replay
+  // (those routes are outside their allowlist; the API refuses them anyway).
+  const scoped = isScoped(useAuth().me);
   const guard = useMemo(() => (data ? guardEvidence(data) : null), [data]);
   const identity = useMemo(() => (data ? configIdentity(data) : []), [data]);
 
@@ -58,7 +62,7 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
   const totalMs = t.duration_ms ?? Math.max(...data.spans.map((s) => s.offset_ms + (s.duration_ms ?? 0)), 1);
   const span = data.spans.find((s) => s.span_id === selected) ?? null;
   const breakdown = Object.entries(data.kind_breakdown).filter(([k]) => k !== "agent" && k !== "node").sort((a, b) => b[1].total_ms - a[1].total_ms);
-  const canDiagnose = !running && t.agent_id !== "failure_investigator";
+  const canDiagnose = !running && t.agent_id !== "failure_investigator" && !scoped;
 
   async function diagnose() {
     setStarting(true); setDiagError(null);
@@ -160,8 +164,8 @@ export default function TracePage({ params }: { params: Promise<{ traceId: strin
       <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_360px]">
         <div className="space-y-5 min-w-0">
           <FindingsPanel traceId={t.trace_id} onSpan={setSelected} />
-          <LineagePanel traceId={t.trace_id} onSpan={setSelected} />
-          {t.environment && t.environment !== "legacy_unknown" && <ReplayLab traceId={t.trace_id} agentId={t.agent_id} config={(data.config ?? {}) as Record<string, unknown>} />}
+          {!scoped && <LineagePanel traceId={t.trace_id} onSpan={setSelected} />}
+          {!scoped && t.environment && t.environment !== "legacy_unknown" && <ReplayLab traceId={t.trace_id} agentId={t.agent_id} config={(data.config ?? {}) as Record<string, unknown>} />}
           <CausalEvents traceId={t.trace_id} onSpan={setSelected} telemetryStatus={t.telemetry_status} />
           {data.execution?.output && "answer" in data.execution.output && <AnswerPanel output={data.execution.output} />}
           {data.execution?.output?.ranked_passage_ids && (
