@@ -7,6 +7,7 @@ model's own answer (re-scored in memory, never stored) apart, and returns no ans
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import pytest
@@ -158,6 +159,8 @@ def test_interventions_for_a_held_out_dataset_count_decisions_only(env) -> None:
     assert body["summary"]["cand"] == {"guarded_runs": 2, "withheld": 2, "passed": 0}
     # no case ids anywhere (as keys or values); a substring check would also match random hex ids such as "ddacc1…"
     assert "case_id" not in json.dumps(body) and not {"c1", "c2"} & set(_strings(body))
+    # nor embedded in any text (word boundaries: never inside a hex id such as "ddacc1…")
+    assert not any(re.search(r"\bc[12]\b", x) for x in _strings(body))
     assert "SECRET" not in json.dumps(body)
     listed = env["c"].get("/api/v3/evaluations", headers=bearer(env["keys"]["reader"])).json()
     assert {x["id"]: x["dataset_role"] for x in listed["items"]}[ev_id] == "holdout"
