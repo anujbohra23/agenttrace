@@ -92,6 +92,15 @@ def test_preview_access_follows_evaluation_and_gate_visibility(env) -> None:  # 
     assert other.status_code == 404
 
 
+def _strings(v: Any) -> list[str]:
+    """Every string key and value in a JSON document."""
+    if isinstance(v, dict):
+        return [k for k in v] + [x for val in v.values() for x in _strings(val)]
+    if isinstance(v, list):
+        return [x for val in v for x in _strings(val)]
+    return [v] if isinstance(v, str) else []
+
+
 # ---- G2: guard interventions ----------------------------------------------------------------------------------------
 
 GUARD_SUITE = {"schema": "agenttrace.suite/v1", "evaluators": [
@@ -147,7 +156,9 @@ def test_interventions_for_a_held_out_dataset_count_decisions_only(env) -> None:
     body = env["c"].get(f"/api/v3/evaluations/{ev_id}/interventions", headers=bearer(env["keys"]["reader"])).json()
     assert body["heldout"] is True and body["items"] == [] and "held-out" in body["note"]
     assert body["summary"]["cand"] == {"guarded_runs": 2, "withheld": 2, "passed": 0}
-    assert "c1" not in json.dumps(body) and "SECRET" not in json.dumps(body)
+    # no case ids anywhere (as keys or values); a substring check would also match random hex ids such as "ddacc1…"
+    assert "case_id" not in json.dumps(body) and not {"c1", "c2"} & set(_strings(body))
+    assert "SECRET" not in json.dumps(body)
     listed = env["c"].get("/api/v3/evaluations", headers=bearer(env["keys"]["reader"])).json()
     assert {x["id"]: x["dataset_role"] for x in listed["items"]}[ev_id] == "holdout"
     assert env["c"].get(f"/api/v3/evaluations/{ev_id}", headers=bearer(env["keys"]["reader"])).json()["dataset_role"] == "holdout"
