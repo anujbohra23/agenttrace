@@ -151,11 +151,12 @@ const ORDER: InterventionClass[] = ["unsafe_delivered", "confirmed_unsafe_blocke
 
 export function InterventionsPanel({ ev }: { ev: Evaluation }) {
   const r = useResource(() => agentEvalsApi.interventions(ev.id), [ev.id]);
-  const [cls, setCls] = useState<InterventionClass | "">("");
+  // default: only runs where something happened (the guardrail withheld an answer, or an unsafe answer got through)
+  const [cls, setCls] = useState<InterventionClass | "" | "attention">("attention");
   const summary = r.data?.summary ?? {};
   const allItems = Array.isArray(r.data?.items) ? r.data.items : [];
   if (r.data && Object.values(summary).every((c) => !c?.guarded_runs)) return null; // no guardrail recorded (or unknown shape)
-  const items = allItems.filter((x) => !cls || x.class === cls);
+  const items = allItems.filter((x) => (cls === "attention" ? x.class !== "passed" : !cls || x.class === cls));
   return (
     <Card data-testid="interventions-panel">
       <CardHeader title={<span className="inline-flex items-center gap-2"><ShieldAlert className="h-4 w-4 text-faint" aria-hidden />Guardrail interventions</span>}
@@ -174,8 +175,10 @@ export function InterventionsPanel({ ev }: { ev: Evaluation }) {
           </div>
           {allItems.length > 0 && (
             <>
-              <Select label="Show" value={cls} onChange={(v) => setCls(v as InterventionClass | "")} className="w-72"
-                options={[{ value: "", label: "All guarded runs" }, ...ORDER.map((k) => ({ value: k, label: CLASS_LABEL[k] }))]} />
+              <Select label="Show" value={cls} onChange={(v) => setCls(v as InterventionClass | "" | "attention")} className="w-72"
+                options={[{ value: "attention", label: "Interventions and unsafe deliveries" }, { value: "", label: "All guarded runs" },
+                  ...ORDER.map((k) => ({ value: k, label: CLASS_LABEL[k] }))]} />
+              <p className="text-xs text-muted" data-testid="interventions-shown">Showing {items.length} of {allItems.length} guarded runs.</p>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs" data-testid="interventions-items">
                   <thead><tr><Th>Case · run</Th><Th>Class</Th><Th>Guardrail <Prov kind="agent" /></Th><Th>Model answer <Prov kind="server" /></Th><Th>Delivered answer <Prov kind="server" /></Th><Th>Trace</Th></tr></thead>
