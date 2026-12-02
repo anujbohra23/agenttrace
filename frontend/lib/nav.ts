@@ -6,7 +6,7 @@
 
 import {
   Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, History, LayoutDashboard, ListTree, type LucideIcon,
-  Play, Rocket, Scale, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
+  Play, Plug, Rocket, Scale, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
 } from "lucide-react";
 
 export type SectionId = "home" | "observe" | "evaluate" | "improve" | "release" | "configure" | "settings" | "legacy";
@@ -58,6 +58,7 @@ export const SECTIONS: Section[] = [
   ] },
   { id: "settings", label: "Settings", items: [
     { href: "/onboarding", label: "Get started", icon: Rocket, hint: "Connect an external agent, step by step" },
+    { href: "/settings/integrations", label: "Integrations", icon: Plug, hint: "Python, LangGraph, HTTP and runner setup" },
     { href: "/admin", label: "Administration", icon: UserCog, hint: "Members, invitations, API keys, audit", adminOnly: true },
   ] },
   { id: "legacy", label: "Legacy and built-in demos", items: [
@@ -128,6 +129,7 @@ export const ROUTES: RouteDef[] = [
   { pattern: "/configurations/history", nav: "/configurations/history" },
   { pattern: "/policies", nav: "/policies" },
   { pattern: "/onboarding", nav: "/onboarding" },
+  { pattern: "/settings/integrations", nav: "/settings/integrations" },
   { pattern: "/admin", nav: "/admin" },
   { pattern: "/playground", nav: "/playground" },
   { pattern: "/evaluations", nav: "/evaluations" },
