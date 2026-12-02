@@ -1,0 +1,44 @@
+# AgentTrace invite-only pilot (P4): an overlay on the dedicated deployment (deploy/dedicated/docker-compose.yml), for
+# one machine you control (a laptop or desktop) that is reached by invited testers through an HTTPS tunnel.
+# Architecture and trade-offs: docs/pilot/ARCHITECTURE.md. Operations: docs/pilot/OPERATIONS.md.
+#
+#   ./scripts/pilot.sh preflight        checks configuration, secrets and isolation; refuses unsafe setups
+#   ./scripts/pilot.sh up               the dedicated stack + this overlay, as compose project "agenttrace-pilot"
+#
+# What this overlay changes, and nothing else:
+# * the edge publishes one port, on 127.0.0.1 only: nothing on the machine's network interfaces. The tunnel client
+#   (on the same machine) is the only way in. PostgreSQL, the API, the worker and the UI stay unpublished.
+# * edge request rates: behind a tunnel every tester shares one client address, so the per-address limits act as
+#   shared limits and are set for about ten people (per-key ingestion quotas still apply per key, in the API).
+# * container logs are rotated (json-file, 5 x 10 MB per container): the pilot keeps no unbounded logs.
+# * memory limits sized for a 16 GB machine that is also someone's workstation.
+# Every dedicated-profile startup guard, TLS setting, header, secret-file rule and container hardening stays.
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "5"}
+
+services:
+  postgres:
+    <<: *logging
+    mem_limit: ${AGENTTRACE_POSTGRES_MEM:-1g}
+    stop_grace_period: 30s          # a clean shutdown checkpoint, not a crash recovery on next start
+  migrate:
+    <<: *logging
+  api:
+    <<: *logging
+  worker:
+    <<: *logging
+  web:
+    <<: *logging
+  edge:
+    <<: *logging
+    environment:
+      AGENTTRACE_EDGE_RATE_AUTH: ${AGENTTRACE_EDGE_RATE_AUTH:-120r/m}
+      AGENTTRACE_EDGE_RATE_ADMIN: ${AGENTTRACE_EDGE_RATE_ADMIN:-240r/m}
+      AGENTTRACE_EDGE_RATE_INGEST: ${AGENTTRACE_EDGE_RATE_INGEST:-3000r/m}
+      AGENTTRACE_EDGE_RATE_GENERAL: ${AGENTTRACE_EDGE_RATE_GENERAL:-3000r/m}
+      AGENTTRACE_EDGE_CONN_PER_ADDRESS: ${AGENTTRACE_EDGE_CONN_PER_ADDRESS:-256}
+    ports: !override
+      - "127.0.0.1:${AGENTTRACE_PILOT_PORT:-28443}:8443"   # loopback only; the tunnel forwards public HTTPS here
