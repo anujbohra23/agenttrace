@@ -228,3 +228,6 @@ jobs:
 
       - name: Dedicated TLS deployment smoke test (S1.4; isolated project, throwaway CA and fake OIDC provider)
         run: ./scripts/dedicated_smoke.sh
+
+      - name: Pilot smoke test and reliability drills (P4; loopback-only overlay, backup/restore, restarts, failed deploy)
+        run: ./scripts/pilot_smoke.sh
