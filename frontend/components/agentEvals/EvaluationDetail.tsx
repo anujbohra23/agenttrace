@@ -12,6 +12,8 @@ import { improveApi } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 import { EvalStatusBadge, EvidenceBadge, EvidenceBar, Hash, Prov, ProvenanceCard, VerdictBadge } from "@/components/agentEvals/parts";
+import { ExperimentsPanel, FailureExplorer, InterventionsPanel, QualityPanel } from "@/components/agentEvals/Analysis";
+import { roleOf } from "@/lib/evaluations";
 
 export function EvaluationDetail({ id }: { id: string }) {
   const ev = useResource(() => agentEvalsApi.get(id), [id]);
@@ -24,13 +26,21 @@ export function EvaluationDetail({ id }: { id: string }) {
         title={`Evaluation ${e.id.slice(0, 12)}`}
         description={<span className="inline-flex flex-wrap items-center gap-2"><EvalStatusBadge status={e.status} />
           {e.status_reason && <span className="text-sm text-muted">{e.status_reason}</span>}
-          {e.runner_reported_status && <span className="text-xs text-muted">runner said: {e.runner_reported_status} <Prov kind="runner" /></span>}</span>} />
+          {e.runner_reported_status && <span className="text-xs text-muted">runner said: {e.runner_reported_status} <Prov kind="runner" /></span>}
+          <Badge tone={roleOf(e).heldout ? "violet" : "neutral"} title="The dataset's role in the improvement engine">{roleOf(e).label} dataset · v{e.dataset.version}</Badge>
+          <span className="text-xs text-muted">{e.agent_id} · {e.source}</span></span>}
+        right={e.configs.length >= 2 ? <Link data-testid="compare-link" className="inline-flex h-9 items-center rounded-lg border border-line-2 bg-panel-2 px-3.5 text-sm hover:bg-line"
+          href={`/agent-evaluations/compare?baseline=${e.id}:${e.configs[0].name}&candidate=${e.id}:${e.configs[1].name}`}>Compare configurations</Link> : undefined} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card><CardHeader title="Provenance" subtitle="What was run, by whom, from where" /><div className="px-4 pb-4"><ProvenanceCard ev={e} /></div></Card>
         <Execution ev={e} />
       </div>
       <Scorings ev={e} />
+      <QualityPanel ev={e} />
+      <InterventionsPanel ev={e} />
+      <FailureExplorer ev={e} />
       <Verdicts ev={e} />
+      <ExperimentsPanel ev={e} />
       <Diagnoses ev={e} />
       <Runs ev={e} />
     </div>

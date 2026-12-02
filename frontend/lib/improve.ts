@@ -152,6 +152,8 @@ export const experimentsApi = {
   get: (id: string) => api.get<Experiment>(`/v3/improvement-experiments/${e(id)}`),
   /** W0: most recent first, across agents (the server applies source visibility). */
   recent: (limit = 25) => api.get<{ items: Experiment[] }>(`/v3/improvement-experiments?limit=${limit}`),
+  /** W2: the experiment whose execution produced this evaluation (none for a plain evaluation). */
+  byEvaluation: (evaluationId: string) => api.get<{ items: Experiment[] }>(`/v3/improvement-experiments?evaluation_id=${e(evaluationId)}`),
   approve: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/approve`, { note }),
   cancel: (id: string, note?: string) => api.post<Experiment>(`/v3/improvement-experiments/${e(id)}/cancel`, { note }),
 };

@@ -22,7 +22,10 @@ export function VerdictDetail({ id }: { id: string }) {
       <PageHeader eyebrow={<Link href="/agent-evaluations?tab=verdicts" className="underline">Verdicts</Link>}
         title={`Verdict ${d.id.slice(0, 12)}`}
         description={<span className="inline-flex items-center gap-2"><VerdictBadge verdict={d.verdict} /><Prov kind="server" />
-          <span className="text-xs text-muted">decided {datetime(d.created_at)} by {d.created_by}</span></span>} />
+          <span className="text-xs text-muted">decided {datetime(d.created_at)} by {d.created_by}</span></span>}
+        right={<Link className="inline-flex h-9 items-center rounded-lg border border-line-2 bg-panel-2 px-3.5 text-sm hover:bg-line"
+          href={`/agent-evaluations/compare?baseline=${d.baseline.evaluation_id}:${d.baseline.config}&candidate=${d.candidate.evaluation_id}:${d.candidate.config}&gate=${d.gate.id}&gate_version=${d.gate.version}`}>
+          Open in comparison workspace</Link>} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card><CardHeader title="Reasons" subtitle="FAIL wins over INCONCLUSIVE, which wins over PASS" /><div className="px-4 pb-4"><ReasonList reasons={d.reasons} /></div></Card>
         <Card><CardHeader title="Provenance" subtitle="Every input, by id and content hash (immutable)" />
