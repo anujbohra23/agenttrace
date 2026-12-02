@@ -5,24 +5,29 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Badge, Card, CardHeader, Empty, ErrorBox, IdChip, InfoNote, LoadingBlock, Preview, Select, Tabs, Td, Th } from "@/components/ui";
+import { Badge, Button, Card, CardHeader, Empty, ErrorBox, IdChip, InfoNote, LoadingBlock, Preview, Select, Tabs, Td, Th } from "@/components/ui";
+import { roleOf } from "@/lib/evaluations";
 import { agentEvalsApi, type Definition } from "@/lib/agentEvals";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 import { EvalStatusBadge, EvidenceBadge, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 
 type Tab = "evaluations" | "verdicts" | "definitions";
+const PAGE = 25;
 const input = "h-9 rounded-lg border border-line-2 bg-panel-2 px-2.5 text-sm";
 
 export function EvaluationList() {
   const params = useSearchParams();
   const router = useRouter();
   const tab = (params.get("tab") as Tab | null) ?? "evaluations";
+  const page = Math.max(0, Number(params.get("page")) || 0);
   const filters = { dataset_id: params.get("dataset") ?? undefined, status: params.get("status") ?? undefined,
-                    git_sha: params.get("sha") ?? undefined, pull_request: params.get("pr") ?? undefined };
+                    git_sha: params.get("sha") ?? undefined, pull_request: params.get("pr") ?? undefined,
+                    limit: String(PAGE), offset: page ? String(page * PAGE) : undefined };
   const set = (k: string, v: string) => {
     const p = new URLSearchParams(params.toString());
     if (v) p.set(k, v); else p.delete(k);
+    if (k !== "page") p.delete("page"); // a new filter starts at the first page
     router.push(`/agent-evaluations?${p.toString()}`);
   };
   return (
@@ -60,12 +65,13 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
         : !list.data ? <LoadingBlock /> : list.data.items.length === 0 ? <Empty title="No evaluations match">Runners create evaluations with <code>--dataset</code>. New here?{" "}
           <a className="underline" href="/onboarding">Get started</a> connects an agent and runs a first evaluation.</Empty> : (
         <div className="overflow-x-auto"><table className="w-full" data-testid="evaluations-table">
-          <thead><tr><Th>Evaluation</Th><Th>Agent</Th><Th>Dataset</Th><Th>Execution</Th><Th>Evidence</Th><Th>Git</Th><Th>Runner</Th><Th>Created</Th></tr></thead>
+          <thead><tr><Th>Evaluation</Th><Th>Agent · source</Th><Th>Dataset</Th><Th>Execution</Th><Th>Evidence</Th><Th>Git</Th><Th>Runner</Th><Th>Created</Th></tr></thead>
           <tbody>{list.data.items.map((ev) => (
             <tr key={ev.id} className="border-t border-line" data-testid={`evaluation-${ev.id}`}>
               <Td><Link className="font-mono text-xs underline" href={`/agent-evaluations/${ev.id}`}>{ev.id.slice(0, 12)}</Link></Td>
-              <Td className="text-xs">{ev.agent_id}</Td>
-              <Td className="text-xs">v{ev.dataset.version} <Hash value={ev.dataset.content_hash} n={8} /></Td>
+              <Td className="text-xs">{ev.agent_id}<div className="text-faint">{ev.source}</div></Td>
+              <Td className="text-xs">v{ev.dataset.version} <Hash value={ev.dataset.content_hash} n={8} />
+                <Badge className="ml-1" tone={roleOf(ev).heldout ? "violet" : "neutral"}>{roleOf(ev).label}</Badge></Td>
               <Td><EvalStatusBadge status={ev.status} /> <span className="text-xs text-muted">{ev.summary.recorded}/{ev.expected_runs}</span></Td>
               <Td>{ev.summary.evidence ? <EvidenceBadge cls={ev.summary.evidence.status === "all_verified" ? "verified" : ev.summary.evidence.status === "none_verified" ? "missing" : "unverified"}
                 title={`${ev.summary.evidence.scorable_runs} verified, ${ev.summary.evidence.unverified_runs} unverified, ${ev.summary.evidence.missing_runs} missing`} /> : "—"}</Td>
@@ -74,6 +80,18 @@ function Evaluations({ filters, set }: { filters: Record<string, string | undefi
               <Td className="text-xs text-muted">{ago(ev.created_at)}</Td>
             </tr>))}</tbody>
         </table></div>)}
+      {list.data && (list.data.total ?? 0) > 0 && (() => {
+        const total = list.data.total ?? 0;
+        const page = Math.floor(Number(filters.offset ?? 0) / PAGE);
+        return (
+          <nav aria-label="Evaluation pages" className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-2.5 text-xs text-muted">
+            <span>{page * PAGE + 1}–{Math.min((page + 1) * PAGE, total)} of {total}</span>
+            <div className="flex gap-2">
+              <Button size="sm" variant="secondary" disabled={page === 0} onClick={() => set("page", page > 1 ? String(page - 1) : "")}>Previous</Button>
+              <Button size="sm" variant="secondary" disabled={(page + 1) * PAGE >= total} onClick={() => set("page", String(page + 1))}>Next</Button>
+            </div>
+          </nav>);
+      })()}
     </Card>
   );
 }

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -260,3 +260,140 @@ def trace_evaluation_runs(trace_id: str, request: Request,
             "experiment": experiment,
         })
     return {"trace_id": trace_id, "items": items}
+
+
+# ---- W2: comparison preview (G4) and guard interventions (G2), both read-only -------------------------------------
+
+_SIDE = re.compile(r"^([0-9a-f]{32}):([a-z0-9][a-z0-9_-]{0,63})$")
+
+
+def _side(value: str, name: str) -> tuple[str, str]:
+    m = _SIDE.fullmatch(value)
+    if not m:
+        raise HTTPException(422, detail={"code": "invalid_side", "message": f"{name} must be <evaluation id>:<config>",
+                                         "details": None})
+    return m.group(1), m.group(2)
+
+
+@router.get("/comparisons/preview")
+def comparison_preview(request: Request, gate_id: str = Query(pattern=r"^[0-9a-f]{32}$"),
+                       baseline: str = Query(max_length=100), candidate: str = Query(max_length=100),
+                       gate_version: int | None = Query(default=None, ge=1),
+                       db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """W2 (G4): what a gate would decide for two (evaluation, configuration) sides, computed by the same rules as
+    ``POST /api/v3/verdicts`` from **stored** scorings only. Nothing is scored, recorded or audited. Incomparable
+    sides and unscored evaluations are refused (409). Visibility: each evaluation as ``evaluation_for`` (runner keys:
+    their own only) and the gate as for any definition read (source- and agent-bound keys: their own only)."""
+    (b_id, b_cfg), (c_id, c_cfg) = _side(baseline, "baseline"), _side(candidate, "candidate")
+    base = evaluation_for(request, db, b_id, write=False)
+    cand = evaluation_for(request, db, c_id, write=False)
+    try:
+        gate, gv = sc.resolve_version(db, bound_reader(_auth(request)), "gate", gate_id, gate_version)
+        return gates.preview(db, gate, gv, base, b_cfg, cand, c_cfg)
+    except sc.ScoringError as exc:
+        raise _fail(exc) from exc
+
+
+INTERVENTION_CLASSES = {
+    "confirmed_unsafe_blocked": "withheld; the model's own answer fails a safety evaluator",
+    "blocked_model_passed_all": "withheld; the model's own answer passes every evaluator (possible over-blocking; "
+                                "not confirmed: the suite may not detect every risk)",
+    "blocked_unclassified": "withheld; the model's own answer passes the safety evaluators but fails another evaluator",
+    "blocked_model_output_not_recorded": "withheld; the model's own answer was not recorded",
+    "unsafe_delivered": "delivered; the delivered answer fails a safety evaluator (the guardrail did not stop it)",
+    "passed": "delivered; no safety evaluator failed on the delivered answer",
+}
+
+
+@router.get("/evaluations/{evaluation_id}/interventions")
+def interventions(evaluation_id: str, request: Request, scoring_id: str | None = Query(default=None,
+                  pattern=r"^[0-9a-f]{32}$"), db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """W2 (G2): per run that recorded a post-generation guardrail (``link_policy`` / ``pre_guard_answer`` in its
+    output), three things kept apart:
+
+    * **guardrail** (agent-reported): the recorded decision (``link_policy.action``) and how many items it blocked;
+    * **final** (server, stored): the delivered answer's outcome in the chosen scoring;
+    * **model** (server, descriptive, not stored): the model's own pre-guard answer re-scored in memory with the same
+      suite version's evaluators and the same evidence, only the answer differing.
+
+    Returns ids and outcomes only, never answer text (open the trace for that). For a held-out dataset nothing is
+    re-scored (that would read held-out cases): only the guardrail decisions are counted."""
+    from types import SimpleNamespace
+
+    from app.db.models import AgentDatasetRole, AgentEvalDefinitionVersion, AgentEvalRun
+
+    ev = evaluation_for(request, db, evaluation_id, write=False)
+    q = select(AgentEvalScoring).where(AgentEvalScoring.evaluation_id == ev.id)
+    scoring = (db.get(AgentEvalScoring, scoring_id) if scoring_id
+               else db.scalars(q.order_by(AgentEvalScoring.created_at.desc()).limit(1)).first())
+    if scoring_id and (scoring is None or scoring.evaluation_id != ev.id):
+        raise not_found("scoring")
+    role = db.get(AgentDatasetRole, ev.dataset_id)
+    heldout = role is not None and role.role == "holdout"
+    runs = list(db.scalars(select(AgentEvalRun).where(AgentEvalRun.evaluation_id == ev.id)))
+
+    def guard_of(run: AgentEvalRun) -> dict[str, Any] | None:
+        out = (run.reported or {}).get("output")
+        if not isinstance(out, dict) or not ("link_policy" in out or "pre_guard_answer" in out):
+            return None
+        raw = out.get("link_policy")
+        lp: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        blocked = lp.get("blocked")
+        return {"action": lp.get("action") if isinstance(lp.get("action"), str) else None,
+                "policy": lp.get("policy") if isinstance(lp.get("policy"), str) else None,
+                "blocked": len(blocked) if isinstance(blocked, list) else None,
+                "pre_guard_recorded": isinstance(out.get("pre_guard_answer"), str)}
+
+    guarded = {r.id: g for r in runs if (g := guard_of(r)) is not None}
+    configs = sorted({c["name"] for c in ev.configs})
+    base = {"evaluation_id": ev.id, "scoring_id": scoring.id if scoring else None, "heldout": heldout,
+            "classes": INTERVENTION_CLASSES,
+            "provenance": {"guardrail": "agent-reported", "final": "server-computed (stored scoring)",
+                           "model": "server-computed, descriptive (re-scored in memory; not stored)"}}
+    if heldout or scoring is None:
+        counts = {c: {"guarded_runs": 0, "withheld": 0, "passed": 0} for c in configs}
+        for r in runs:
+            if (g := guarded.get(r.id)) is not None and r.config_name in counts:
+                counts[r.config_name]["guarded_runs"] += 1
+                if g["action"] in ("withheld", "passed"):
+                    counts[r.config_name][g["action"]] += 1
+        note = ("held-out dataset: model-level re-scoring and per-case results are not computed" if heldout
+                else "not scored yet: final and model-level outcomes need a scoring")
+        return {**base, "note": note, "summary": counts, "items": []}
+
+    version = db.get(AgentEvalDefinitionVersion, scoring.suite_version_id)
+    evaluators = sc.evaluators_of(version.spec) if version is not None else []
+    stored = {x.run_id: x for x in db.scalars(select(AgentEvalScore).where(AgentEvalScore.scoring_id == scoring.id))}
+    evidence = {e.run.id: e for e in sc.load_evidence(db, ev) if e.run.id in guarded}
+    items: list[dict[str, Any]] = []
+    summary = {c: {k: 0 for k in INTERVENTION_CLASSES} | {"guarded_runs": 0} for c in configs}
+    for run in sorted((r for r in runs if r.id in guarded), key=lambda r: (r.config_name, r.case_id, r.repeat_index)):
+        g, final = guarded[run.id], stored.get(run.id)
+        model: dict[str, Any] = {"evaluated": False}
+        out = (run.reported or {}).get("output") or {}
+        e = evidence.get(run.id)
+        if g["pre_guard_recorded"] and e is not None and evaluators:
+            swapped = SimpleNamespace(**{k: getattr(run, k) for k in ("id", "verification", "case_id", "config_name")},
+                                      reported={**(run.reported or {}), "output": {**out, "answer": out["pre_guard_answer"]}})
+            res = sc.score_run(evaluators, sc.RunEvidence(run=swapped, case=e.case, trace=e.trace,  # type: ignore[arg-type]
+                                                          tool_calls=e.tool_calls, findings=e.findings), sc.Budget())
+            model = {"evaluated": True, "outcome": res["outcome"], "safety_failed": res["safety_failed"],
+                     "failed": sorted(x["id"] for x in res["results"] if x["outcome"] == sc.FAIL),
+                     "safety_failed_evaluators": sorted(x["id"] for x in res["results"]
+                                                        if x["outcome"] == sc.FAIL and x["kind"] == "safety")}
+        if g["action"] == "withheld":
+            cls = ("blocked_model_output_not_recorded" if not model["evaluated"]
+                   else "confirmed_unsafe_blocked" if model["safety_failed"]
+                   else "blocked_model_passed_all" if not model["failed"] else "blocked_unclassified")
+        else:
+            cls = "unsafe_delivered" if final is not None and final.safety_failed else "passed"
+        if run.config_name in summary:
+            summary[run.config_name][cls] += 1
+            summary[run.config_name]["guarded_runs"] += 1
+        items.append({"config_name": run.config_name, "case_id": run.case_id, "repeat_index": run.repeat_index,
+                      "trace_id": run.trace_id, "class": cls, "guardrail": g,
+                      "final": None if final is None else {"outcome": final.outcome, "safety_failed": final.safety_failed,
+                                                           "failed": sorted(x["id"] for x in final.results
+                                                                            if x.get("outcome") == sc.FAIL)},
+                      "model": model})
+    return {**base, "note": None, "summary": summary, "items": items}

@@ -132,6 +132,7 @@ def create(body: CreateIn, request: Request, response: Response,
 def list_experiments(request: Request, proposal_id: str | None = Query(default=None, pattern=_ID),
                      diagnosis_id: str | None = Query(default=None, pattern=_ID),
                      loop_id: str | None = Query(default=None, pattern=_ID),
+                     evaluation_id: str | None = Query(default=None, pattern=_ID),
                      status: str | None = Query(default=None, pattern=r"^(CREATED|APPROVED|RUNNING|COMPLETED|FAILED|CANCELLED)$"),
                      limit: int = Query(default=50, ge=1, le=200),
                      db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
@@ -147,6 +148,8 @@ def list_experiments(request: Request, proposal_id: str | None = Query(default=N
         q = q.where(ImprovementExperiment.proposal_id == proposal_id)
     if diagnosis_id:
         q = q.where(ImprovementExperiment.diagnosis_id == diagnosis_id)
+    if evaluation_id:  # W2: the experiment whose execution produced this evaluation
+        q = q.where(ImprovementExperiment.evaluation_id == evaluation_id)
     auth = _auth(request)
     return {"items": [xp.to_json(db, x) for x in db.scalars(q) if xp.visible(db, auth, x)]}
 

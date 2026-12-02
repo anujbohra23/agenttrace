@@ -65,11 +65,17 @@ def create(body: evals.EvaluationIn, request: Request, response: Response,
 @router.get("")
 def list_evaluations(request: Request, dataset_id: str | None = None, agent_id: str | None = None,
                      status: str | None = None, git_sha: str | None = None, pull_request: int | None = None,
-                     limit: int = 50,
+                     source: str | None = None, limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """Newest first. W2: ``offset`` pages through the same ordering and ``total`` counts every match (so a page is
+    never mistaken for the whole history); ``dataset_role`` says whether the dataset is held out."""
+    from sqlalchemy import func
+
+    from app.db.models import AgentDatasetRole
+
     evals.sweep(_factory(request))
     auth = _auth(request)
-    q = select(AgentEvaluation).order_by(AgentEvaluation.created_at.desc()).limit(max(1, min(limit, 200)))
+    q = select(AgentEvaluation)
     if auth.get("evaluate_only"):
         q = q.where(AgentEvaluation.runner_key_id == auth.get("key_id"))
     if dataset_id:
@@ -82,7 +88,15 @@ def list_evaluations(request: Request, dataset_id: str | None = None, agent_id: 
         q = q.where(AgentEvaluation.git["sha"].as_string().startswith(git_sha.lower()[:64]))
     if pull_request is not None:
         q = q.where(AgentEvaluation.git["pull_request"].as_integer() == pull_request)
-    return {"items": [evals.evaluation_json(db, ev) for ev in db.scalars(q)]}
+    if source:
+        q = q.where(AgentEvaluation.source == source)
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    page = list(db.scalars(q.order_by(AgentEvaluation.created_at.desc(), AgentEvaluation.id)
+                           .limit(max(1, min(limit, 200))).offset(max(0, offset))))
+    roles = {r.dataset_id: r.role for r in db.scalars(select(AgentDatasetRole).where(
+        AgentDatasetRole.dataset_id.in_({ev.dataset_id for ev in page})))} if page else {}
+    return {"items": [{**evals.evaluation_json(db, ev), "dataset_role": roles.get(ev.dataset_id)} for ev in page],
+            "total": total, "limit": max(1, min(limit, 200)), "offset": max(0, offset)}
 
 
 def _readable(request: Request, db: Session, evaluation_id: str) -> AgentEvaluation:
@@ -96,8 +110,12 @@ def _readable(request: Request, db: Session, evaluation_id: str) -> AgentEvaluat
 @router.get("/{evaluation_id}")
 def get_evaluation(evaluation_id: str, request: Request,
                    db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.db.models import AgentDatasetRole
+
     evals.sweep(_factory(request), evaluation_id)
-    return evals.evaluation_json(db, _readable(request, db, evaluation_id))
+    ev = _readable(request, db, evaluation_id)
+    role = db.get(AgentDatasetRole, ev.dataset_id)
+    return {**evals.evaluation_json(db, ev), "dataset_role": role.role if role else None}
 
 
 @router.get("/{evaluation_id}/runs")

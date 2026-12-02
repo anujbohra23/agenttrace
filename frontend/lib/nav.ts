@@ -6,7 +6,7 @@
 
 import {
   Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, type LucideIcon,
-  Play, Rocket, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
+  Play, Rocket, Scale, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
 } from "lucide-react";
 
 export type SectionId = "home" | "observe" | "evaluate" | "improve" | "release" | "configure" | "settings" | "legacy";
@@ -40,6 +40,7 @@ export const SECTIONS: Section[] = [
   ] },
   { id: "evaluate", label: "Evaluate", items: [
     { href: "/agent-evaluations", label: "Evaluations", icon: ClipboardCheck, hint: "Evaluations, scores and gate verdicts" },
+    { href: "/agent-evaluations/compare", label: "Compare", icon: Scale, hint: "Baseline versus candidate under a gate" },
     { href: "/datasets", label: "Datasets", icon: Database, hint: "Versioned evaluation cases" },
   ] },
   { id: "improve", label: "Improve", items: [
@@ -106,6 +107,7 @@ export const ROUTES: RouteDef[] = [
   { pattern: "/agents/[id]", nav: "/agents", title: "Agent {id}" },
   { pattern: "/incidents", nav: "/incidents" },
   { pattern: "/agent-evaluations", nav: "/agent-evaluations" },
+  { pattern: "/agent-evaluations/compare", nav: "/agent-evaluations/compare" },
   { pattern: "/agent-evaluations/verdicts/[id]", nav: "/agent-evaluations", title: "Verdict {id}" },
   { pattern: "/agent-evaluations/diagnoses/[id]", nav: "/improve", title: "Diagnosis {id}" },
   { pattern: "/agent-evaluations/proposals/[id]", nav: "/improve", title: "Proposals {id}" },
