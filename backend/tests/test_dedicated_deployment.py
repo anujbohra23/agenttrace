@@ -136,13 +136,13 @@ def test_every_demo_route_exists_and_is_refused_when_demo_agents_are_off(factory
             r = c.request(method, path, json={})
             assert r.status_code == 403 and r.json()["error"]["code"] == "demo_disabled", (method, path, r.text)
         assert c.post("/api/v3/policies/test", json={"definition": {}, "trace_ids": []}).status_code != 403
-        assert c.get("/api/auth/me").json()["features"] == {"demo_agents": False}
+        assert c.get("/api/auth/me").json()["features"]["demo_agents"] is False
 
 
 def test_demo_agents_stay_on_in_development(factory, migrated) -> None:
     with TestClient(create_app(start_worker=False, warm=False, database_url=migrated)) as c:
         assert c.post("/api/v3/refund/run", json={}).status_code != 403
-        assert c.get("/api/auth/me").json()["features"] == {"demo_agents": True}
+        assert c.get("/api/auth/me").json()["features"]["demo_agents"] is True
 
 
 # ---- ingestion quotas -------------------------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # OIDC browser tests (S1.3b/S1.3c): a disposable oidc-mode stack (fake provider, backend in oidc mode, production UI)
-# and the Playwright specs auth-oidc, auth-ui, admin-ui, datasets-ui, agent-evals-ui, improve-auth-ui, loop-auth-ui, release-auth-ui and onboarding-ui. Used by CI (.github/workflows/e2e-oidc.yml) and locally.
+# and the Playwright specs auth-oidc, auth-ui, admin-ui, datasets-ui, agent-evals-ui, improve-auth-ui, loop-auth-ui, release-auth-ui,
+# onboarding-ui and member-scope-ui (P4-C; with E2E_SCREENSHOTS_DIR it also saves the P5 landing-page screenshots). Used by CI (.github/workflows/e2e-oidc.yml) and locally.
 #
 #   E2E_DATABASE_URL=postgresql+psycopg://…/an_EMPTY_database ./scripts/e2e_oidc.sh
 #
@@ -29,6 +30,9 @@ export AGENTTRACE_AUTH_MODE=oidc AGENTTRACE_OIDC_ISSUER="http://127.0.0.1:$IDP" 
 for pair in root@example.com:admin root2@example.com:admin alice@example.com:operator viewer@example.com:viewer approver@example.com:approver; do
   "$PY" -m app.admin invite --email "${pair%%:*}" --role "${pair##*:}" >/dev/null
 done
+# P4-C: two pilot testers limited to their own sources (the seeded evaluation's source, and one with no records)
+"$PY" -m app.admin invite --email tester@example.com --role operator --sources e2e-src >/dev/null
+"$PY" -m app.admin invite --email other@example.com --role operator --sources other-src >/dev/null
 "$PY" -m tests.oidc_fake_server "$IDP" > "$LOGS/idp.log" 2>&1 & pids+=($!)
 "$PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$API" > "$LOGS/api.log" 2>&1 & pids+=($!)
 cd "$ROOT/frontend"
@@ -44,4 +48,5 @@ curl -sf "http://127.0.0.1:$API/api/health" >/dev/null || { tail -50 "$LOGS/api.
 E2E_OIDC=1 E2E_IDP_URL="http://127.0.0.1:$IDP" E2E_API_URL="http://127.0.0.1:$API" PLAYWRIGHT_BASE_URL="http://localhost:$UI" \
   E2E_SEED_FILE="$LOGS/seed.json" npx playwright test tests/e2e/auth-oidc.spec.ts tests/e2e/auth-ui.spec.ts \
   tests/e2e/admin-ui.spec.ts tests/e2e/datasets-ui.spec.ts tests/e2e/agent-evals-ui.spec.ts tests/e2e/improve-auth-ui.spec.ts \
-  tests/e2e/loop-auth-ui.spec.ts tests/e2e/release-auth-ui.spec.ts tests/e2e/onboarding-ui.spec.ts
+  tests/e2e/loop-auth-ui.spec.ts tests/e2e/release-auth-ui.spec.ts tests/e2e/onboarding-ui.spec.ts \
+  tests/e2e/member-scope-ui.spec.ts

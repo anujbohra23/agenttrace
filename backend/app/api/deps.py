@@ -12,12 +12,16 @@ def ensure_trace_readable(request: Request, db: Session, trace_id: str) -> None:
     """S1.2 ``read_own``: a key with only that scope reads a trace only if it is owned by one of the key's sources.
     Anything else is answered exactly like a trace that does not exist (no disclosure of other sources' traces)."""
     auth = getattr(request.state, "auth", None) or {}
-    if not auth.get("read_own_only"):
+    from app.auth.scope import member_sources
+
+    scoped = member_sources(auth)  # P4-C: a source-scoped member, the same rule over the member's sources
+    if not auth.get("read_own_only") and scoped is None:
         return
     from app.db.models import Trace
 
+    allowed = scoped if scoped is not None else (auth.get("allowed_sources") or [])
     tr = db.get(Trace, trace_id)
-    if tr is None or tr.source is None or tr.source not in (auth.get("allowed_sources") or []):
+    if tr is None or tr.source is None or tr.source not in allowed:
         raise not_found("trace")
 
 

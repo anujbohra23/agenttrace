@@ -130,7 +130,8 @@ def member_json(m: Membership, u: User) -> dict[str, Any]:
     return {"user_id": u.id, "email": u.email, "name": u.name, "role": m.role, "disabled": u.disabled_at is not None,
             "disabled_at": u.disabled_at, "disabled_by": u.disabled_by, "last_login_at": u.last_login_at,
             "member_since": m.created_at, "added_by": m.created_by, "role_updated_at": m.updated_at,
-            "role_updated_by": m.updated_by}
+            "role_updated_by": m.updated_by,
+            "sources": m.allowed_sources if m.role != "admin" else None}  # P4-C (None: the whole workspace)
 
 
 def list_members(s: Session) -> list[dict[str, Any]]:
@@ -223,19 +224,63 @@ def invitation_json(inv: Invitation) -> dict[str, Any]:
     return {"id": inv.id, "email": inv.email, "role": inv.role, "state": invitation_state(inv),
             "created_by": inv.created_by, "created_at": inv.created_at, "expires_at": inv.expires_at,
             "accepted_by": inv.accepted_by, "accepted_at": inv.accepted_at, "revoked_at": inv.revoked_at,
-            "revoked_by": inv.revoked_by}
+            "revoked_by": inv.revoked_by, "sources": inv.allowed_sources}
 
 
 def list_invitations(s: Session) -> list[dict[str, Any]]:
     return [invitation_json(i) for i in s.scalars(select(Invitation).order_by(Invitation.created_at.desc()))]
 
 
+def member_sources_for(role: str, sources: list[str] | None, action: str) -> list[str] | None:
+    """P4-C: validate the sources a (non-admin) member is limited to. Admins are never scoped; with member isolation
+    "source" every other role must have at least one source (fail closed, never the whole workspace)."""
+    if role == "admin":
+        if sources:
+            raise AdminRefused("admin_not_scoped", "administrators see the whole workspace; do not assign sources",
+                               action=action, status=422)
+        return None
+    if sources is None or not sources:
+        if get_settings().member_isolation == "source":
+            raise AdminRefused("sources_required", "member isolation is 'source': assign one or more sources "
+                                                   "(for example --sources pilot-alice)", action=action, status=422)
+        return None
+    if any(str(x).lower().startswith("atk_") for x in sources):
+        raise AdminRefused("invalid_sources", "source names may not start with 'atk_'", action=action, status=422)
+    try:
+        return key_admin._check_names("source", list(sources))
+    except ValueError as exc:
+        raise AdminRefused("invalid_sources", str(exc), action=action, status=422) from exc
+
+
+def set_member_sources(s: Session, actor: Actor, *, user_id: str, sources: list[str]) -> dict[str, Any]:
+    """Replace a non-admin member's sources. Widening grants access to more records, so it needs a recent sign-in."""
+    act = "member.sources_changed"
+    require_fresh(actor, act, target_type="user", target_id=user_id)
+    ws = _authorize(s, actor, act)
+    m = s.get(Membership, (user_id, ws), populate_existing=True)
+    u = s.get(User, user_id)
+    if m is None or u is None:
+        raise AdminRefused("not_found", "no such member", action=act, status=404, target_type="user", target_id=user_id)
+    new = member_sources_for(m.role, sources, act)
+    if new is None:
+        raise AdminRefused("sources_required", "assign one or more sources", action=act, status=422,
+                           target_type="user", target_id=user_id)
+    before = m.allowed_sources
+    if before == new:
+        return member_json(m, u)
+    m.allowed_sources, m.updated_at, m.updated_by = new, datetime.now(UTC), actor.name
+    audit.record(s, actor=actor.name, action=act, target_type="user", target_id=user_id, workspace=ws,
+                 details={"from": before, "to": new, "email": u.email})
+    return member_json(m, u)
+
+
 def create_invitation(s: Session, actor: Actor, *, email: str, role: str, days: int = 7,
-                      confirm_admin: bool = False) -> dict[str, Any]:
+                      confirm_admin: bool = False, sources: list[str] | None = None) -> dict[str, Any]:
     act = "invitation.created"
     email = (email or "").strip().lower()
     if role not in ROLES:
         raise AdminRefused("invalid_role", f"role must be one of {', '.join(ROLES)}", action=act, status=422)
+    scoped = member_sources_for(role, sources, act)
     if not _EMAIL.match(email) or len(email) > 320:
         raise AdminRefused("invalid_email", "invalid email address", action=act, status=422)
     if not 1 <= days <= 30:
@@ -260,11 +305,12 @@ def create_invitation(s: Session, actor: Actor, *, email: str, role: str, days: 
         audit.record(s, actor=actor.name, action="invitation.revoked", target_type="invitation", target_id=old.id,
                      workspace=ws, details={"email": email, "role": old.role, "reason": "superseded"})
     inv = Invitation(id=new_id(), workspace_id=ws, email=email, role=role, created_by=actor.name, created_at=now,
-                     expires_at=now + timedelta(days=days))
+                     expires_at=now + timedelta(days=days), allowed_sources=scoped)
     s.add(inv)
     s.flush()
     audit.record(s, actor=actor.name, action=act, target_type="invitation", target_id=inv.id, workspace=ws,
                  details={"email": email, "role": role, "expires_at": _iso(inv.expires_at),
+                          **({"sources": scoped} if scoped else {}),
                           **({"admin_confirmed": True} if role == "admin" else {})})
     return invitation_json(inv)
 

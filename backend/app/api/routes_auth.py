@@ -89,6 +89,12 @@ def login(request: Request, next: str | None = None, reauth: bool = False) -> An
     return resp
 
 
+def unscoped_member_refused(settings: Any, role: str, m: Membership | None) -> bool:
+    """P4-C: with member isolation "source", a non-admin member without assigned sources has no access (fail closed:
+    never the whole workspace)."""
+    return settings.member_isolation == "source" and role != "admin" and not (m is not None and m.allowed_sources)
+
+
 def _access(s: Any, user: User, workspace: Workspace) -> str | None:
     """The user's role in this workspace: an existing membership, or a pending invitation for their *verified* email."""
     m = s.get(Membership, (user.id, workspace.id))
@@ -104,9 +110,11 @@ def _access(s: Any, user: User, workspace: Workspace) -> str | None:
     if inv is None:
         return None
     inv.accepted_by, inv.accepted_at = user.id, now
-    s.add(Membership(user_id=user.id, workspace_id=workspace.id, role=inv.role, created_by=f"invitation:{inv.id}"))
+    s.add(Membership(user_id=user.id, workspace_id=workspace.id, role=inv.role, created_by=f"invitation:{inv.id}",
+                     allowed_sources=inv.allowed_sources))
     audit.record(s, actor=f"user:{user.id}", action="invitation.accepted", target_type="invitation", target_id=inv.id,
-                 workspace=workspace.id, details={"email": inv.email, "role": inv.role, "invited_by": inv.created_by})
+                 workspace=workspace.id, details={"email": inv.email, "role": inv.role, "invited_by": inv.created_by,
+                                                  **({"sources": inv.allowed_sources} if inv.allowed_sources else {})})
     return str(inv.role)
 
 
@@ -171,6 +179,9 @@ def callback(request: Request, code: str | None = None, state: str | None = None
         role = _access(s, user, workspace)
         if role is None:
             return fail(403, "no_access", "signed in, but this account has no access to this workspace; ask an admin")
+        if unscoped_member_refused(settings, role, s.get(Membership, (user.id, workspace.id))):
+            return fail(403, "no_sources_assigned", "signed in, but no sources are assigned to this account yet; "
+                                                    "ask an admin")
         user.last_login_at = datetime.now(UTC)
         # a session this browser already held (another account, or a planted cookie) ends here: one per sign-in
         revoke_session(s, request.cookies.get(SESSION_COOKIE), reason="replaced")
@@ -201,7 +212,8 @@ def logout(request: Request) -> Any:
 def _features(settings: Any) -> dict[str, bool]:
     from app.core.config import demo_agents_enabled
 
-    return {"demo_agents": demo_agents_enabled(settings)}  # S1.4: what the UI should offer (the API enforces it)
+    # S1.4/P4-C: what the UI should offer (the API enforces it)
+    return {"demo_agents": demo_agents_enabled(settings), "model_features": bool(settings.model_features)}
 
 
 @router.get("/me")
@@ -234,6 +246,9 @@ def me(request: Request) -> Any:
     return {"mode": "oidc", "authenticated": True, "bootstrapped": True, "role": r.role, "workspace_id": r.workspace_id,
             "user": {"id": r.user.id, "email": r.user.email, "name": r.user.name},
             "scopes": sorted(ROLE_SCOPES.get(r.role, frozenset())), "can_admin": r.role == "admin",
+            # P4-C: the sources a scoped member is limited to (None: the whole workspace). Display only.
+            "sources": list(r.allowed_sources) if r.allowed_sources is not None else None,
+            "member_isolation": settings.member_isolation,
             "session": {"expires_at": r.expires_at, "idle_expires_at": r.idle_expires_at, "auth_time": r.auth_time,
                         "fresh_until": fresh_until, "fresh": is_fresh(r.auth_time, window),
                         "reauth_window_s": window, "reauth_url": "/api/auth/login?reauth=1"},

@@ -17,6 +17,7 @@ its claims. This module adds the checks the OIDC specification requires of a rel
 
 from __future__ import annotations
 
+import json
 import ssl
 import time
 from dataclasses import dataclass
@@ -130,6 +131,8 @@ class OIDCClient:
         extra: dict[str, Any] = {}
         if max_age is not None:  # S1.3a re-authentication: the provider must authenticate the user again now
             extra = {"max_age": str(max_age), "prompt": "login"}
+        if self.settings.oidc_request_auth_time:  # P4-C: OIDC Core 5.5 `claims`; some providers send auth_time only so
+            extra["claims"] = json.dumps({"id_token": {"auth_time": {"essential": True}}}, separators=(",", ":"))
         with self._oauth() as c:
             url, _ = c.create_authorization_url(self.metadata().authorization_endpoint, state=state,
                                                 code_verifier=code_verifier, nonce=nonce, **extra)

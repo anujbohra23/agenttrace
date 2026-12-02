@@ -5,7 +5,7 @@
 // the navigation. Visibility here is usability only: the API authorizes every request itself.
 
 import {
-  Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, History, LayoutDashboard, ListTree, type LucideIcon,
+  Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, History, KeyRound, LayoutDashboard, ListTree, type LucideIcon,
   Play, Plug, Rocket, Scale, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
 } from "lucide-react";
 
@@ -20,6 +20,10 @@ export interface NavItem {
   demoOnly?: boolean;
   /** S1.3c: offered to administrators only (the API refuses everyone else anyway). */
   adminOnly?: boolean;
+  /** P4-C: offered to members limited to their own sources (the API serves them only source-aware routes). */
+  scoped?: boolean;
+  /** P4-C: offered only to members limited to their own sources. */
+  scopedOnly?: boolean;
 }
 
 export interface Section {
@@ -34,31 +38,32 @@ export const SECTIONS: Section[] = [
     { href: "/", label: "Overview", icon: LayoutDashboard, hint: "Health of all agent runs" },
   ] },
   { id: "observe", label: "Observe", items: [
-    { href: "/runs", label: "Traces", icon: ListTree, hint: "Every recorded execution and its spans" },
-    { href: "/agents", label: "Agents", icon: Bot, hint: "Connected agents, sources and capabilities" },
+    { href: "/runs", label: "Traces", icon: ListTree, hint: "Every recorded execution and its spans", scoped: true },
+    { href: "/agents", label: "Agents", icon: Bot, hint: "Connected agents, sources and capabilities", scoped: true },
     { href: "/incidents", label: "Incidents", icon: Siren, hint: "Policy violations and handoff corruption" },
   ] },
   { id: "evaluate", label: "Evaluate", items: [
-    { href: "/agent-evaluations", label: "Evaluations", icon: ClipboardCheck, hint: "Evaluations, scores and gate verdicts" },
-    { href: "/agent-evaluations/compare", label: "Compare", icon: Scale, hint: "Baseline versus candidate under a gate" },
-    { href: "/datasets", label: "Datasets", icon: Database, hint: "Versioned evaluation cases" },
+    { href: "/agent-evaluations", label: "Evaluations", icon: ClipboardCheck, hint: "Evaluations, scores and gate verdicts", scoped: true },
+    { href: "/agent-evaluations/compare", label: "Compare", icon: Scale, hint: "Baseline versus candidate under a gate", scoped: true },
+    { href: "/datasets", label: "Datasets", icon: Database, hint: "Versioned evaluation cases", scoped: true },
   ] },
   { id: "improve", label: "Improve", items: [
-    { href: "/improve", label: "Improvements", icon: Workflow, hint: "Improvement experiments and optimization loops" },
+    { href: "/improve", label: "Improvements", icon: Workflow, hint: "Improvement experiments and optimization loops", scoped: true },
     { href: "/diagnoses", label: "Trace diagnoses", icon: Stethoscope, hint: "Why did a run fail?" },
     { href: "/optimize", label: "Optimize", icon: Sparkles, hint: "Optimizer for adapter-backed built-in agents", demoOnly: true },
   ] },
   { id: "release", label: "Release", items: [
-    { href: "/release", label: "Release readiness", icon: Activity, hint: "Held-out validations and release proposals" },
+    { href: "/release", label: "Release readiness", icon: Activity, hint: "Held-out validations and release proposals", scoped: true },
   ] },
   { id: "configure", label: "Configure", items: [
-    { href: "/configurations/history", label: "Configuration history", icon: History, hint: "Configurations by content hash, with recorded lineage" },
+    { href: "/configurations/history", label: "Configuration history", icon: History, hint: "Configurations by content hash, with recorded lineage", scoped: true },
     { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Built-in agents: versions, promotions, rollback", demoOnly: true },
     { href: "/policies", label: "Policies", icon: ShieldCheck, hint: "Behavioural policies and the refund simulator" },
   ] },
   { id: "settings", label: "Settings", items: [
-    { href: "/onboarding", label: "Get started", icon: Rocket, hint: "Connect an external agent, step by step" },
-    { href: "/settings/integrations", label: "Integrations", icon: Plug, hint: "Python, LangGraph, HTTP and runner setup" },
+    { href: "/onboarding", label: "Get started", icon: Rocket, hint: "Connect an external agent, step by step", scoped: true },
+    { href: "/settings/keys", label: "Your API keys", icon: KeyRound, hint: "SDK and runner keys for your sources", scoped: true, scopedOnly: true },
+    { href: "/settings/integrations", label: "Integrations", icon: Plug, hint: "Python, LangGraph, HTTP and runner setup", scoped: true },
     { href: "/admin", label: "Administration", icon: UserCog, hint: "Members, invitations, API keys, audit", adminOnly: true },
   ] },
   { id: "legacy", label: "Legacy and built-in demos", items: [
@@ -130,6 +135,7 @@ export const ROUTES: RouteDef[] = [
   { pattern: "/policies", nav: "/policies" },
   { pattern: "/onboarding", nav: "/onboarding" },
   { pattern: "/settings/integrations", nav: "/settings/integrations" },
+  { pattern: "/settings/keys", nav: "/settings/keys" },
   { pattern: "/admin", nav: "/admin" },
   { pattern: "/playground", nav: "/playground" },
   { pattern: "/evaluations", nav: "/evaluations" },
@@ -200,10 +206,11 @@ export function documentTitle(pathname: string): string {
   return t === "AgentTrace" ? t : `${t} · AgentTrace`;
 }
 
-export interface Visibility { demo: boolean; admin: boolean }
+export interface Visibility { demo: boolean; admin: boolean; scoped?: boolean }
 
 /** The sections and items this deployment and principal are offered (never a grant: the API still decides). */
 export function visibleSections(v: Visibility): Section[] {
-  return SECTIONS.map((s) => ({ ...s, items: s.items.filter((i) => (v.demo || !i.demoOnly) && (v.admin || !i.adminOnly)) }))
-    .filter((s) => s.items.length > 0);
+  const offered = (i: NavItem) => (v.demo || !i.demoOnly) && (v.admin || !i.adminOnly)
+    && (v.scoped ? !!i.scoped : !i.scopedOnly);
+  return SECTIONS.map((s) => ({ ...s, items: s.items.filter(offered) })).filter((s) => s.items.length > 0);
 }

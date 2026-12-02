@@ -98,7 +98,7 @@ end=$(curl "${C[@]}" -c "$JAR" -b "$JAR" -L -o /dev/null -w '%{url_effective}' "
 [[ "$end" == "$U/admin" ]] || fail "sign-in ended at $end"
 grep -q $'#HttpOnly_agenttrace.test\tFALSE\t/\tTRUE\t.*\t__Host-agenttrace_session' "$JAR" || fail "session cookie not Secure/HttpOnly host-only"
 me=$(curl "${C[@]}" -b "$JAR" "$U/api/auth/me")
-[[ "$(echo "$me" | j "d['can_admin'] and d['session']['fresh'] and d['features']=={'demo_agents': False}")" == "True" ]] || fail "me: $me"
+[[ "$(echo "$me" | j "d['can_admin'] and d['session']['fresh'] and d['features']['demo_agents'] is False")" == "True" ]] || fail "me: $me"
 pass "CLI bootstrap; OIDC sign-in through TLS; Secure HttpOnly __Host- cookie; admin with fresh auth; demo agents off"
 
 # ---- 5. admin creates a source-bound key; CSRF and demo guards

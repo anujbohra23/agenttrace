@@ -23,7 +23,10 @@ export interface Me {
   scopes: string[];
   principal?: string | null; // token mode: the proxy key's principal (key:<name>), display only
   can_admin: boolean;
-  features?: { demo_agents: boolean }; // S1.4: what this deployment offers (the API enforces it)
+  features?: { demo_agents: boolean; model_features?: boolean }; // S1.4/P4-C: what this deployment offers (API enforces)
+  /** P4-C: the sources a member is limited to (absent or null: the whole workspace, e.g. administrators). */
+  sources?: string[] | null;
+  member_isolation?: "workspace" | "source";
   session: {
     expires_at: string; idle_expires_at: string; auth_time: string | null; fresh_until: string | null;
     fresh: boolean; reauth_window_s: number; reauth_url: string;
@@ -140,3 +143,15 @@ export function AuthProvider({ children, initial = null }: { children: ReactNode
   }), [me, loading, expired, reauth, refresh]);
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
+
+/** P4-C: true when the signed-in member sees only their assigned sources (the API filters; this only shapes the UI). */
+export function isScoped(me: Me | null | undefined): boolean {
+  return Array.isArray(me?.sources);
+}
+
+/** P4-C: false when this deployment has no model configured (diagnosis and AI proposals are refused, never faked). */
+export function modelFeatures(me: Me | null | undefined): boolean {
+  return me?.features?.model_features !== false;
+}
+
+export const MODEL_OFF_REASON = "Model-backed features are off in this deployment (no model is configured): nothing is generated or simulated";

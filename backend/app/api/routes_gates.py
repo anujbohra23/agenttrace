@@ -151,6 +151,9 @@ def list_verdicts(request: Request, evaluation_id: str | None = None, gate_id: s
                         AgentGateVerdict.candidate_evaluation_id == evaluation_id))
     if gate_id:
         q = q.where(AgentGateVerdict.gate_id == gate_id)
+    from app.auth.scope import restrict
+
+    q = restrict(q, _auth(request), AgentGateVerdict.source)  # P4-C: the page holds the member's own verdicts
     reader = bound_reader(_auth(request))
     return {"items": [gates.verdict_json(v, detail=False) for v in db.scalars(q)
-                      if reader.may_read(v)]}  # type: ignore[arg-type]
+                      if reader.may_read(v)]}

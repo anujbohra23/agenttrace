@@ -11,6 +11,7 @@ import { Hash, Prov } from "@/components/agentEvals/parts";
 import { confidenceLabel, improveApi, proposalsApi, type Diagnosis, type DiagnosisRun, type Hypothesis } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
+import { MODEL_OFF_REASON, modelFeatures, useAuth } from "@/lib/auth";
 
 function RunLink({ r }: { r: DiagnosisRun }) {
   const label = `${r.case_id} r${r.repeat}`;
@@ -119,14 +120,15 @@ function Candidates({ d }: { d: Diagnosis }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const chosen = surface || options[0]?.id || "";
+  const modelsOn = modelFeatures(useAuth().me);
   return (
     <Card>
       <CardHeader title="Candidate improvements" subtitle={<>Typed changes to declared settings, proposed by a model <Prov kind="model" /> and screened by AgentTrace <Prov kind="server" /></>}
         right={<div className="flex flex-wrap items-end gap-2">
           <Select label="Surface" value={chosen} onChange={setSurface} className="w-48"
             options={options.length ? options.map((s) => ({ value: s.id, label: `${s.name} v${s.latest_version?.version}` })) : [{ value: "", label: "no surface for this agent" }]} />
-          <Button scope="operate" disabled={busy || !chosen}
-            title={!chosen ? "Publish the agent's surface (the settings an experiment may change) first" : undefined}
+          <Button scope="operate" disabled={busy || !chosen || !modelsOn}
+            title={!modelsOn ? MODEL_OFF_REASON : !chosen ? "Publish the agent's surface (the settings an experiment may change) first" : undefined}
             onClick={async () => { setBusy(true); setError(null); try { await proposalsApi.generate({ diagnosis_id: d.id, surface_id: chosen }); gens.reload(); } catch (err) { setError(err as ApiError); } finally { setBusy(false); } }}>
             Generate candidates</Button></div>} />
       <div className="px-4 pb-4">

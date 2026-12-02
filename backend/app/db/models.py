@@ -1002,6 +1002,8 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # last role change
     updated_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # P4-C: the sources this member is limited to (app.auth.scope); None = the whole workspace (admins, S1 members)
+    allowed_sources: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)
 
 
 class Invitation(Base):
@@ -1021,6 +1023,7 @@ class Invitation(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    allowed_sources: Mapped[list[Any] | None] = mapped_column(JsonType, nullable=True)  # P4-C: copied to the membership
 
 
 class AuthSession(Base):

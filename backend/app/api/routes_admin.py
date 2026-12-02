@@ -93,6 +93,17 @@ def enable(user_id: str, request: Request, db: Session = Depends(get_db, scope="
     return _run(request, db, lambda: svc.enable_user(db, _actor(request), user_id=user_id))
 
 
+class SourcesIn(_Body):
+    sources: list[str] = Field(min_length=1, max_length=20)
+
+
+@router.put("/members/{user_id}/sources")
+def set_sources(user_id: str, body: SourcesIn, request: Request,
+                db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """P4-C: replace a non-admin member's sources (needs a recent sign-in, like a role change)."""
+    return _run(request, db, lambda: svc.set_member_sources(db, _actor(request), user_id=user_id, sources=body.sources))
+
+
 # ---- invitations -----------------------------------------------------------------------------------------------
 
 class InvitationIn(_Body):
@@ -100,6 +111,7 @@ class InvitationIn(_Body):
     role: str = Field(max_length=16)
     days: int = Field(default=7, ge=1, le=30)
     confirm_admin: bool = False
+    sources: list[str] | None = Field(default=None, max_length=20)  # P4-C: a source-scoped member
 
 
 @router.get("/invitations")
@@ -110,7 +122,8 @@ def invitations(db: Session = Depends(get_db, scope="function")) -> dict[str, An
 @router.post("/invitations", status_code=201)
 def invite(body: InvitationIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     return _run(request, db, lambda: svc.create_invitation(db, _actor(request), email=body.email, role=body.role,
-                                                           days=body.days, confirm_admin=body.confirm_admin))
+                                                           days=body.days, confirm_admin=body.confirm_admin,
+                                                           sources=body.sources))
 
 
 @router.post("/invitations/{invitation_id}/revoke")

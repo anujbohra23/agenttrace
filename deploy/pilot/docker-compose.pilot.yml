@@ -12,12 +12,20 @@
 #   shared limits and are set for about ten people (per-key ingestion quotas still apply per key, in the API).
 # * container logs are rotated (json-file, 5 x 10 MB per container): the pilot keeps no unbounded logs.
 # * memory limits sized for a 16 GB machine that is also someone's workstation.
+# * P4-C: testers are isolated by source (fixed; not configurable here): every non-admin member sees and operates on
+#   only the sources an admin assigned. Model-backed features (diagnosis, AI proposals, loops) are off unless you
+#   configure a model and set AGENTTRACE_MODEL_FEATURES=true; they are refused, never faked.
 # Every dedicated-profile startup guard, TLS setting, header, secret-file rule and container hardening stays.
 
 x-logging: &logging
   logging:
     driver: json-file
     options: {max-size: "10m", max-file: "5"}
+
+x-pilot-env: &pilot-env
+  AGENTTRACE_MEMBER_ISOLATION: source
+  AGENTTRACE_MODEL_FEATURES: ${AGENTTRACE_MODEL_FEATURES:-false}
+  AGENTTRACE_OIDC_REQUEST_AUTH_TIME: ${AGENTTRACE_OIDC_REQUEST_AUTH_TIME:-false}
 
 services:
   postgres:
@@ -26,10 +34,13 @@ services:
     stop_grace_period: 30s          # a clean shutdown checkpoint, not a crash recovery on next start
   migrate:
     <<: *logging
+    environment: *pilot-env
   api:
     <<: *logging
+    environment: *pilot-env
   worker:
     <<: *logging
+    environment: *pilot-env
   web:
     <<: *logging
   edge:

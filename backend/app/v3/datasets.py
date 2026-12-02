@@ -127,6 +127,8 @@ class Reader:
     @classmethod
     def from_auth(cls, auth: dict[str, Any] | None) -> Reader:
         a = auth or {}
+        if a.get("member_sources") is not None:  # P4-C: a source-scoped member reads their sources' datasets only
+            return cls(sources=frozenset(a["member_sources"]))
         if not a.get("evaluate_only"):
             return cls()
         agents = a.get("allowed_agents")

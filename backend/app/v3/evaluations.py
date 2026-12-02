@@ -337,9 +337,12 @@ def owned(s: Session, auth: dict[str, Any], evaluation_id: str, *, lock: bool = 
 
 
 def readable(s: Session, auth: dict[str, Any], ev: AgentEvaluation | None) -> bool:
-    """People and keys with `read` see every evaluation; a runner key (evaluate-only) only its own."""
+    """People and keys with `read` see every evaluation; a runner key (evaluate-only) only its own; a source-scoped
+    member (P4-C) only those of their sources."""
     if ev is None:
         return False
+    if auth.get("member_sources") is not None:
+        return ev.source in auth["member_sources"]
     if auth.get("evaluate_only"):
         return ev.runner_key_id == auth.get("key_id")
     return True

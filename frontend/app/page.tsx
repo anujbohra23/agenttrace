@@ -9,6 +9,7 @@ import { Badge, ButtonLink, Card, CardHeader, Empty, ErrorBox, LoadingBlock, Pag
 import { CategoryBars, DailyRuns } from "@/components/charts";
 import TraceTable from "@/components/TraceTable";
 import { WorkspaceSummary } from "@/components/home/WorkspaceSummary";
+import { isScoped, modelFeatures, useAuth } from "@/lib/auth";
 
 const STEPS = [
   { n: 1, title: "Run an agent", body: "Ask the research agent a question in the playground.", href: "/playground" },
@@ -19,6 +20,40 @@ const STEPS = [
 ];
 
 export default function OverviewPage() {
+  const { me } = useAuth();
+  return isScoped(me) ? <ScopedHome sources={me?.sources ?? []} modelsOn={modelFeatures(me)} /> : <WorkspaceOverview />;
+}
+
+const SCOPED_STEPS = [
+  { title: "Create a key", body: "An SDK key bound to one of your sources.", href: "/settings/keys" },
+  { title: "Connect your agent", body: "Instrument it with the SDK and send a first trace.", href: "/onboarding" },
+  { title: "Inspect its traces", body: "Every recorded run, its spans, tool calls and findings.", href: "/runs" },
+  { title: "Evaluate", body: "A versioned dataset, a scoring suite and a gate verdict.", href: "/agent-evaluations" },
+  { title: "Release readiness", body: "Held-out validations and reviewed release proposals.", href: "/release" },
+];
+
+/** P4-C: the home page of a member limited to their own sources (the workspace overview spans every source). */
+function ScopedHome({ sources, modelsOn }: { sources: string[]; modelsOn: boolean }) {
+  return (
+    <div className="mx-auto max-w-4xl">
+      <PageHeader title="Your workspace" description="You see and work with the records of your own sources only." />
+      <Card className="mb-4"><CardHeader title="Your sources" subtitle="Assigned by an administrator. Keys you create can only send and read these sources." />
+        <div className="flex flex-wrap gap-2 px-4 pb-4" data-testid="my-sources">
+          {sources.map((s) => <Badge key={s} tone="info" className="font-mono">{s}</Badge>)}</div></Card>
+      {!modelsOn && <Card className="mb-4"><CardHeader title="Model-backed features are off in this deployment"
+        subtitle="Agent diagnoses, AI-generated proposals and improvement loops need a configured model; they are refused, never simulated. Evaluations, gates, human-authored proposals and release readiness work without one." /></Card>}
+      <ol className="grid gap-3 sm:grid-cols-2">
+        {SCOPED_STEPS.map((st, i) => (
+          <li key={st.href}><Link href={st.href} className="block rounded-xl border border-line bg-panel p-4 hover:border-accent/50">
+            <div className="text-xs text-faint">Step {i + 1}</div>
+            <div className="mt-0.5 flex items-center gap-1.5 font-medium">{st.title}<ArrowRight className="h-3.5 w-3.5" /></div>
+            <p className="mt-1 text-sm text-muted">{st.body}</p></Link></li>))}
+      </ol>
+    </div>
+  );
+}
+
+function WorkspaceOverview() {
   const { data, error, loading, reload } = useResource(() => api.get<Overview>("/metrics/overview"), [], { pollMs: 10000 });
   return (
     <div className="mx-auto max-w-7xl">

@@ -84,7 +84,8 @@ cmd_preflight() {
   fi
   # settings the pilot never changes (the dedicated profile would refuse most of them anyway)
   for v in AGENTTRACE_AUTH_MODE AGENTTRACE_DEPLOYMENT_PROFILE AGENTTRACE_DEMO_AGENTS AGENTTRACE_OIDC_ALLOW_INSECURE_LOCALHOST \
-           AGENTTRACE_HTTPS_BIND AGENTTRACE_HTTP_BIND AGENTTRACE_CORS_ORIGINS AGENTTRACE_REQUIRE_SOURCE_BINDING; do
+           AGENTTRACE_HTTPS_BIND AGENTTRACE_HTTP_BIND AGENTTRACE_CORS_ORIGINS AGENTTRACE_REQUIRE_SOURCE_BINDING \
+           AGENTTRACE_MEMBER_ISOLATION; do
     [[ -z "$(envval "$v")" ]] || problems+=("$v must not be set for the pilot (the overlay and dedicated profile fix it)")
   done
 

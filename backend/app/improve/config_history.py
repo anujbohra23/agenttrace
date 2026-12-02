@@ -40,6 +40,7 @@ def _iso(v: datetime | None) -> str | None:
 
 
 def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None = None) -> dict[str, Any]:
+    from app.auth.scope import restrict
     from app.improve import experiments as xp
     from app.improve import releases as rel
     from app.v3 import evaluations as evs
@@ -83,6 +84,7 @@ def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None 
     q = select(AgentEvaluation).where(AgentEvaluation.agent_id == agent_id)
     if source:
         q = q.where(AgentEvaluation.source == source)
+    q = restrict(q, auth, AgentEvaluation.source)  # P4-C: a scoped member's sources (and caps)
     if auth.get("evaluate_only"):
         q = q.where(AgentEvaluation.runner_key_id == auth.get("key_id"))
     readable_evals: set[str] = set()
@@ -99,6 +101,7 @@ def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None 
           .where(ImprovementProposal.agent_id == agent_id, ImprovementProposal.candidate_config_hash.is_not(None)))
     if source:
         q2 = q2.where(ImprovementProposal.source == source)
+    q2 = restrict(q2, auth, ImprovementProposal.source)  # P4-C: a scoped member's sources (and caps)
     for p, g in capped("proposals", list(s.execute(q2.order_by(ImprovementProposal.created_at.desc()).limit(MAX_RECORDS + 1)).all())):
         if g.evaluation_id not in readable_evals and not evs.readable(s, auth, s.get(AgentEvaluation, g.evaluation_id)):
             continue
@@ -110,6 +113,7 @@ def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None 
     q3 = select(ImprovementExperiment).where(ImprovementExperiment.agent_id == agent_id)
     if source:
         q3 = q3.where(ImprovementExperiment.source == source)
+    q3 = restrict(q3, auth, ImprovementExperiment.source)  # P4-C: a scoped member's sources (and caps)
     for x in capped("experiments", list(s.scalars(q3.order_by(ImprovementExperiment.created_at.desc()).limit(MAX_RECORDS + 1)))):
         if not xp.visible(s, auth, x):
             continue
@@ -123,6 +127,7 @@ def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None 
         q4 = select(ReleaseProposal).where(ReleaseProposal.agent_id == agent_id)
         if source:
             q4 = q4.where(ReleaseProposal.source == source)
+        q4 = restrict(q4, auth, ReleaseProposal.source)  # P4-C: a scoped member's sources (and caps)
         for rp in capped("release_proposals", list(s.scalars(q4.order_by(ReleaseProposal.created_at.desc()).limit(MAX_RECORDS + 1)))):
             if not rel.visible(s, auth, rp):
                 continue
@@ -135,6 +140,7 @@ def history(s: Session, auth: dict[str, Any], agent_id: str, source: str | None 
         q5 = select(ReleasedConfiguration).where(ReleasedConfiguration.agent_id == agent_id)
         if source:
             q5 = q5.where(ReleasedConfiguration.source == source)
+        q5 = restrict(q5, auth, ReleasedConfiguration.source)  # P4-C: a scoped member's sources (and caps)
         for rc in capped("released", list(s.scalars(q5.order_by(ReleasedConfiguration.released_at.desc()).limit(MAX_RECORDS + 1)))):
             if not rel.released_visible(s, auth, rc):
                 continue

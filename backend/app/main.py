@@ -158,7 +158,8 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        if path == "/api/admin" or path.startswith("/api/admin/") or path.startswith("/api/auth/"):
+        if (path == "/api/admin" or path.startswith("/api/admin/") or path.startswith("/api/auth/")
+                or path.startswith("/api/v3/member/")):
             # S1.3a: administration responses (one carries a new key's secret) and identity data are never cached
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
@@ -174,6 +175,12 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         return JSONResponse(status_code=422, content={"error": {
             "code": "validation_error", "message": "request validation failed",
             "details": [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()][:20]}})
+
+    from app.core.config import ModelFeaturesDisabled
+
+    @app.exception_handler(ModelFeaturesDisabled)
+    async def model_disabled(_: Request, exc: ModelFeaturesDisabled) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"error": {"code": exc.code, "message": exc.message}})
 
     @app.exception_handler(Exception)
     async def unhandled(_: Request, exc: Exception) -> JSONResponse:
@@ -192,6 +199,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
         routes_improve,
         routes_improvement_experiments,
         routes_improvement_loops,
+        routes_member,
         routes_releases,
         routes_scoring,
         routes_v3,
@@ -225,7 +233,7 @@ def create_app(*, start_worker: bool | None = None, warm: bool = True, database_
               routes_replay_registry, routes_autopilot, routes_v3, routes_v3_policy, routes_v3_reliability, routes_auth,
               routes_admin, routes_datasets, routes_evaluations, routes_scoring,
               routes_gates, routes_improve, routes_improvement_experiments, routes_improvement_loops,
-              routes_releases):
+              routes_releases, routes_member):
         app.include_router(r.router, prefix="/api", dependencies=[Depends(auth_dependency)])
     return app
 

@@ -146,13 +146,11 @@ Onboarding and offboarding steps for each tester: [ONBOARDING.md](ONBOARDING.md)
   - disable the user, revoke their keys and invitations;
   - turn Funnel off when the pilot ends.
 - **Deleting a tester's data:**
-  - **No in-app per-source deletion yet.** The pilot has no supported self-service deletion of one source's records,
-    and traces and evaluation records are append-only by design.
-  - **When a tester asks:**
-    1. take a backup;
-    2. delete that source's records with the reviewed SQL procedure in [DATA_DELETION.md](DATA_DELETION.md), or, if
-       that isn't acceptable, end the pilot database entirely (below);
-    3. confirm to the tester in writing.
+  - **No per-source deletion in this version.** Records are append-only by design: database triggers refuse deletes on
+    the evidence tables. There's no tested procedure to remove one source's records.
+  - **When a tester asks:** remove their access immediately, then follow [DATA_DELETION.md](DATA_DELETION.md):
+    end-of-pilot deletion by default, or an early full reset with every tester's agreement. Confirm to the tester in
+    writing.
 - **End of pilot:**
   1. take a final backup only if testers agreed to retention;
   2. stop the stack;

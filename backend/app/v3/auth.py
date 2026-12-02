@@ -252,9 +252,13 @@ def _session_principal(request: Request, session_factory: Any, scope: str) -> di
     role_scopes = ROLE_SCOPES.get(resolved.role, frozenset())
     if scope not in role_scopes and not _operate_also(scope, set(role_scopes), request):
         raise _forbid("forbidden", f"role '{resolved.role}' does not allow '{scope}'")
-    return {"mode": "oidc", "scope": scope, "actor": f"user:{resolved.user.id}", "role": resolved.role,
-            "workspace_id": resolved.workspace_id, "user_email": resolved.user.email or "",
-            "user_id": resolved.user.id, "auth_time": resolved.auth_time}
+    from app.auth.scope import scope_member
+
+    return scope_member(request, {"mode": "oidc", "scope": scope, "actor": f"user:{resolved.user.id}",
+                                  "role": resolved.role, "workspace_id": resolved.workspace_id,
+                                  "user_email": resolved.user.email or "", "user_id": resolved.user.id,
+                                  "auth_time": resolved.auth_time},
+                        resolved.allowed_sources, settings.member_isolation)
 
 
 def authorize(request: Request, session_factory: Any) -> dict[str, Any]:

@@ -28,18 +28,24 @@ router = APIRouter(prefix="/v3", tags=["v3"])
 
 
 @router.get("/agents")
-def list_agents(db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    rows = list(db.scalars(select(AgentRegistration).order_by(AgentRegistration.integration, AgentRegistration.agent_id)))
-    stats = reg.agent_stats(db, [r.agent_id for r in rows])
+def list_agents(request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.auth.scope import auth_of, member_sources, restrict
+
+    ms = member_sources(auth_of(request))  # P4-C: a scoped member sees agents registered by their sources only
+    q = restrict(select(AgentRegistration), auth_of(request), AgentRegistration.owner_source)
+    rows = list(db.scalars(q.order_by(AgentRegistration.integration, AgentRegistration.agent_id)))
+    stats = reg.agent_stats(db, [r.agent_id for r in rows], sources=ms)
     return {"items": [reg.registration_json(r, stats.get(r.agent_id)) for r in rows]}
 
 
 @router.get("/agents/{agent_id}")
-def get_agent(agent_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+def get_agent(agent_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.auth.scope import auth_of, member_sources, source_visible
+
     r = db.get(AgentRegistration, agent_id)
-    if r is None:
+    if r is None or not source_visible(auth_of(request), r.owner_source):
         raise not_found("agent registration")
-    return reg.registration_json(r, reg.agent_stats(db, [agent_id])[agent_id])
+    return reg.registration_json(r, reg.agent_stats(db, [agent_id], sources=member_sources(auth_of(request)))[agent_id])
 
 
 @router.post("/agents/register")
@@ -251,4 +257,7 @@ def onboarding_status(request: Request, agent_id: str = Query(pattern=ID, max_le
     agents = auth.get("allowed_agents")
     if agents is not None and agent_id not in agents:
         raise HTTPException(403, detail={"code": "forbidden", "message": "this API key may not read this agent"})
+    from app.auth.scope import require_source
+
+    require_source(auth, source, "source")  # P4-C: a scoped member, only their own sources
     return onboarding.status(db, agent_id, source)

@@ -78,6 +78,8 @@ def list_evaluations(request: Request, dataset_id: str | None = None, agent_id: 
     q = select(AgentEvaluation)
     if auth.get("evaluate_only"):
         q = q.where(AgentEvaluation.runner_key_id == auth.get("key_id"))
+    if auth.get("member_sources") is not None:  # P4-C: a scoped member's sources only (page and total)
+        q = q.where(AgentEvaluation.source.in_(auth["member_sources"]))
     if dataset_id:
         q = q.where(AgentEvaluation.dataset_id == dataset_id)
     if agent_id:

@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Badge, Button, Card, CardHeader, ErrorBox, Skeleton } from "@/components/ui";
 import { ApiError } from "@/lib/api";
-import { adminApi, ROLES, type Invitation, type Member, type Role } from "@/lib/admin";
+import { adminApi, ROLES, splitNames, type Invitation, type Member, type Role } from "@/lib/admin";
 import { useAuth } from "@/lib/auth";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
@@ -50,6 +50,9 @@ function MemberRow({ m, self, busy, onRole, onToggle }: {
                             onClick={() => { if (role !== "admin" || window.confirm(`Make ${m.email} an administrator?`)) onRole(role); }}>
           Save</Button>}
       </td>
+      <td className="py-2 pr-3 text-xs">{m.role === "admin" ? <span className="text-faint">whole workspace</span>
+        : m.sources?.length ? m.sources.map((s) => <Badge key={s} tone="info" className="mr-1">{s}</Badge>)
+        : <span className="text-faint">whole workspace</span>}</td>
       <td className="py-2 pr-3">{m.disabled ? <Badge tone="bad">disabled</Badge> : <Badge tone="ok">active</Badge>}</td>
       <td className="py-2 pr-3 text-xs text-muted">{m.last_login_at ? ago(m.last_login_at) : "never"}</td>
       <td className="py-2 text-right">
@@ -73,7 +76,7 @@ export function Members() {
       <div className="px-4 pb-4">
         {act.error && <div className="mb-3"><ErrorBox error={act.error} title="Not changed" /></div>}
         <table className="w-full text-sm">
-          <thead><tr className="text-left text-xs text-faint"><th className="py-2">Member</th><th>Role</th><th>State</th><th>Last sign-in</th><th /></tr></thead>
+          <thead><tr className="text-left text-xs text-faint"><th className="py-2">Member</th><th>Role</th><th>Sources</th><th>State</th><th>Last sign-in</th><th /></tr></thead>
           <tbody>
             {list.data.items.map((m) => (
               <MemberRow key={m.user_id} m={m} self={m.user_id === me?.user?.id} busy={act.busy === m.user_id}
@@ -98,6 +101,7 @@ export function Invitations() {
   const [role, setRole] = useState<Role>("viewer");
   const [days, setDays] = useState(7);
   const [confirmAdmin, setConfirmAdmin] = useState(false);
+  const [sources, setSources] = useState("");
   const canSubmit = email.includes("@") && (role !== "admin" || confirmAdmin);
   return (
     <div className="space-y-4">
@@ -105,8 +109,9 @@ export function Invitations() {
         <CardHeader title="Invite someone" subtitle="The first sign-in with this verified email gets the role. No email is sent: share the sign-in link." />
         <form className="flex flex-wrap items-end gap-3 px-4 pb-4" onSubmit={(e) => {
           e.preventDefault();
-          void act.run("invite", () => adminApi.invite(email.trim(), role, days, role === "admin" && confirmAdmin),
-                       () => { setEmail(""); setConfirmAdmin(false); list.reload(); });
+          void act.run("invite", () => adminApi.invite(email.trim(), role, days, role === "admin" && confirmAdmin,
+                                                       role === "admin" ? null : splitNames(sources)),
+                       () => { setEmail(""); setSources(""); setConfirmAdmin(false); list.reload(); });
         }}>
           <label className="text-xs text-muted">Email<input aria-label="Invite email" type="email" value={email} required
             onChange={(e) => setEmail(e.target.value)} className="mt-1 block h-9 w-64 rounded-md border border-line-2 bg-bg px-2 text-sm" /></label>
@@ -114,6 +119,9 @@ export function Invitations() {
             className="mt-1 block h-9 rounded-md border border-line-2 bg-bg px-2 text-sm">{ROLES.map((r) => <option key={r}>{r}</option>)}</select></label>
           <label className="text-xs text-muted">Valid for (days)<input aria-label="Invite days" type="number" min={1} max={30} value={days}
             onChange={(e) => setDays(Number(e.target.value))} className="mt-1 block h-9 w-24 rounded-md border border-line-2 bg-bg px-2 text-sm" /></label>
+          {role !== "admin" && <label className="text-xs text-muted" title="With member isolation by source (the pilot), required: the member sees only these sources' records">
+            Sources (comma-separated)<input aria-label="Invite sources" value={sources} placeholder="pilot-alex"
+            onChange={(e) => setSources(e.target.value)} className="mt-1 block h-9 w-56 rounded-md border border-line-2 bg-bg px-2 text-sm" /></label>}
           {role === "admin" && (
             <label className="flex items-center gap-2 rounded-md border border-warn/30 bg-warn/10 px-2 py-1.5 text-xs text-warn">
               <input type="checkbox" checked={confirmAdmin} onChange={(e) => setConfirmAdmin(e.target.checked)} />
@@ -128,10 +136,11 @@ export function Invitations() {
         <div className="px-4 pb-4">
           {!list.data ? <Skeleton className="h-24" /> : (
             <table className="w-full text-sm">
-              <thead><tr className="text-left text-xs text-faint"><th className="py-2">Email</th><th>Role</th><th>State</th><th>Expires</th><th /></tr></thead>
+              <thead><tr className="text-left text-xs text-faint"><th className="py-2">Email</th><th>Role</th><th>Sources</th><th>State</th><th>Expires</th><th /></tr></thead>
               <tbody>{list.data.items.map((i) => (
                 <tr key={i.id} className="border-t border-line" data-testid={`invitation-${i.email}`}>
                   <td className="py-2">{i.email}</td><td>{i.role}</td>
+                  <td className="text-xs">{i.sources?.length ? i.sources.join(", ") : <span className="text-faint">—</span>}</td>
                   <td><Badge tone={STATE_TONE[i.state]}>{i.state}</Badge></td>
                   <td className="text-xs text-muted">{new Date(i.expires_at).toLocaleDateString()}</td>
                   <td className="text-right">{i.state === "pending" && <Button size="sm" variant="secondary" disabled={act.busy === i.id}
