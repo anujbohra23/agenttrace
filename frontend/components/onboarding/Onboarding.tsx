@@ -64,6 +64,9 @@ export function Onboarding() {
       <InfoNote>AgentTrace never runs, hosts or proxies your agent. Your code sends telemetry with the SDK, and
         your own <code>agenttrace-runner</code> runs evaluations. A person approves every change, and nothing is
         deployed for you.</InfoNote>
+      <p className="text-xs text-muted" data-testid="legend"><Badge tone="ok">done</Badge> confirmed by the server for this agent and source ·{" "}
+        <Badge tone="warn">to do</Badge> not recorded yet · steps without a badge are guidance only (AgentTrace can&apos;t see your environment).
+        Integration details: <Link className="underline" href="/settings/integrations">Settings → Integrations</Link>.</p>
 
       <Step n={1} title="Name your agent and its source" done={status ? true : undefined}>
         <div className="flex flex-wrap items-end gap-3">
@@ -109,7 +112,8 @@ export function Onboarding() {
         {!status ? <p className="text-xs text-muted">Press <b>Check</b> after sending the test trace.</p> : <div data-testid="ingestion">
           <p className="text-xs">{step("register")?.detail}</p>
           <p className="text-xs">{step("trace")?.detail}
-            {status.traces.last && <> · <Link className="underline" href={`/runs/${status.traces.last.id}`}>open the last trace</Link></>}</p>
+            {status.traces.last && <> · <Link className="underline" href={`/runs/${status.traces.last.id}`}>open the last trace</Link></>}
+            {status.traces.count > 0 && <> · <Link className="underline" href={`/runs?agent=${encodeURIComponent(agent)}`}>all of this agent&apos;s traces</Link></>}</p>
           {!step("trace")?.done && <p className="text-xs text-warn">Nothing yet. If the example printed &ldquo;NOT delivered&rdquo;,
             check that the key is an SDK key bound to <code>{source}</code>, and that the endpoint is reachable from your machine.</p>}
         </div>}
@@ -142,6 +146,22 @@ export function Onboarding() {
             deployed for you. {step("improve") && <span className="text-muted">{step("improve")!.detail}</span>}</li>
         </ol>
         <p className="text-xs"><Link className="underline" href="/agent-evaluations">Agent evaluations</Link></p>
+      </Step>
+
+      <Step n={8} title="Read the results and compare configurations" done={status ? step("score")?.done : undefined}>
+        <p className="text-xs">An evaluation&apos;s page shows quality and safety per evaluator, failures by case with links to their traces, and
+          any guardrail interventions. <b>Compare</b> runs a baseline against a candidate under a versioned gate: the gate decision
+          (PASS, FAIL or INCONCLUSIVE) comes first, and a positive average never overrides a failing gate.</p>
+        <p className="text-xs">{status?.evaluations[0] ? <Link className="underline" href={`/agent-evaluations/${status.evaluations[0].id}`}>open the latest evaluation</Link>
+          : <span className="text-muted">No evaluation recorded yet.</span>} · <Link className="underline" href="/agent-evaluations/compare">Compare</Link></p>
+      </Step>
+
+      <Step n={9} title="Review improvements and release readiness" done={status ? step("improve")?.done : undefined}>
+        <p className="text-xs">Proposals wait in the <Link className="underline" href="/improve">review queue</Link>; each experiment shows its measured
+          change, gate verdict and release eligibility separately. A release needs a held-out validation PASS and a reviewer other than its
+          author; <Link className="underline" href={`/release${valid ? `?agent=${encodeURIComponent(agent)}` : ""}`}>Release readiness</Link> shows
+          where each candidate stands, and <Link className="underline" href={`/configurations/history${valid ? `?agent=${encodeURIComponent(agent)}` : ""}`}>configuration history</Link> every
+          configuration by content hash. What you may approve depends on your role; the server decides.</p>
       </Step>
 
       {status && <p className="text-xs text-muted" data-testid="next-step">{status.next_step
