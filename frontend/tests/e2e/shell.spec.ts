@@ -12,6 +12,8 @@ const STATIC_ROUTES = [
   "/", "/runs", "/agents", "/incidents", "/agent-evaluations", "/datasets", "/improve", "/diagnoses", "/optimize",
   "/release", "/configurations", "/policies", "/onboarding", "/admin", "/playground", "/evaluations", "/experiments",
   "/autopilot", "/signin",
+  // W2–W5
+  "/agent-evaluations/compare", "/configurations/history", "/settings/integrations",
 ];
 
 type Outcome = "content" | "refused" | "not_found" | "broken";

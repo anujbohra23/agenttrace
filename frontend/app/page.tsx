@@ -8,6 +8,7 @@ import { ago, int, label, ms, pct } from "@/lib/format";
 import { Badge, ButtonLink, Card, CardHeader, Empty, ErrorBox, LoadingBlock, PageHeader, Stat, StatusBadge } from "@/components/ui";
 import { CategoryBars, DailyRuns } from "@/components/charts";
 import TraceTable from "@/components/TraceTable";
+import { WorkspaceSummary } from "@/components/home/WorkspaceSummary";
 
 const STEPS = [
   { n: 1, title: "Run an agent", body: "Ask the research agent a question in the playground.", href: "/playground" },
@@ -21,9 +22,13 @@ export default function OverviewPage() {
   const { data, error, loading, reload } = useResource(() => api.get<Overview>("/metrics/overview"), [], { pollMs: 10000 });
   return (
     <div className="mx-auto max-w-7xl">
-      <PageHeader eyebrow="Overview" title="Agent health at a glance"
-        description="Every number on this page is computed from execution traces stored in PostgreSQL for the Research Agent, including evaluation and experiment runs. Synthetic failure runs are included and labelled."
-        right={<ButtonLink href="/playground" variant="primary"><Play className="h-4 w-4" />Run the agent</ButtonLink>} />
+      <PageHeader title="Overview" description="What needs attention across your agents, then the built-in research agent's health. Every number comes from recorded data." />
+      <WorkspaceSummary />
+      <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <div><h2 className="text-sm font-semibold">Built-in research agent</h2>
+          <p className="text-xs text-muted">Computed from the research agent&apos;s execution traces, including evaluation and experiment runs; synthetic failure runs are included and labelled.</p></div>
+        <ButtonLink href="/playground" variant="secondary"><Play className="h-4 w-4" />Run the agent</ButtonLink>
+      </div>
       <ErrorBox error={error} onRetry={reload} title="Could not load metrics" />
       {loading && !data && <LoadingBlock rows={4} />}
       {data && data.total_executions === 0 && (
