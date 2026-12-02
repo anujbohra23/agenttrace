@@ -22,6 +22,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOME_DIR="${AGENTTRACE_PILOT_HOME:-$HOME/.agenttrace-pilot}"
+# pilot.env is the only configuration: an AGENTTRACE_* variable exported in the calling shell would silently override it
+# in Compose (shell values win over --env-file), so none is passed on.
+while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep '^AGENTTRACE_' || true)
 ENV_FILE="$HOME_DIR/pilot.env"
 COMPOSE=(-f "$ROOT/deploy/dedicated/docker-compose.yml" -f "$ROOT/deploy/pilot/docker-compose.pilot.yml")
 # Test only (scripts/pilot_smoke.sh): one extra overlay, such as the fake identity provider. The preflight says so.
@@ -76,7 +79,7 @@ cmd_preflight() {
   [[ "$p" =~ ^agenttrace-pilot(-[a-z0-9]+)?$ ]] || problems+=("AGENTTRACE_PROJECT must be agenttrace-pilot (or agenttrace-pilot-<name>), not '$p'")
 
   # no secret values in the configuration file: secrets come from files only
-  if grep -Ei '^[[:space:]]*[A-Z0-9_]*(SECRET|PASSWORD|TOKEN|API_KEY|DATABASE_URL)[A-Z0-9_]*=' "$ENV_FILE" | grep -Evq '_FILE='; then
+  if grep -Ei '^[[:space:]]*[A-Z0-9_]*(SECRET|PASSWORD|TOKEN|API_KEY|DATABASE_URL)[A-Z0-9_]*=' "$ENV_FILE" | grep -Evq '_(FILE|DIR)='; then
     problems+=("$ENV_FILE holds a secret-looking setting; secrets belong in the secrets directory")
   fi
   # settings the pilot never changes (the dedicated profile would refuse most of them anyway)
