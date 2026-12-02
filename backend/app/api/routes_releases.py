@@ -159,15 +159,37 @@ def list_proposals(request: Request, agent_id: str | None = Query(default=None, 
     if validation_id:
         q = q.where(ReleaseProposal.validation_id == validation_id)
     auth = _auth(request)
-    return {"items": [rel.to_json(db, rp) for rp in db.scalars(q) if rel.visible(db, auth, rp)]}
+    return {"items": [_with_review(db, rp, rel.to_json(db, rp)) for rp in db.scalars(q) if rel.visible(db, auth, rp)]}
+
+
+def _with_review(db: Session, rp: ReleaseProposal, out: dict[str, Any]) -> dict[str, Any]:
+    """W4: who reviewed the release relative to who proposed it, derived at read time (never stored or rewritten)."""
+    from app.auth.principals import review_authorization
+
+    return {**out, "review_authorization": review_authorization(db, rp.created_by, rp.reviewed_by)}
 
 
 @router.get("/release-proposals/{proposal_id}")
 def get_proposal(proposal_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     try:
-        return rel.to_json(db, rel.get(db, _auth(request), proposal_id))
+        rp = rel.get(db, _auth(request), proposal_id)
+        return _with_review(db, rp, rel.to_json(db, rp))
     except rel.ReleaseError as exc:
         raise _fail(exc) from exc
+
+
+@router.get("/agents/{agent_id}/configurations")
+def configuration_history(agent_id: str, request: Request, source: str | None = Query(default=None, max_length=64),
+                          db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """W4 (plan G3): the configurations an agent has been evaluated, proposed, compared or released with, by content
+    hash, from existing records only (see ``app.improve.config_history``). Read-only."""
+    import re
+
+    from app.improve import config_history
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}", agent_id):
+        raise HTTPException(404, detail={"code": "not_found", "message": "agent not found"})
+    return config_history.history(db, _auth(request), agent_id, source)
 
 
 @router.get("/release-proposals/{proposal_id}/bundle")
