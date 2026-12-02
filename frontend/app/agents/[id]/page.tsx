@@ -22,7 +22,10 @@ export default function AgentPage({ params }: { params: Promise<{ id: string }> 
     <div className="mx-auto max-w-7xl">
       <Link href="/agents" className="mb-3 inline-flex items-center gap-1 text-xs text-muted hover:text-fg"><ArrowLeft className="h-3 w-3" />Agents</Link>
       <PageHeader eyebrow={r.integration === "builtin" ? "Built-in agent" : `SDK agent · ${r.sdk_version ?? "unknown SDK"}`} title={r.display_name}
-        description={<span className="flex flex-wrap items-center gap-2"><span className="font-mono text-xs">{r.agent_id} · v{r.agent_version}</span><CapabilityBadges level={r.effective_level} declared={r.declared_capabilities} /></span>} />
+        description={<span className="flex flex-wrap items-center gap-2"><span className="font-mono text-xs">{r.agent_id} · v{r.agent_version}</span><CapabilityBadges level={r.effective_level} declared={r.declared_capabilities} /></span>}
+        right={<div className="flex gap-3 text-sm"><Link className="text-accent hover:underline" href={`/runs?agent=${encodeURIComponent(r.agent_id)}`}>Traces</Link>
+          <Link className="text-accent hover:underline" href={`/configurations/history?agent=${encodeURIComponent(r.agent_id)}`}>Configuration history</Link>
+          <Link className="text-accent hover:underline" href={`/release?agent=${encodeURIComponent(r.agent_id)}`}>Release readiness</Link></div>} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
         <Stat label="Runs" value={data.runs.total} hint={`${data.runs.finished_sample} finished (sample)`} />
         <Stat label="Completed" value={ratio(data.runs.completed ?? data.runs.success)} hint={`${(data.runs.completed ?? data.runs.success).count} of ${(data.runs.completed ?? data.runs.success).of} · not a correctness measure`} tone="ok" />

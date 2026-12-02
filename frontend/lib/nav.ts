@@ -5,7 +5,7 @@
 // the navigation. Visibility here is usability only: the API authorizes every request itself.
 
 import {
-  Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, LayoutDashboard, ListTree, type LucideIcon,
+  Activity, Beaker, Bot, ClipboardCheck, Database, FlaskConical, GitBranch, History, LayoutDashboard, ListTree, type LucideIcon,
   Play, Rocket, Scale, ShieldCheck, Siren, Sparkles, Stethoscope, UserCog, Wand2, Workflow,
 } from "lucide-react";
 
@@ -52,7 +52,8 @@ export const SECTIONS: Section[] = [
     { href: "/release", label: "Release readiness", icon: Activity, hint: "Held-out validations and release proposals" },
   ] },
   { id: "configure", label: "Configure", items: [
-    { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Versions, promotions, rollback", demoOnly: true },
+    { href: "/configurations/history", label: "Configuration history", icon: History, hint: "Configurations by content hash, with recorded lineage" },
+    { href: "/configurations", label: "Configurations", icon: GitBranch, hint: "Built-in agents: versions, promotions, rollback", demoOnly: true },
     { href: "/policies", label: "Policies", icon: ShieldCheck, hint: "Behavioural policies and the refund simulator" },
   ] },
   { id: "settings", label: "Settings", items: [
@@ -124,6 +125,7 @@ export const ROUTES: RouteDef[] = [
   { pattern: "/optimize", nav: "/optimize" },
   { pattern: "/release", nav: "/release" },
   { pattern: "/configurations", nav: "/configurations" },
+  { pattern: "/configurations/history", nav: "/configurations/history" },
   { pattern: "/policies", nav: "/policies" },
   { pattern: "/onboarding", nav: "/onboarding" },
   { pattern: "/admin", nav: "/admin" },
