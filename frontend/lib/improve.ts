@@ -65,6 +65,8 @@ export interface Proposal {
   review_status: "PROPOSED" | "APPROVED_FOR_EXPERIMENT" | "REJECTED"; reviewed_by: string | null;
   review_note: string | null; reviewed_at: string | null;
   experiments?: ExperimentSummary[]; labels: Record<string, string>; changed?: boolean;
+  /** W3: derived at read time from the recorded principals (see lib/review.ts) */
+  review_authorization?: import("./review").ReviewAuthorization;
 }
 export interface Generation {
   id: string; diagnosis_id: string; agent_id: string; evaluation_id: string; surface_version_id: string;
@@ -76,7 +78,7 @@ export interface Generation {
   selection: { k: number; rule: string; ranked_by: string; selected: string[]; note: string } | null;
   input_tokens: number | null; output_tokens: number | null; latency_ms: number | null;
   generator_trace_id: string | null; error: string | null; requested_by: string; created_at: string | null;
-  proposals?: Proposal[]; created?: boolean;
+  proposals?: Proposal[]; created?: boolean; feedback_hash?: string | null;
 }
 export interface SurfaceDef { id: string; name: string; agent_id: string; source: string; latest_version: { version: number } | null }
 

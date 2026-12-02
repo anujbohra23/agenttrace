@@ -10,8 +10,9 @@ import { Badge, Button, Card, CardHeader, ErrorBox, InfoNote, LoadingBlock, Page
 import { Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { ApiError } from "@/lib/api";
 import { agentEvalsApi } from "@/lib/agentEvals";
-import { experimentsApi, originLabel, proposalsApi, type Proposal } from "@/lib/improve";
+import { experimentsApi, originLabel, proposalsApi, type Generation, type Proposal } from "@/lib/improve";
 import { MeasuredBadge, statusTone } from "@/components/improve/ExperimentView";
+import { ProvenanceChain, ReviewBadge } from "@/components/improve/Review";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
 
@@ -35,7 +36,8 @@ export function GenerationView({ id }: { id: string }) {
         title="Candidate improvements"
         description={<span className="inline-flex flex-wrap items-center gap-2">
           <Badge tone={x.status === "COMPLETED" ? "ok" : x.status === "FAILED" ? "bad" : "info"}>{x.status}</Badge>
-          <span className="text-xs text-muted">by {x.author} · prompt {x.prompt_version ?? "—"} · screening {x.screening_version} · {x.created_at ? ago(x.created_at) : ""}</span></span>} />
+          <span className="text-xs text-muted">by {x.author} · requested by {x.requested_by} · prompt {x.prompt_version ?? "—"} · screening {x.screening_version} · {x.created_at ? ago(x.created_at) : ""}</span>
+          {x.feedback_hash && <span className="font-mono text-xs text-faint" title="the previous iteration's feedback given to the generator" data-testid="feedback-hash">feedback #{x.feedback_hash.slice(0, 12)}</span>}</span>} />
       {x.error && <ErrorBox error={new Error(x.error)} title="Generation failed" />}
       <InfoNote>Candidates are <b>proposals</b>. Their expected effects are predictions, and the judge&apos;s scores are a model&apos;s preliminary opinion. Only a real-agent experiment (I3), scored by AgentTrace and gated, shows whether a change helps.</InfoNote>
       <Card>
@@ -49,12 +51,12 @@ export function GenerationView({ id }: { id: string }) {
         </div>
       </Card>
       {pending && <p className="text-sm text-muted">The proposal model is working…</p>}
-      {ps.map((p) => <ProposalCard key={p.id} p={p} agentId={x.agent_id} onChange={g.reload} />)}
+      {ps.map((p) => <ProposalCard key={p.id} p={p} agentId={x.agent_id} onChange={g.reload} generation={x} />)}
     </div>
   );
 }
 
-function ProposalCard({ p, agentId, onChange }: { p: Proposal; agentId: string; onChange: () => void }) {
+function ProposalCard({ p, agentId, onChange, generation }: { p: Proposal; agentId: string; onChange: () => void; generation: Generation }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const tone = p.screen_status === "VALID" ? "ok" : p.screen_status === "REDUNDANT" ? "warn" : "bad";
@@ -82,7 +84,7 @@ function ProposalCard({ p, agentId, onChange }: { p: Proposal; agentId: string; 
               <div><div className="text-[11px] text-muted">{d.path}: proposed</div><pre className="whitespace-pre-wrap rounded border border-ok/40 bg-bg p-2 text-xs">{show(d.after)}</pre></div>
             </div>))}</div>)}
         <div className="grid gap-1 text-sm">
-          <div><span className="text-xs text-muted">Rationale <Prov kind="model" /> </span>{p.rationale}</div>
+          <div><span className="text-xs text-muted">Rationale {p.author.startsWith("model:") ? <Prov kind="model" /> : <Badge tone="info" title="written by the person who authored this proposal">human-authored</Badge>} </span>{p.rationale}</div>
           <div><span className="text-xs text-muted">Expected effect <Badge tone="warn">prediction, unverified</Badge> </span>{p.expected_effect}</div>
           {p.risks.length > 0 && <div className="text-xs"><span className="text-muted">Risks: </span>{p.risks.join(" · ")}</div>}
         </div>
@@ -101,7 +103,9 @@ function ProposalCard({ p, agentId, onChange }: { p: Proposal; agentId: string; 
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={p.review_status === "APPROVED_FOR_EXPERIMENT" ? "ok" : p.review_status === "REJECTED" ? "bad" : "neutral"}>
             {p.review_status === "APPROVED_FOR_EXPERIMENT" ? "approved for an experiment" : p.review_status.toLowerCase()}</Badge>
-          {p.reviewed_by && <span className="text-xs text-muted">by {p.reviewed_by}</span>}
+          {p.reviewed_by && <span className="text-xs text-muted">by {p.reviewed_by}{p.reviewed_at ? ` · ${ago(p.reviewed_at)}` : ""}</span>}
+          <ReviewBadge a={p.review_authorization} />
+          {p.review_note && <span className="text-xs text-muted">note: {p.review_note}</span>}
           {p.review_status === "PROPOSED" && <>
             <Button scope="approve" size="sm" disabled={busy || p.screen_status !== "VALID"}
               title={p.screen_status !== "VALID" ? "Only a VALID candidate can be approved" : "Approve this candidate for a real-agent experiment (it does not deploy anything)"}
@@ -120,6 +124,7 @@ function ProposalCard({ p, agentId, onChange }: { p: Proposal; agentId: string; 
                 {xx.measured_outcome && <MeasuredBadge outcome={xx.measured_outcome} />}
               </div>))}
           </div>)}
+        <ProvenanceChain generation={generation} proposal={p} />
         {p.review_status === "APPROVED_FOR_EXPERIMENT" && <NewExperiment p={p} agentId={agentId} onChange={onChange} />}
       </div>
     </Card>

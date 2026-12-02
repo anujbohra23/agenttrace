@@ -8,6 +8,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { ApprovalBadge, Badge, Button, Card, CardHeader, ErrorBox, InfoNote, KV, LoadingBlock, PageHeader, Td, Th, type Tone } from "@/components/ui";
 import { statusToneOf } from "@/lib/status";
+import { OutcomeNotice } from "@/components/improve/Review";
 import { EvidenceBar, Hash, Prov, VerdictBadge } from "@/components/agentEvals/parts";
 import { LoopStart } from "@/components/improve/LoopStart";
 import { ValidationStart } from "@/components/improve/ReleaseViews";
@@ -136,6 +137,7 @@ function Body({ x, reload }: { x: Experiment; reload: () => void }) {
         </div>
       </Card>
 
+      <OutcomeNotice x={x} />
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardHeader title="Gate verdict" subtitle={<>E5, authoritative and immutable <Prov kind="server" /></>} />
