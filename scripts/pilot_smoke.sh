@@ -143,7 +143,7 @@ end=$(curl "${C[@]}" -c "$TJAR" -b "$TJAR" -L -o /dev/null -w '%{url_effective}'
 [[ "$end" == "$U/" ]] || fail "tester sign-in ended at $end"
 TS=(-b "$TJAR" -H "Origin: $U" -H 'content-type: application/json')
 me=$(curl "${C[@]}" "${TS[@]}" "$U/api/auth/me")
-[[ "$(echo "$me" | j "d['sources'], d['features']['model_features']")" == "(['tester-src'], False)" ]] || fail "tester /me: $me"
+[[ "$(echo "$me" | j "d['sources'], d['features']['model_features']")" == "['tester-src'] False" ]] || fail "tester /me: $me"
 [[ "$(curl "${C[@]}" "${TS[@]}" "$U/api/traces" | j "len(d['items'])")" == "0" ]] || fail "tester sees another source's traces"
 [[ "$(code "${TS[@]}" "$U/api/traces/$T1")" == "404" ]] || fail "tester reads another source's trace"
 [[ "$(code "${TS[@]}" "$U/api/admin/members")" == "403" ]] || fail "tester reached administration"
@@ -160,7 +160,8 @@ pass "a source-scoped tester: no other source's traces, no administration, keys 
 B=$(pilot backup | tail -1); [[ -s "$B" ]] || fail "no backup file"
 [[ "$(stat -f '%Lp' "$B" 2>/dev/null || stat -c '%a' "$B")" == "600" ]] || fail "backup is readable by others"
 (cd "$(dirname "$B")" && shasum -a 256 -c "$(basename "$B").sha256" >/dev/null) || fail "backup checksum"
-pilot restore-verify "$B" | grep -q "row counts identical" || fail "restore-verify"
+rv=$(pilot restore-verify "$B") || fail "restore-verify: $rv"
+[[ "$rv" == *"row counts identical"* ]] || fail "restore-verify: $rv"
 before=$(counts)
 pass "backup $(basename "$B") (0600, SHA-256); restored into a throwaway project with identical row counts"
 
@@ -212,7 +213,8 @@ pass "restore needs --confirm-replace; safety backup kept (with the newer trace)
 
 # ---- 7. controlled shutdown and restart: PostgreSQL shuts down cleanly and starts without crash recovery
 pilot stop >/dev/null
-dc logs --no-color postgres 2>&1 | grep -q "database system is shut down" || fail "postgres did not shut down cleanly"
+plog=$(dc logs --no-color postgres 2>&1)   # (not `| grep -q`: an early exit + pipefail fails on long logs)
+[[ "$plog" == *"database system is shut down"* ]] || fail "postgres did not shut down cleanly"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 pilot up >/dev/null || fail "start after stop"
 plog=$(dc logs --no-color --since "$since" postgres 2>&1)
