@@ -33,3 +33,33 @@ def same_person(s: Session, a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False
     return bool(responsible_people(s, a) & responsible_people(s, b))
+
+
+def review_authorization(s: Session, requested_by: str | None, reviewed_by: str | None) -> dict[str, str | None]:
+    """W3: how independent a recorded review was, derived at read time from the recorded principals (never stored,
+    never rewriting the review). Conservative: two different principal strings are only called independent when both
+    resolve to recorded signed-in people who do not overlap; otherwise the reviewer's independence is "unverified".
+
+    * ``not_reviewed``: no review recorded;
+    * ``unknown``: the requester or reviewer principal was not recorded;
+    * ``self_review``: the same person (``same_person``): possible only outside oidc mode, a development exception;
+    * ``independent``: different recorded people;
+    * ``unverified``: different principals, but at least one (a key made from a shell, ``local-user``) has no
+      recorded person, so it could be the same human."""
+    if not reviewed_by:
+        return {"status": "not_reviewed", "requested_by": requested_by, "reviewed_by": None, "basis": None}
+    if not requested_by:
+        return {"status": "unknown", "requested_by": None, "reviewed_by": reviewed_by,
+                "basis": "the requester was not recorded"}
+    a, b = responsible_people(s, requested_by), responsible_people(s, reviewed_by)
+    if a & b:
+        return {"status": "self_review", "requested_by": requested_by, "reviewed_by": reviewed_by,
+                "basis": "reviewed by the principal that requested it (allowed only outside oidc mode: a development "
+                         "exception, not an independent review)"}
+    people = lambda x: {p for p in x if p.startswith("user:")}  # noqa: E731
+    if people(a) and people(b):
+        return {"status": "independent", "requested_by": requested_by, "reviewed_by": reviewed_by,
+                "basis": "different recorded people"}
+    return {"status": "unverified", "requested_by": requested_by, "reviewed_by": reviewed_by,
+            "basis": "different principals, but at least one has no recorded person (for example a key created from a "
+                     "shell), so independence is not verified"}

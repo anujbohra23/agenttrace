@@ -76,17 +76,39 @@ def _visible(db: Session, request: Request, d: AgentDiagnosis | None) -> AgentDi
     return d
 
 
+def _readable_evaluations(q: Any, auth: dict[str, Any], evaluation_column: Any) -> Any:
+    """W3: ``evs.readable`` as SQL, so a page and its total count only readable records: people and keys with
+    ``read`` see every evaluation; an evaluate-only (runner) key only its own."""
+    q = q.join(AgentEvaluation, AgentEvaluation.id == evaluation_column)
+    if auth.get("evaluate_only"):
+        q = q.where(AgentEvaluation.runner_key_id == auth.get("key_id"))
+    return q
+
+
 @router.get("/agent-diagnoses")
 def list_diagnoses(request: Request, evaluation_id: str | None = Query(default=None, pattern=r"^[0-9a-f]{32}$"),
-                   limit: int = Query(default=50, ge=1, le=200),
+                   agent_id: str | None = Query(default=None, max_length=64),
+                   source: str | None = Query(default=None, max_length=64),
+                   limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0, le=100_000),
                    db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    q = select(AgentDiagnosis).order_by(AgentDiagnosis.created_at.desc()).limit(limit)
+    """Newest first. W3: across evaluations, filtered by agent and source, paged with a total; each item says how
+    many proposal generations it produced. Readability is the evaluation's, as before."""
+    from sqlalchemy import func
+
+    q = _readable_evaluations(select(AgentDiagnosis), _auth(request), AgentDiagnosis.evaluation_id)
     if evaluation_id:
         q = q.where(AgentDiagnosis.evaluation_id == evaluation_id)
-    auth = _auth(request)
-    items = [dg.to_json(d, detail=False) for d in db.scalars(q)
-             if evs.readable(db, auth, db.get(AgentEvaluation, d.evaluation_id))]
-    return {"items": items}
+    if agent_id:
+        q = q.where(AgentDiagnosis.agent_id == agent_id)
+    if source:
+        q = q.where(AgentDiagnosis.source == source)
+    total = db.scalar(select(func.count()).select_from(q.subquery())) or 0
+    page = list(db.scalars(q.order_by(AgentDiagnosis.created_at.desc(), AgentDiagnosis.id).limit(limit).offset(offset)))
+    gens = dict(db.execute(select(ProposalGeneration.diagnosis_id, func.count()).where(
+        ProposalGeneration.diagnosis_id.in_([d.id for d in page])).group_by(ProposalGeneration.diagnosis_id)).all()) \
+        if page else {}
+    return {"items": [{**dg.to_json(d, detail=False), "generation_count": int(gens.get(d.id, 0))} for d in page],
+            "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/agent-diagnoses/{diagnosis_id}")
@@ -221,7 +243,68 @@ def list_generations(request: Request, diagnosis_id: str | None = Query(default=
 @router.get("/proposal-generations/{generation_id}")
 def get_generation(generation_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     g = _readable_generation(db, request, db.get(ProposalGeneration, generation_id))
-    return _with_experiments(db, pr.generation_json(g, _proposals(db, g.id)))
+    return _with_review(db, g, _with_experiments(db, pr.generation_json(g, _proposals(db, g.id))))
+
+
+_REVIEW = r"^(PROPOSED|APPROVED_FOR_EXPERIMENT|REJECTED)$"
+
+
+@router.get("/proposals")
+def list_proposals(request: Request, agent_id: str | None = Query(default=None, max_length=64),
+                   source: str | None = Query(default=None, max_length=64),
+                   review_status: str | None = Query(default=None, pattern=_REVIEW),
+                   screen_status: str | None = Query(default=None, pattern=r"^(VALID|INVALID|REDUNDANT)$"),
+                   author_kind: str | None = Query(default=None, pattern=r"^(model|human)$"),
+                   limit: int = Query(default=25, ge=1, le=100), offset: int = Query(default=0, ge=0, le=100_000),
+                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    """W3 (plan G1): proposals across generations, newest first, for the review queue. Readability is the
+    generation's evaluation (as for generations); unreadable proposals are excluded from the page and the total.
+    Ids, statuses and titles only: no rationale, expected effect, risks or ops (open the proposal for those)."""
+    from sqlalchemy import func
+
+    from app.db.models import ImprovementExperiment
+
+    q = _readable_evaluations(select(ImprovementProposal, ProposalGeneration)
+                              .join(ProposalGeneration, ProposalGeneration.id == ImprovementProposal.generation_id),
+                              _auth(request), ProposalGeneration.evaluation_id)
+    if agent_id:
+        q = q.where(ImprovementProposal.agent_id == agent_id)
+    if source:
+        q = q.where(ImprovementProposal.source == source)
+    if review_status:
+        q = q.where(ImprovementProposal.review_status == review_status)
+    if screen_status:
+        q = q.where(ImprovementProposal.screen_status == screen_status)
+    if author_kind == "model":
+        q = q.where(ImprovementProposal.author.startswith("model:"))
+    elif author_kind == "human":
+        q = q.where(~ImprovementProposal.author.startswith("model:"))
+    total = db.scalar(select(func.count()).select_from(q.with_only_columns(ImprovementProposal.id).subquery())) or 0
+    rows = db.execute(q.order_by(ImprovementProposal.created_at.desc(), ImprovementProposal.position,
+                                 ImprovementProposal.id).limit(limit).offset(offset)).all()
+    ids = [p.id for p, _ in rows]
+    xcount = dict(db.execute(select(ImprovementExperiment.proposal_id, func.count()).where(
+        ImprovementExperiment.proposal_id.in_(ids)).group_by(ImprovementExperiment.proposal_id)).all()) if ids else {}
+    items = [{"id": p.id, "title": p.title, "agent_id": p.agent_id, "source": p.source,
+              "author_kind": "model" if p.author.startswith("model:") else "human", "author": p.author,
+              "review_status": p.review_status, "screen_status": p.screen_status, "risk": p.risk,
+              "dimension": p.dimension, "rank": p.rank, "selected": p.selected, "content_hash": p.content_hash,
+              "reviewed_by": p.reviewed_by, "reviewed_at": p.reviewed_at.isoformat() if p.reviewed_at else None,
+              "created_at": p.created_at.isoformat() if p.created_at else None,
+              "generation": {"id": g.id, "diagnosis_id": g.diagnosis_id, "evaluation_id": g.evaluation_id,
+                             "status": g.status, "requested_by": g.requested_by,
+                             "created_at": g.created_at.isoformat() if g.created_at else None},
+              "experiment_count": int(xcount.get(p.id, 0))} for p, g in rows]
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+def _with_review(db: Session, g: ProposalGeneration, out: dict[str, Any]) -> dict[str, Any]:
+    """W3: each proposal's review authorization, derived at read time (``principals.review_authorization``)."""
+    from app.auth.principals import review_authorization
+
+    for p in out.get("proposals") or ([out] if "screen_status" in out else []):
+        p["review_authorization"] = review_authorization(db, g.requested_by, p.get("reviewed_by"))
+    return out
 
 
 @router.get("/proposals/{proposal_id}")
@@ -229,8 +312,8 @@ def get_proposal(proposal_id: str, request: Request, db: Session = Depends(get_d
     p = db.get(ImprovementProposal, proposal_id)
     if p is None:
         raise HTTPException(404, detail={"code": "not_found", "message": "proposal not found"})
-    _readable_generation(db, request, db.get(ProposalGeneration, p.generation_id))
-    return _with_experiments(db, pr.proposal_json(p))
+    g = _readable_generation(db, request, db.get(ProposalGeneration, p.generation_id))
+    return _with_review(db, g, _with_experiments(db, pr.proposal_json(p)))
 
 
 class ReviewIn(BaseModel):

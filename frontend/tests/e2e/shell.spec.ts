@@ -236,7 +236,7 @@ test.describe("security and provenance", () => {
     await page.goto(`/agent-evaluations/experiments/${x.id}`);
     const kind = x.authorization!.experiment.self_approval ? "self" : "independent";
     await expect(page.locator(`[data-approval="${kind}"]`).first()).toBeVisible();
-    await page.goto("/improve");
+    await page.goto("/improve?tab=experiments"); // W3: experiments moved into the review workspace's tab
     await expect(page.locator(`[data-approval="${kind}"]`).first()).toBeVisible();
   });
 
