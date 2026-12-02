@@ -228,14 +228,9 @@ def _scoring(s: Session, ev: AgentEvaluation, suite_ref: dict[str, Any], actor: 
     return scoring
 
 
-def compute_verdict(s: Session, gate: AgentEvalDefinition, gv: AgentEvalDefinitionVersion,
-                    base_ev: AgentEvaluation, base_cfg: str, cand_ev: AgentEvaluation, cand_cfg: str,
-                    *, actor: str) -> tuple[AgentGateVerdict, bool]:
-    key = {"gate_version_id": gv.id, "baseline_evaluation_id": base_ev.id, "baseline_config": base_cfg,
-           "candidate_evaluation_id": cand_ev.id, "candidate_config": cand_cfg}
-    existing = s.scalar(select(AgentGateVerdict).filter_by(**key))
-    if existing is not None:
-        return existing, False
+def comparability_problems(gate: AgentEvalDefinition, base_ev: AgentEvaluation, base_cfg: str,
+                           cand_ev: AgentEvaluation, cand_cfg: str) -> list[str]:
+    """Why two (evaluation, configuration) sides cannot be compared under this gate; empty when they can."""
     problems = []
     for name, ev, cfg in (("baseline", base_ev, base_cfg), ("candidate", cand_ev, cand_cfg)):
         if (ev.agent_id, ev.source) != (gate.agent_id, gate.source):
@@ -250,12 +245,13 @@ def compute_verdict(s: Session, gate: AgentEvalDefinition, gv: AgentEvalDefiniti
         problems.append(f"the evaluations ran different repeats ({base_ev.repeats} vs {cand_ev.repeats})")
     if (base_ev.id, base_cfg) == (cand_ev.id, cand_cfg):
         problems.append("the baseline and the candidate are the same runs")
-    if problems:
-        raise sc.ScoringError("incomparable", "these evaluations cannot be compared; no verdict was recorded",
-                              status=409, details=problems)
-    spec = gv.spec
-    base_sc = _scoring(s, base_ev, spec["suite"], actor)
-    cand_sc = base_sc if cand_ev.id == base_ev.id else _scoring(s, cand_ev, spec["suite"], actor)
+    return problems
+
+
+def decide_scored(s: Session, spec: dict[str, Any], base_ev: AgentEvaluation, base_cfg: str, base_sc: AgentEvalScoring,
+                  cand_ev: AgentEvaluation, cand_cfg: str, cand_sc: AgentEvalScoring
+                  ) -> tuple[str, list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """(verdict, reasons, comparison, baseline metrics, candidate metrics) from two stored scorings. Reads only."""
     from app.db.models import AgentDatasetVersion
 
     dv = s.get(AgentDatasetVersion, base_ev.dataset_version_id)
@@ -266,6 +262,26 @@ def compute_verdict(s: Session, gate: AgentEvalDefinition, gv: AgentEvalDefiniti
     base = side_metrics(base_ev, base_cfg, scores_of(base_sc), case_ids)
     cand = side_metrics(cand_ev, cand_cfg, scores_of(cand_sc), case_ids)
     verdict, reasons, comparison = decide(spec, base, cand)
+    return verdict, reasons, comparison, base, cand
+
+
+def compute_verdict(s: Session, gate: AgentEvalDefinition, gv: AgentEvalDefinitionVersion,
+                    base_ev: AgentEvaluation, base_cfg: str, cand_ev: AgentEvaluation, cand_cfg: str,
+                    *, actor: str) -> tuple[AgentGateVerdict, bool]:
+    key = {"gate_version_id": gv.id, "baseline_evaluation_id": base_ev.id, "baseline_config": base_cfg,
+           "candidate_evaluation_id": cand_ev.id, "candidate_config": cand_cfg}
+    existing = s.scalar(select(AgentGateVerdict).filter_by(**key))
+    if existing is not None:
+        return existing, False
+    problems = comparability_problems(gate, base_ev, base_cfg, cand_ev, cand_cfg)
+    if problems:
+        raise sc.ScoringError("incomparable", "these evaluations cannot be compared; no verdict was recorded",
+                              status=409, details=problems)
+    spec = gv.spec
+    base_sc = _scoring(s, base_ev, spec["suite"], actor)
+    cand_sc = base_sc if cand_ev.id == base_ev.id else _scoring(s, cand_ev, spec["suite"], actor)
+    verdict, reasons, comparison, base, cand = decide_scored(s, spec, base_ev, base_cfg, base_sc, cand_ev, cand_cfg,
+                                                             cand_sc)
 
     def cfg_hash(ev: AgentEvaluation, name: str) -> str:
         return str(next(c["config_hash"] for c in ev.configs if c["name"] == name))
@@ -302,3 +318,70 @@ def verdict_json(v: AgentGateVerdict, *, detail: bool = True) -> dict[str, Any]:
         out["summary"] = {k: {x: v.metrics[k].get(x) for x in ("pass_rate", "not_scorable_share", "evaluation_status")}
                           for k in ("baseline", "candidate")}
     return out
+
+
+# ---- W2: read-only preview ------------------------------------------------------------------------------------------
+
+PREVIEW_LABEL = ("preview: decided by the same rules as a recorded verdict, from stored scorings only; nothing was "
+                 "scored or recorded, and a preview is never a gate verdict for promotion or release")
+
+
+def stored_scoring(s: Session, ev: AgentEvaluation, suite_ref: dict[str, Any]) -> AgentEvalScoring | None:
+    """The evaluation's existing scoring with exactly the gate's pinned suite version (never creates one)."""
+    return s.scalar(select(AgentEvalScoring).where(AgentEvalScoring.evaluation_id == ev.id,
+                                                   AgentEvalScoring.suite_version_id == suite_ref["version_id"],
+                                                   AgentEvalScoring.suite_hash == suite_ref["content_hash"])
+                    .order_by(AgentEvalScoring.created_at).limit(1))
+
+
+def preview(s: Session, gate: AgentEvalDefinition, gv: AgentEvalDefinitionVersion, base_ev: AgentEvaluation,
+            base_cfg: str, cand_ev: AgentEvaluation, cand_cfg: str) -> dict[str, Any]:
+    """W2: what ``compute_verdict`` would decide, without writing anything. Refuses incomparable sides exactly as a
+    verdict does, and refuses (rather than scores) a side with no stored scoring for the gate's suite version. The
+    measured change uses the experiments' rule (i3-measure/1) on an unsaved verdict object."""
+    problems = comparability_problems(gate, base_ev, base_cfg, cand_ev, cand_cfg)
+    if problems:
+        raise sc.ScoringError("incomparable", "these evaluations cannot be compared under this gate", status=409,
+                              details=problems)
+    spec = gv.spec
+    base_sc = stored_scoring(s, base_ev, spec["suite"])
+    cand_sc = base_sc if cand_ev.id == base_ev.id else stored_scoring(s, cand_ev, spec["suite"])
+    missing = [name for name, x in (("baseline", base_sc), ("candidate", cand_sc)) if x is None]
+    if missing or base_sc is None or cand_sc is None:
+        raise sc.ScoringError("not_scored", "a preview uses stored scorings only and never scores; score the "
+                              "evaluation with the gate's suite version first", status=409,
+                              details=[f"the {m} evaluation has no scoring with suite version "
+                                       f"{spec['suite'].get('version')} ({spec['suite']['content_hash'][:12]})"
+                                       for m in missing])
+    verdict, reasons, comparison, base, cand = decide_scored(s, spec, base_ev, base_cfg, base_sc, cand_ev, cand_cfg,
+                                                             cand_sc)
+
+    def cfg_hash(ev: AgentEvaluation, name: str) -> str:
+        return str(next(c["config_hash"] for c in ev.configs if c["name"] == name))
+    transient = AgentGateVerdict(  # never added to the session: only read by the measurement rule
+        id="preview", gate_id=gate.id, gate_version_id=gv.id, gate_version=gv.version, gate_hash=gv.content_hash,
+        suite_version_id=spec["suite"]["version_id"], suite_hash=spec["suite"]["content_hash"],
+        baseline_evaluation_id=base_ev.id, baseline_config=base_cfg, candidate_evaluation_id=cand_ev.id,
+        candidate_config=cand_cfg, baseline_scoring_id=base_sc.id, candidate_scoring_id=cand_sc.id,
+        verdict=verdict, reasons=reasons, metrics={"baseline": base, "candidate": cand, "comparison": comparison})
+    from app.improve.experiments import measure
+
+    outcome, change, regressions = measure(transient, s)
+    recorded = s.scalar(select(AgentGateVerdict.id).filter_by(
+        gate_version_id=gv.id, baseline_evaluation_id=base_ev.id, baseline_config=base_cfg,
+        candidate_evaluation_id=cand_ev.id, candidate_config=cand_cfg))
+    return {"preview": True, "label": PREVIEW_LABEL, "recorded_verdict_id": recorded, "verdict": verdict,
+            "reasons": reasons, "decided_by": "agenttrace (server-side, not recorded)",
+            "gate": {"id": gate.id, "version": gv.version, "version_id": gv.id, "content_hash": gv.content_hash},
+            "suite": {"version_id": spec["suite"]["version_id"], "content_hash": spec["suite"]["content_hash"],
+                      "version": spec["suite"].get("version")},
+            "baseline": {"evaluation_id": base_ev.id, "config": base_cfg, "config_hash": cfg_hash(base_ev, base_cfg),
+                         "scoring_id": base_sc.id},
+            "candidate": {"evaluation_id": cand_ev.id, "config": cand_cfg, "config_hash": cfg_hash(cand_ev, cand_cfg),
+                          "scoring_id": cand_sc.id},
+            "dataset": {"version_id": base_ev.dataset_version_id, "content_hash": base_ev.dataset_hash},
+            "agent_id": gate.agent_id, "source": gate.source,
+            "metrics": {"baseline": base, "candidate": cand, "comparison": comparison},
+            "measured": {"outcome": outcome, "change": change, "regressions": regressions},
+            "release_eligibility": {"eligible": False, "basis": "not decided by a comparison: release eligibility "
+                                    "requires a recorded improvement experiment and a passing held-out validation"}}
