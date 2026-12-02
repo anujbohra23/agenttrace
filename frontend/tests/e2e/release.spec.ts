@@ -55,7 +55,7 @@ test("agent page links to configuration history and release readiness; keyboard"
   const found = await agentWithConfigs(request);
   test.skip(!found, "no agent with recorded configuration lineage");
   await page.goto(`/agents/${encodeURIComponent(found!.agent)}`);
-  const link = page.getByRole("link", { name: "Configuration history" }).first();
+  const link = page.locator("main").getByRole("link", { name: "Configuration history" }); // not the sidebar entry
   await link.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/configurations/history\\?agent=${found!.agent}`));
