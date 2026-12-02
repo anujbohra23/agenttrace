@@ -44,7 +44,7 @@ The landing page shows only **real** screenshots of the pilot build, taken from 
 data. That stack uses its own database, never the development or P2 benchmark data.
 
 - **Where:** PNG files in `site/landing/screenshots/`, named `NN-<topic>.png`. The topics `traces`, `trace`,
-  `evaluation` and `release` get captions.
+  `evaluation`, `verdict` and `release` get captions.
 - **How they're made:** the browser spec `frontend/tests/e2e/member-scope-ui.spec.ts` captures them, signed in as a
   pilot tester limited to one source.
   - **Stack:** the disposable OIDC test stack, whose evaluation is synthetic (`scripts/e2e_seed_evaluation.py`).
