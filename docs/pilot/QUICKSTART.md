@@ -1,6 +1,6 @@
 # Developer quickstart (pilot)
 
-From an invitation to a first trace and a first evaluation. Every command and route here is checked against the code
+From an invitation to a first trace and a first evaluation. Every API route named here is checked against the code
 when the docs site is built (`scripts/build_site.py --check`).
 
 `<pilot URL>` is the address the operator sent you, and `pilot-you` stands for the source assigned to you (your home
