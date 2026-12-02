@@ -1,0 +1,27 @@
+name: Pilot feedback
+description: What was useful, confusing or missing in the AgentTrace pilot.
+title: "[pilot feedback] "
+labels: ["pilot", "feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: Short is fine. Please don't include sensitive data or key secrets.
+  - type: textarea
+    id: tried
+    attributes:
+      label: What were you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked well?
+  - type: textarea
+    id: confusing
+    attributes:
+      label: What was confusing, slow or missing?
+  - type: dropdown
+    id: again
+    attributes:
+      label: Would you use this on a real agent project?
+      options: ["Yes", "Maybe, if something changed (please say what above)", "No", "Not sure yet"]
