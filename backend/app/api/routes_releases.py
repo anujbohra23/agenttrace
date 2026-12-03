@@ -106,6 +106,9 @@ def list_validations(request: Request, source_experiment_id: str | None = Query(
     if agent_id:
         q = q.where(HeldoutValidation.agent_id == agent_id)
     auth = _auth(request)
+    from app.auth.scope import restrict
+
+    q = restrict(q, auth, HeldoutValidation.source)  # P4-C
     return {"items": [val.to_json(db, v) for v in db.scalars(q) if val.visible(db, auth, v)]}
 
 
@@ -159,6 +162,9 @@ def list_proposals(request: Request, agent_id: str | None = Query(default=None, 
     if validation_id:
         q = q.where(ReleaseProposal.validation_id == validation_id)
     auth = _auth(request)
+    from app.auth.scope import restrict
+
+    q = restrict(q, auth, ReleaseProposal.source)  # P4-C
     return {"items": [_with_review(db, rp, rel.to_json(db, rp)) for rp in db.scalars(q) if rel.visible(db, auth, rp)]}
 
 
@@ -268,6 +274,9 @@ def list_released(request: Request, agent_id: str = Query(max_length=64), source
                   db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
     _no_runner(request)
     auth = _auth(request)
+    from app.auth.scope import require_source
+
+    require_source(auth, source, "source")  # P4-C
     rows = db.scalars(select(ReleasedConfiguration).where(ReleasedConfiguration.agent_id == agent_id,
                                                          ReleasedConfiguration.source == source)
                       .order_by(ReleasedConfiguration.released_at.desc()).limit(100))

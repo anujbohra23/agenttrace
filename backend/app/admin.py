@@ -50,7 +50,8 @@ def _refused(exc: Any) -> AdminError:
     return AdminError(f"{exc.message} ({exc.code})")
 
 
-def invite(s: Session, *, email: str, role: str, days: int = 7, actor: str | None = None) -> str:
+def invite(s: Session, *, email: str, role: str, days: int = 7, actor: str | None = None,
+           sources: list[str] | None = None) -> str:
     """S1.3a: through the shared, audited service. The CLI names the role explicitly, which is the confirmation an
     admin invitation needs."""
     from app.auth import admin_service as svc
@@ -59,7 +60,7 @@ def invite(s: Session, *, email: str, role: str, days: int = 7, actor: str | Non
         raise AdminError(f"role must be one of {', '.join(ROLES)}")
     try:
         return str(svc.create_invitation(s, svc.Actor.for_cli(actor), email=email, role=role, days=days,
-                                         confirm_admin=True)["id"])
+                                         confirm_admin=True, sources=sources)["id"])
     except svc.AdminRefused as exc:
         raise _refused(exc) from exc
 
@@ -114,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--email", required=True)
     i.add_argument("--role", required=True, choices=ROLES)
     i.add_argument("--days", type=int, default=7)
+    i.add_argument("--sources", default=None, help="P4-C: comma-separated sources a non-admin member is limited to")
+    ss = sub.add_parser("set-sources", help="replace a non-admin member's sources (P4-C)")
+    ss.add_argument("--email")
+    ss.add_argument("--user-id")
+    ss.add_argument("--sources", required=True, help="comma-separated source names")
     d = sub.add_parser("disable-user", help="disable a user and revoke all their sessions")
     d.add_argument("--email")
     d.add_argument("--user-id")
@@ -135,7 +141,18 @@ def main(argv: list[str] | None = None) -> int:
             if a.cmd == "bootstrap":
                 print(f"workspace {a.workspace!r}: {bootstrap(s, org_name=a.org, workspace_id=a.workspace, workspace_name=a.workspace_name or a.org)}")
             elif a.cmd == "invite":
-                print(f"invitation {invite(s, email=a.email, role=a.role, days=a.days)} ({a.role}) for {a.email.lower()}")
+                srcs = [x.strip() for x in a.sources.split(",") if x.strip()] if a.sources else None
+                inv_id = invite(s, email=a.email, role=a.role, days=a.days, sources=srcs)
+                print(f"invitation {inv_id} ({a.role}{', sources ' + ','.join(srcs) if srcs else ''}) for {a.email.lower()}")
+            elif a.cmd == "set-sources":
+                from app.auth import admin_service as svc
+
+                try:
+                    out = svc.set_member_sources(s, svc.Actor.for_cli(), user_id=_user_id(s, a.email, a.user_id),
+                                                 sources=[x.strip() for x in a.sources.split(",") if x.strip()])
+                except svc.AdminRefused as exc:
+                    raise _refused(exc) from exc
+                print(f"sources set to {','.join(out['sources'] or [])}")
             elif a.cmd == "disable-user":
                 print(f"disabled; {disable_user(s, email=a.email, user_id=a.user_id)} session(s) revoked")
             elif a.cmd == "enable-user":
@@ -162,9 +179,11 @@ def main(argv: list[str] | None = None) -> int:
                 for w in s.scalars(select(Workspace)):
                     print(f"workspace {w.id} ({w.name})")
                 for m, u in s.execute(select(Membership, User).join(User, User.id == Membership.user_id)):
-                    print(f"  member {u.email or u.subject} role={m.role}{' DISABLED' if u.disabled_at else ''}")
+                    scope = (" sources=" + ",".join(m.allowed_sources)) if m.allowed_sources and m.role != "admin" else ""
+                    print(f"  member {u.email or u.subject} role={m.role}{scope}{' DISABLED' if u.disabled_at else ''}")
                 for inv in s.scalars(select(Invitation).where(Invitation.accepted_at.is_(None), Invitation.revoked_at.is_(None))):
-                    print(f"  invitation {inv.email} role={inv.role} expires {inv.expires_at:%Y-%m-%d}")
+                    scope = (" sources=" + ",".join(inv.allowed_sources)) if inv.allowed_sources else ""
+                    print(f"  invitation {inv.id} {inv.email} role={inv.role}{scope} expires {inv.expires_at:%Y-%m-%d}")
     except AdminError as exc:
         _audit_cli_refusal(a.cmd, str(exc))
         print(f"error: {exc}", file=sys.stderr)
@@ -179,7 +198,8 @@ def _audit_cli_refusal(cmd: str, message: str) -> None:
     from app.db.session import get_session_factory
 
     action = {"invite": "invitation.created", "disable-user": "user.disabled", "enable-user": "user.enabled",
-              "set-role": "member.role_changed", "revoke-invitation": "invitation.revoked"}.get(cmd)
+              "set-role": "member.role_changed", "revoke-invitation": "invitation.revoked",
+              "set-sources": "member.sources_changed"}.get(cmd)
     if action:
         code = message.rsplit("(", 1)[-1].rstrip(")") if message.endswith(")") else "refused"
         record_refusal(get_session_factory(), actor=svc.Actor.for_cli().name, action=action, code=code, message=message)

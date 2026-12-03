@@ -75,6 +75,9 @@ class NoteIn(BaseModel):
 @router.post("", status_code=201)
 def start(body: StartIn, request: Request, response: Response,
           db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.core.config import require_model_features
+
+    require_model_features()  # P4-C: a loop generates proposals with a model each iteration
     try:
         loop, created = loops.start(db, _auth(request), seed_experiment_id=body.seed_experiment_id,
                                     budget=body.budget.model_dump(exclude_none=True) if body.budget else None,
@@ -108,6 +111,9 @@ def list_loops(request: Request, seed_experiment_id: str | None = Query(default=
     if agent_id:
         q = q.where(ImprovementLoop.agent_id == agent_id)
     auth = _auth(request)
+    from app.auth.scope import restrict
+
+    q = restrict(q, auth, ImprovementLoop.source)  # P4-C
     return {"items": [{"id": lp.id, "status": lp.status, "stop_reason": lp.stop_reason, "agent_id": lp.agent_id,
                        "seed_experiment_id": lp.seed_experiment_id, "budget": lp.budget, "used": lp.used,
                        "best": lp.best, "created_by": lp.created_by, "created_at": lp.created_at,

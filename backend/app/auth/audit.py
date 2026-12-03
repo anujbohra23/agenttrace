@@ -46,6 +46,8 @@ ACTIONS = frozenset({
     "validation.created", "validation.cancelled", "release.proposed", "release.approved", "release.rejected",
     "release.approve_refused", "release.reject_refused", "release.recorded", "release.withdrawn",
     "release.rollback_recorded",  # I5
+    "member.sources_changed", "member_key.created", "member_key.rotated", "member_key.revoked",
+    "member_key.listed",  # P4-C (listed: refusals only)
 })
 DENIAL_WINDOW_S = 600
 DENIALS_IN_FULL = 10

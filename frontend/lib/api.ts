@@ -41,6 +41,7 @@ export const api = {
   post: <T>(path: string, body: unknown, idempotencyKey?: string) =>
     request<T>(path, { method: "POST", body: JSON.stringify(body), idempotencyKey }),
   patch: <T>(path: string, body: unknown) => request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+  put: <T>(path: string, body: unknown) => request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
 };
 
 // ---- S1.3b: authentication outcomes, explained once for every page ------------------------------------------------

@@ -7,7 +7,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, ChevronRight, Menu, X } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { isScoped, useAuth } from "@/lib/auth";
 import { resolve, visibleSections, type Section } from "@/lib/nav";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -16,7 +16,7 @@ import { cn } from "@/lib/cn";
 
 function useSections(): Section[] {
   const { can, me } = useAuth();
-  return visibleSections({ demo: me?.features?.demo_agents !== false, admin: can("admin") });
+  return visibleSections({ demo: me?.features?.demo_agents !== false, admin: can("admin"), scoped: isScoped(me) });
 }
 
 function useChromeHidden(): boolean {

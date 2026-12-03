@@ -44,7 +44,9 @@ def _actor(request: Request) -> str:
 
 def bound_reader(auth: dict[str, Any]) -> Reader:
     """Runner and SDK keys (and evaluate-only reads) see only their own sources and agents; people and service keys
-    with ``read`` see everything."""
+    with ``read`` see everything; a source-scoped member (P4-C) only their sources."""
+    if auth.get("member_sources") is not None:
+        return Reader(sources=frozenset(auth["member_sources"]))
     if auth.get("evaluate_only") or auth.get("key_type") in ("runner", "sdk"):
         agents = auth.get("allowed_agents")
         return Reader(sources=frozenset(auth.get("allowed_sources") or ()),
@@ -89,6 +91,9 @@ def definition_routes(kind: str, path: str, validate: Any) -> None:
 
     @router.post(path, status_code=201, name=f"create_{kind}")
     def create(body: DefinitionIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+        from app.auth.scope import require_source
+
+        require_source(_auth(request), body.source, kind)  # P4-C: own sources only
         try:
             d = sc.create_definition(db, kind=kind, name=body.name, agent_id=body.agent_id, source=body.source,
                                      description=body.description, actor=_actor(request))
@@ -164,6 +169,8 @@ def evaluation_for(request: Request, db: Session, evaluation_id: str, *, write: 
     own_only = auth.get("evaluate_only") or auth.get("key_type") == "runner"
     if ev is None or (own_only and ev.runner_key_id != auth.get("key_id")):
         raise not_found("evaluation")
+    if auth.get("member_sources") is not None and ev.source not in auth["member_sources"]:
+        raise not_found("evaluation")  # P4-C: another source's evaluation is answered like a missing one
     return ev
 
 
@@ -232,6 +239,8 @@ def trace_evaluation_runs(trace_id: str, request: Request,
         ev = db.get(AgentEvaluation, run.evaluation_id)
         if ev is None or (own_only and ev.runner_key_id != auth.get("key_id")):
             continue
+        if auth.get("member_sources") is not None and ev.source not in auth["member_sources"]:
+            continue  # P4-C
         scores = db.execute(
             select(AgentEvalScore, AgentEvalScoring)
             .join(AgentEvalScoring, AgentEvalScoring.id == AgentEvalScore.scoring_id)

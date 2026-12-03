@@ -139,6 +139,20 @@ carry their owning source.
   totals include only visible records.
 - **Keys** a member creates are bound to a subset of the member's own sources. Sources are assigned by an
   administrator only, so a member can never claim another tester's source name.
+- **Writes a scoped member may make:** datasets and their versions, scoring suites, gates and their versions, scores and
+  verdicts, diagnosis requests (only when model features are on), and their own SDK and runner keys. Each write names a
+  source and is refused (403 `source_not_assigned`) outside the member's sources.
+- **Not yet available to scoped members (this version):** creating surfaces, human-authored or generated proposals,
+  improvement experiments and loops, held-out validations and release proposals, and reviewing anything. These routes
+  have not been audited for per-source filtering, so they stay behind the deny-by-default rule. Testers can *read*
+  those records for their own sources; an administrator can perform the steps for them. Release reviews need a
+  second person anyway, and testers never approve their own changes.
+- **Tests:** `backend/tests/test_member_scope_p4c.py` checks two testers against each other on every allowed list
+  and detail route, and requests every other API route as a scoped operator and a scoped approver, expecting a refusal
+  before the route runs. `scripts/pilot_smoke.sh` repeats the essential checks against the real pilot stack.
+- **Administration:** `admin invite --sources a,b`, `admin set-sources --email … --sources a,b` (CLI), or the
+  Administration page (needs a recent sign-in). Changes take effect on the member's next request and are audited
+  (`member.sources_changed`, `member_key.*`).
 
 ## 6. Reliability for a pilot (P4-B)
 

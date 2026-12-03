@@ -151,6 +151,9 @@ def list_experiments(request: Request, proposal_id: str | None = Query(default=N
     if evaluation_id:  # W2: the experiment whose execution produced this evaluation
         q = q.where(ImprovementExperiment.evaluation_id == evaluation_id)
     auth = _auth(request)
+    from app.auth.scope import restrict
+
+    q = restrict(q, auth, ImprovementExperiment.source)  # P4-C: the page holds the member's own experiments
     return {"items": [xp.to_json(db, x) for x in db.scalars(q) if xp.visible(db, auth, x)]}
 
 

@@ -54,6 +54,9 @@ class VersionIn(BaseModel):
 
 @router.post("", status_code=201)
 def create(body: DatasetIn, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.auth.scope import require_source
+
+    require_source(getattr(request.state, "auth", None), body.source, "dataset")  # P4-C: own sources only
     try:
         d = ds.create_dataset(db, name=body.name, agent_id=body.agent_id, source=body.source,
                               description=body.description, actor=_actor(request))

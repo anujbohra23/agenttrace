@@ -28,10 +28,10 @@ cleanup() {
     -f "$PILOT_TEST_OVERLAY" --env-file "$H/pilot.env" down -v --remove-orphans >/dev/null 2>&1 || true
   docker compose -p "$P-verify" -f deploy/dedicated/docker-compose.yml --env-file "$H/pilot.env" down -v >/dev/null 2>&1 || true
   docker image rm agenttrace-backend:pilot-smoke-broken >/dev/null 2>&1 || true
-  rm -rf "$H" "${JAR:-}"
+  rm -rf "$H" "${JAR:-}" "${TJAR:-}"
 }
 trap cleanup EXIT
-JAR="$(mktemp)"
+JAR="$(mktemp)"; TJAR="$(mktemp)"
 C=(--cacert "$H/secrets/smoke_ca.pem" --resolve "agenttrace.test:$PORT:127.0.0.1" --resolve "idp.agenttrace.test:18444:127.0.0.1" -s)
 code() { curl "${C[@]}" -o /dev/null -w '%{http_code}' "$@"; }
 counts() { sql "select (select count(*) from traces), (select count(*) from api_keys), (select count(*) from memberships)"; }
@@ -82,12 +82,14 @@ refused "an http public URL" "s#^AGENTTRACE_PUBLIC_URL=.*#AGENTTRACE_PUBLIC_URL=
 refused "an unpinned image" "s#^AGENTTRACE_WEB_IMAGE=.*#AGENTTRACE_WEB_IMAGE=agenttrace-web:latest#"
 refused "binding the edge beyond loopback" '$ a\
 AGENTTRACE_HTTPS_BIND=0.0.0.0'
+refused "turning tester isolation off" '$ a\
+AGENTTRACE_MEMBER_ISOLATION=workspace'
 cp "$D/database_url" "$D/database_url.ok"
 sed 's/@postgres:5432/@host.docker.internal:5433/' "$D/database_url.ok" > "$D/database_url"
 if pilot preflight >/dev/null 2>&1; then fail "preflight accepted a database outside the pilot project"; fi
 mv "$D/database_url.ok" "$D/database_url"
 pilot preflight >/dev/null || fail "preflight refused the valid configuration: $(pilot preflight 2>&1)"
-pass "preflight refuses dev project, secrets in pilot.env, demo agents, http URL, :latest, 0.0.0.0, foreign database"
+pass "preflight refuses dev project, secrets in pilot.env, demo agents, http URL, :latest, 0.0.0.0, isolation off, foreign database"
 
 # ---- 1. start; exposure: one port, loopback only; rotated logs
 t0=$(date +%s)
@@ -131,6 +133,28 @@ PY
 T1=$(send_trace "before backup") || fail "SDK trace"
 [[ "$(curl "${C[@]}" -H "Authorization: Bearer $KEY" "$U/api/traces/$T1" | j "d['trace']['telemetry_status']")" == "complete" ]] || fail "trace not readable"
 pass "admin signed in; source-bound key; a scripted SDK trace delivered through the edge"
+
+# ---- 2b. P4-C: a tester limited to their own source sees nothing of another source; models are off
+pilot admin invite --email tester@example.com --role operator >/dev/null 2>&1 && fail "a tester was invited without sources"
+pilot admin invite --email tester@example.com --role operator --sources tester-src >/dev/null || fail "tester invitation"
+curl "${C[@]}" -X POST "$IDP/_test/identity" -H 'content-type: application/json' \
+  --data '{"email":"tester@example.com","sub":"tester-1"}' >/dev/null
+end=$(curl "${C[@]}" -c "$TJAR" -b "$TJAR" -L -o /dev/null -w '%{url_effective}' "$U/api/auth/login?next=/")
+[[ "$end" == "$U/" ]] || fail "tester sign-in ended at $end"
+TS=(-b "$TJAR" -H "Origin: $U" -H 'content-type: application/json')
+me=$(curl "${C[@]}" "${TS[@]}" "$U/api/auth/me")
+[[ "$(echo "$me" | j "d['sources'], d['features']['model_features']")" == "['tester-src'] False" ]] || fail "tester /me: $me"
+[[ "$(curl "${C[@]}" "${TS[@]}" "$U/api/traces" | j "len(d['items'])")" == "0" ]] || fail "tester sees another source's traces"
+[[ "$(code "${TS[@]}" "$U/api/traces/$T1")" == "404" ]] || fail "tester reads another source's trace"
+[[ "$(code "${TS[@]}" "$U/api/admin/members")" == "403" ]] || fail "tester reached administration"
+[[ "$(code "${TS[@]}" -X POST --data '{"name":"x","type":"sdk","sources":["smoke-src"]}' "$U/api/v3/member/keys")" == "403" ]] \
+  || fail "tester made a key for another source"
+TKEY=$(curl "${C[@]}" "${TS[@]}" -X POST --data '{"name":"tester-sdk","type":"sdk","sources":["tester-src"]}' \
+  "$U/api/v3/member/keys" | j "d['secret']")
+[[ "$TKEY" == atk_* ]] || fail "tester key for their own source"
+[[ "$(code -H "Authorization: Bearer $TKEY" "$U/api/traces/$T1")" == "404" ]] || fail "tester key reads another source"
+curl "${C[@]}" -X POST "$IDP/_test/identity" -H 'content-type: application/json' --data '{"email":"owner@example.com"}' >/dev/null
+pass "a source-scoped tester: no other source's traces, no administration, keys only for their own source; models off"
 
 # ---- 3. backup and a non-destructive restore drill
 B=$(pilot backup | tail -1); [[ -s "$B" ]] || fail "no backup file"

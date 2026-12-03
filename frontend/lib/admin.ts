@@ -10,12 +10,14 @@ export interface Member {
   user_id: string; email: string | null; name: string | null; role: Role; disabled: boolean;
   disabled_at: string | null; disabled_by: string | null; last_login_at: string | null; member_since: string;
   added_by: string; role_updated_at: string | null; role_updated_by: string | null;
+  /** P4-C: the sources a non-admin member is limited to (null: the whole workspace). */
+  sources?: string[] | null;
 }
 
 export interface Invitation {
   id: string; email: string; role: Role; state: "pending" | "accepted" | "expired" | "revoked";
   created_by: string; created_at: string; expires_at: string; accepted_by: string | null; accepted_at: string | null;
-  revoked_at: string | null; revoked_by: string | null;
+  revoked_at: string | null; revoked_by: string | null; sources?: string[] | null;
 }
 
 export type KeyType = "sdk" | "runner" | "service" | "legacy";
@@ -42,7 +44,8 @@ export interface DenialCount {
 export interface KnownSource { source: string; traces: number; active_keys: number }
 
 export const AUDIT_ACTIONS = ["key.created", "key.rotated", "key.revoked", "invitation.created", "invitation.revoked",
-  "invitation.accepted", "member.role_changed", "user.disabled", "user.enabled", "admin.access_denied"] as const;
+  "invitation.accepted", "member.role_changed", "user.disabled", "user.enabled", "admin.access_denied",
+  "member.sources_changed", "member_key.created", "member_key.rotated", "member_key.revoked"] as const;
 
 /** Scopes each key type may hold (S1.2 ceilings). In oidc mode keys never approve, so `approve` is not offered. */
 export const KEY_TYPE_SCOPES: Record<Exclude<KeyType, "legacy">, { scopes: string[]; defaults: string[]; note: string }> = {
@@ -67,8 +70,11 @@ export const adminApi = {
   disable: (userId: string) => api.post(`/admin/members/${encodeURIComponent(userId)}/disable`, {}),
   enable: (userId: string) => api.post(`/admin/members/${encodeURIComponent(userId)}/enable`, {}),
   invitations: () => api.get<{ items: Invitation[] }>("/admin/invitations"),
-  invite: (email: string, role: Role, days: number, confirmAdmin: boolean) =>
-    api.post<Invitation>("/admin/invitations", { email, role, days, confirm_admin: confirmAdmin }),
+  invite: (email: string, role: Role, days: number, confirmAdmin: boolean, sources: string[] | null = null) =>
+    api.post<Invitation>("/admin/invitations", { email, role, days, confirm_admin: confirmAdmin,
+      ...(sources && sources.length ? { sources } : {}) }),
+  setSources: (userId: string, sources: string[]) =>
+    api.put<Member>(`/admin/members/${encodeURIComponent(userId)}/sources`, { sources }),
   revokeInvitation: (id: string) => api.post(`/admin/invitations/${encodeURIComponent(id)}/revoke`, {}),
   keys: () => api.get<{ items: ApiKeyInfo[] }>("/admin/keys"),
   createKey: (k: NewKey) => api.post<KeyWithSecret>("/admin/keys", {
@@ -87,4 +93,27 @@ export const adminApi = {
     return api.get<AuditPage>(`/admin/audit?${q.toString()}`);
   },
   denials: () => api.get<{ items: DenialCount[]; recorded_in_full_per_window: number }>("/admin/audit/denials"),
+};
+
+/** P4-C: SDK and runner keys a member limited to their own sources manages for those sources (/api/v3/member). */
+export interface NewMemberKey { name: string; type: "sdk" | "runner"; sources: string[]; expires_days: number }
+
+export const MEMBER_KEY_MAX_DAYS = 90;
+
+export function memberKeyProblem(k: NewMemberKey, assigned: string[]): string | null {
+  if (!k.name) return "Give the key a name.";
+  if (k.sources.length === 0) return "Choose at least one of your sources.";
+  const outside = k.sources.filter((s) => !assigned.includes(s));
+  if (outside.length) return `Not one of your sources: ${outside.join(", ")}.`;
+  if (!(k.expires_days >= 1 && k.expires_days <= MEMBER_KEY_MAX_DAYS)) return `Expiry must be 1 to ${MEMBER_KEY_MAX_DAYS} days.`;
+  return null;
+}
+
+export const memberApi = {
+  sources: () => api.get<{ sources: string[] | null; scoped: boolean }>("/v3/member/sources"),
+  keys: () => api.get<{ items: ApiKeyInfo[] }>("/v3/member/keys"),
+  createKey: (k: NewMemberKey) => api.post<KeyWithSecret>("/v3/member/keys", k),
+  rotateKey: (id: string, graceHours: number) =>
+    api.post<KeyWithSecret>(`/v3/member/keys/${encodeURIComponent(id)}/rotate`, { grace_hours: graceHours }),
+  revokeKey: (id: string) => api.post(`/v3/member/keys/${encodeURIComponent(id)}/revoke`, {}),
 };

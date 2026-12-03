@@ -118,6 +118,7 @@ class ResolvedSession:
     expires_at: datetime | None = None  # S1.3a: absolute expiry
     idle_expires_at: datetime | None = None
     auth_time: datetime | None = None  # the provider's authentication time (None: unknown, never fresh)
+    allowed_sources: tuple[str, ...] | None = None  # P4-C: a source-scoped member (None: the whole workspace)
 
 
 def resolve_session(s: Session, settings: Settings, token: str | None) -> ResolvedSession | None:
@@ -158,8 +159,10 @@ def resolve_session(s: Session, settings: Settings, token: str | None) -> Resolv
     elif sess.revoked_at is None and now - sess.last_seen_at > timedelta(seconds=_TOUCH_EVERY_S):
         sess.last_seen_at = now
     seen = sess.last_seen_at if sess.last_seen_at > now - timedelta(seconds=_TOUCH_EVERY_S) else now
+    sources = tuple(str(x) for x in m.allowed_sources) if m.allowed_sources is not None and m.role != "admin" else None
     return ResolvedSession(user=user, role=m.role, workspace_id=sess.workspace_id, session_hash=sess.token_hash,
                            rotated_token=rotated, expires_at=sess.expires_at, auth_time=sess.auth_time,
+                           allowed_sources=sources,
                            idle_expires_at=min(sess.expires_at, seen + timedelta(seconds=settings.session_idle_ttl_s)))
 
 

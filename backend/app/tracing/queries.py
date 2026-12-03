@@ -122,8 +122,11 @@ def _eval_outcomes(session: Session, trace_ids: list[str]) -> dict[str, dict[str
 def list_traces(session: Session, *, agent_id: str | None = None, status: str | None = None,
                 search: str | None = None, since: datetime | None = None, until: datetime | None = None,
                 has_errors: bool | None = None, eval_run_id: str | None = None, experiment_id: str | None = None,
-                synthetic: bool | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+                synthetic: bool | None = None, limit: int = 50, offset: int = 0,
+                sources: list[str] | None = None) -> dict[str, Any]:
     q = select(Trace)
+    if sources is not None:  # P4-C: a source-scoped member sees only traces owned by their sources (page and total)
+        q = q.where(Trace.source.in_(sources))
     if agent_id:
         q = q.where(Trace.agent_id == agent_id)
     if status:

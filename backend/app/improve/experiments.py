@@ -103,6 +103,8 @@ def runner_may_see(auth: dict[str, Any], x: ImprovementExperiment) -> bool:
 def visible(s: Session, auth: dict[str, Any], x: ImprovementExperiment | None) -> bool:
     if x is None:
         return False
+    if auth.get("member_sources") is not None and x.source not in auth["member_sources"]:
+        return False  # P4-C: a source-scoped member (also implied by the evaluation's source below)
     if auth.get("key_type") == "runner":
         return runner_may_see(auth, x)
     d = s.get(AgentDiagnosis, x.diagnosis_id)

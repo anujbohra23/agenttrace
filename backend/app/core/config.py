@@ -114,6 +114,16 @@ class Settings(BaseSettings):
     ingest_events_per_minute: int | None = Field(default=None, ge=1)
     ingest_events_per_day: int | None = Field(default=None, ge=1)
     oidc_ca_file: Path | None = None  # extra CA bundle for the identity provider's TLS (private or test CAs)
+    # ---- P4-C pilot ----
+    # "source": every non-admin member must have sources assigned and sees only those (app.auth.scope). "workspace":
+    # unchanged S1 behaviour (a member without sources sees the whole workspace; assigned sources still scope).
+    member_isolation: Literal["workspace", "source"] = "workspace"
+    # model-dependent features (diagnosis hypotheses, proposal generation, improvement loops). False: refused with
+    # 409 model_features_disabled and shown as disabled in the UI; deterministic features are unaffected.
+    model_features: bool = True
+    # ask the provider for auth_time explicitly (OIDC `claims` request parameter). Some providers (Google: "session
+    # age claims") only send auth_time when requested this way; without it re-authenticated actions fail closed.
+    oidc_request_auth_time: bool = False
 
     @model_validator(mode="after")
     def _database_url_from_file(self) -> Settings:
@@ -236,6 +246,19 @@ def validate_deployment_settings(s: Settings) -> None:
 
 def source_binding_required(s: Settings) -> bool:
     return s.require_source_binding if s.require_source_binding is not None else s.auth_mode == "oidc"
+
+
+class ModelFeaturesDisabled(Exception):
+    """P4-C: a model-dependent feature was requested while AGENTTRACE_MODEL_FEATURES is false."""
+
+    code = "model_features_disabled"
+    message = ("model-dependent features (diagnosis hypotheses, proposal generation, improvement loops) are disabled "
+               "in this deployment; no model output is produced or shown. Deterministic results are unaffected.")
+
+
+def require_model_features(s: Settings | None = None) -> None:
+    if not (s or get_settings()).model_features:
+        raise ModelFeaturesDisabled()
 
 
 def oidc_client_secret(s: Settings) -> str:

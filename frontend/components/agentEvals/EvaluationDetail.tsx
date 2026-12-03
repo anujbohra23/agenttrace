@@ -11,6 +11,7 @@ import { agentEvalsApi, type Evaluation } from "@/lib/agentEvals";
 import { improveApi } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
+import { MODEL_OFF_REASON, modelFeatures, useAuth } from "@/lib/auth";
 import { EvalStatusBadge, EvidenceBadge, EvidenceBar, Hash, Prov, ProvenanceCard, VerdictBadge } from "@/components/agentEvals/parts";
 import { ExperimentsPanel, FailureExplorer, InterventionsPanel, QualityPanel } from "@/components/agentEvals/Analysis";
 import { roleOf } from "@/lib/evaluations";
@@ -148,6 +149,7 @@ function Diagnoses({ ev }: { ev: Evaluation }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const chosen = scoring || scorings.data?.items[0]?.id || "";
+  const modelsOn = modelFeatures(useAuth().me);
   return (
     <Card>
       <CardHeader title="AI diagnosis" subtitle={<>Facts from the scoring <Prov kind="server" />, explained by a diagnosis model <Prov kind="model" />. Holdout datasets are never diagnosed.</>}
@@ -155,8 +157,8 @@ function Diagnoses({ ev }: { ev: Evaluation }) {
           <Select label="Scoring" value={chosen} onChange={setScoring} className="w-40"
             options={(scorings.data?.items ?? []).length ? (scorings.data?.items ?? []).map((s) => ({ value: s.id, label: `suite v${s.suite.version} · ${s.id.slice(0, 8)}` })) : [{ value: "", label: "score first" }]} />
           <Select label="Config" value={cfg} onChange={setCfg} className="w-36" options={names.map((n) => ({ value: n, label: n }))} />
-          <Button scope="operate" disabled={busy || !chosen || ev.status === "running"}
-            title={!chosen ? "A diagnosis explains a scoring: score the evaluation first" : undefined}
+          <Button scope="operate" disabled={busy || !chosen || ev.status === "running" || !modelsOn}
+            title={!modelsOn ? MODEL_OFF_REASON : !chosen ? "A diagnosis explains a scoring: score the evaluation first" : undefined}
             onClick={async () => { setBusy(true); setError(null); try { await improveApi.diagnose({ evaluation_id: ev.id, scoring_id: chosen, config_name: cfg }); list.reload(); } catch (err) { setError(err as ApiError); } finally { setBusy(false); } }}>
             Diagnose failures</Button></div>} />
       <div className="px-4 pb-4">

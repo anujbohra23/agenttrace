@@ -122,12 +122,15 @@ def registration_json(r: AgentRegistration, stats: dict[str, Any] | None = None)
             "last_seen_at": r.last_seen_at, "created_at": r.created_at, **({"stats": stats} if stats is not None else {})}
 
 
-def agent_stats(s: Session, agent_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Run counts per agent in a single grouped query (no N+1)."""
-    rows = s.execute(select(Trace.agent_id, func.count(), func.count().filter(Trace.status == "COMPLETED"),
-                            func.count().filter(Trace.status.in_(["FAILED", "TIMED_OUT"])),
-                            func.max(Trace.started_at))
-                     .where(Trace.agent_id.in_(agent_ids)).group_by(Trace.agent_id)).all()
+def agent_stats(s: Session, agent_ids: list[str], sources: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    """Run counts per agent in a single grouped query (no N+1). ``sources`` (P4-C scoped member): count only runs
+    owned by those sources."""
+    q = (select(Trace.agent_id, func.count(), func.count().filter(Trace.status == "COMPLETED"),
+                func.count().filter(Trace.status.in_(["FAILED", "TIMED_OUT"])), func.max(Trace.started_at))
+         .where(Trace.agent_id.in_(agent_ids)))
+    if sources is not None:
+        q = q.where(Trace.source.in_(sources))
+    rows = s.execute(q.group_by(Trace.agent_id)).all()
     out: dict[str, dict[str, Any]] = {a: {"runs": 0, "completed": 0, "failed": 0, "last_run_at": None} for a in agent_ids}
     for a, n, ok, bad, last in rows:
         out[a] = {"runs": n, "completed": ok, "failed": bad, "last_run_at": last}

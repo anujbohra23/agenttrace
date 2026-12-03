@@ -7,6 +7,13 @@
   * the invite-only pilot (the dedicated stack behind a tunnel, with source-scoped members; `docs/pilot/`).
 * **Not multi-tenant SaaS.** One workspace per deployment. In the pilot, testers are separated by *source*
   (source-scoped members, deny-by-default routes), not by separate databases. An administrator sees every source.
+* **Scoped members have a reduced workflow.** In this version they connect agents, manage their own keys, build
+  datasets, suites and gates, score evaluations and read every improvement and release record of their sources.
+  Proposals, experiments, loops, held-out validations and release proposals are created by an administrator for them
+  (those routes are refused to scoped members until each is audited for per-source filtering;
+  `docs/pilot/ARCHITECTURE.md` section 5).
+* **Model features off by default in the pilot.** With no configured model, diagnosis, AI proposals and loops are
+  refused (409 `model_features_disabled`); nothing is simulated in their place.
 * **No high availability.** The pilot runs while its host machine is awake. Backups are taken by the operator and
   copied off the machine by hand.
 * **Shared edge limits behind a tunnel.** Edge rate limits are per client address and local to the single edge

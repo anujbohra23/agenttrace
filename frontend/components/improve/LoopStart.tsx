@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api";
 import { loopsApi, stopReasonText, LOOP_CAPS, type LoopBudget, type LoopListItem } from "@/lib/improve";
 import { ago } from "@/lib/format";
 import { useResource } from "@/lib/hooks";
+import { MODEL_OFF_REASON, modelFeatures, useAuth } from "@/lib/auth";
 
 /** On a completed experiment that is not itself part of a loop: start a loop seeded from it, or open its loops. */
 export function LoopStart({ seedId, canSeed }: { seedId: string; canSeed: boolean }) {
@@ -18,6 +19,7 @@ export function LoopStart({ seedId, canSeed }: { seedId: string; canSeed: boolea
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [started, setStarted] = useState<string | null>(null);
+  const modelsOn = modelFeatures(useAuth().me);
   const start = async () => {
     setBusy(true); setError(null);
     try {
@@ -44,7 +46,9 @@ export function LoopStart({ seedId, canSeed }: { seedId: string; canSeed: boolea
             proposes up to the chosen number of candidates. It approves nothing and runs no agent.</p>
           <div className="flex flex-wrap gap-4">{field("max_iterations", "Iterations")}{field("max_candidates_per_iteration", "Candidates per iteration")}
             {field("max_experiments", "Experiments")}</div>
-          <Button scope="operate" size="sm" disabled={busy} onClick={start}>Start optimization loop</Button>
+          <Button scope="operate" size="sm" disabled={busy || !modelsOn} title={modelsOn ? undefined : MODEL_OFF_REASON}
+            onClick={start}>Start optimization loop</Button>
+          {!modelsOn && <p className="text-xs text-warn" data-testid="model-off">{MODEL_OFF_REASON}.</p>}
           {started && <p className="text-xs">Started: <Link className="underline" href={`/agent-evaluations/loops/${started}`}>open loop {started.slice(0, 12)}</Link></p>}
         </> : <p className="text-xs text-muted">A loop can start once this experiment has completed with a measurement.</p>}
         {error && <ErrorBox error={error} title="Loop not started" />}

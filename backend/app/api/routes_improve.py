@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
 from app.auth import audit
+from app.core.config import require_model_features
 from app.db.models import (
     AgentDataset,
     AgentDatasetRole,
@@ -58,6 +59,7 @@ class DiagnosisIn(BaseModel):
 @router.post("/agent-diagnoses", status_code=202)
 def request_diagnosis(body: DiagnosisIn, request: Request,
                       db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    require_model_features()  # P4-C: a diagnosis is one model call; never faked when no model is configured
     try:
         d, created = dg.create(db, _auth(request), evaluation_id=body.evaluation_id, scoring_id=body.scoring_id,
                                config_name=body.config_name, case_ids=body.case_ids,
@@ -80,6 +82,8 @@ def _readable_evaluations(q: Any, auth: dict[str, Any], evaluation_column: Any) 
     """W3: ``evs.readable`` as SQL, so a page and its total count only readable records: people and keys with
     ``read`` see every evaluation; an evaluate-only (runner) key only its own."""
     q = q.join(AgentEvaluation, AgentEvaluation.id == evaluation_column)
+    if auth.get("member_sources") is not None:  # P4-C: a source-scoped member, their sources' evaluations only
+        q = q.where(AgentEvaluation.source.in_(auth["member_sources"]))
     if auth.get("evaluate_only"):
         q = q.where(AgentEvaluation.runner_key_id == auth.get("key_id"))
     return q
@@ -138,8 +142,11 @@ def assign_role(dataset_id: str, body: RoleIn, request: Request,
 
 
 @router.get("/datasets/{dataset_id}/role")
-def get_role(dataset_id: str, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
-    if db.get(AgentDataset, dataset_id) is None:
+def get_role(dataset_id: str, request: Request, db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    from app.v3 import datasets as ds
+
+    d = db.get(AgentDataset, dataset_id)
+    if d is None or not ds.Reader.from_auth(_auth(request)).may_read(d):
         raise HTTPException(404, detail={"code": "not_found", "message": "dataset not found"})
     r = db.get(AgentDatasetRole, dataset_id)
     return {"dataset_id": dataset_id, "role": r.role if r else None}
@@ -174,6 +181,7 @@ class ManualIn(BaseModel):
 @router.post("/proposal-generations", status_code=202)
 def request_generation(body: GenerationIn, request: Request,
                        db: Session = Depends(get_db, scope="function")) -> dict[str, Any]:
+    require_model_features()  # P4-C (manual, human-authored proposals stay available)
     try:
         g, created = pr.request_generation(db, _auth(request), diagnosis_id=body.diagnosis_id, surface_id=body.surface_id,
                                            surface_version=body.surface_version, requested=body.candidates,

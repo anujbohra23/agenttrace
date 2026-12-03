@@ -480,7 +480,7 @@ def test_local_and_token_modes_are_unchanged(factory, migrated, monkeypatch) -> 
         assert c.get("/api/auth/me").json() == {"mode": "local", "authenticated": True, "user": None, "role": None,
                                                  "workspace_id": "default", "scopes": ["approve", "operate", "read"],
                                                  "can_admin": False, "session": None,
-                                                 "features": {"demo_agents": True}}  # S1.4: unchanged in local mode
+                                                 "features": {"demo_agents": True, "model_features": True}}  # S1.4 (+P4-C, additive)
         assert c.get("/api/admin/members").status_code == 404  # administration API is oidc-only
     monkeypatch.setattr(get_settings(), "auth_mode", "token")
     with session_scope(factory) as s:
@@ -614,4 +614,4 @@ def test_demo_agents_are_off_by_default_in_oidc_mode(as_role) -> None:
     r = c.post("/api/agents/research_agent/rollback", json={"to_version_id": "x", "expected_revision": 1},
                headers=SAME_ORIGIN)
     assert r.status_code == 403 and r.json()["error"]["code"] == "demo_disabled"
-    assert c.get("/api/auth/me").json()["features"] == {"demo_agents": False}
+    assert c.get("/api/auth/me").json()["features"]["demo_agents"] is False

@@ -128,6 +128,9 @@ def create(s: Session, auth: dict[str, Any], *, evaluation_id: str, scoring_id: 
         if not _KEY.match(idempotency_key):
             raise DiagnosisError("invalid_idempotency_key", "idempotency_key: 8-128 of letters, digits and . _ : -")
         existing = s.scalar(select(AgentDiagnosis).where(AgentDiagnosis.idempotency_key == idempotency_key))
+        if existing is not None and not evs.readable(s, auth, s.get(AgentEvaluation, existing.evaluation_id)):
+            # someone else's request: never returned, and its existence is not confirmed beyond "key in use"
+            raise DiagnosisError("idempotency_conflict", "this idempotency key was used for another request", 409)
         if existing is not None:
             same = (existing.evaluation_id, existing.scoring_id, existing.config_name, existing.case_ids) == \
                 (evaluation_id, scoring_id, config_name, case_ids)
