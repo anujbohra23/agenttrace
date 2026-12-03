@@ -13,7 +13,7 @@ method anywhere, no purchased domain, and no weakening of authentication, author
 
 | Part | Where | Why |
 |---|---|---|
-| Landing page and developer docs | free static hosting on a provider subdomain (Cloudflare Pages `*.pages.dev`, or GitHub Pages from a separate **public** repository) | always available, even when the app machine sleeps; no server; no secrets |
+| Landing page and developer docs | free static hosting on a provider subdomain (GitHub Pages from this public repository, or Cloudflare Pages `*.pages.dev`) | always available, even when the app machine sleeps; no server; no secrets |
 | The application (UI, API, worker, PostgreSQL) | the existing, tested dedicated Compose stack (S1.4) on **a machine the owner already has**, under its own compose project `agenttrace-pilot` | no new compute cost; exactly the tested architecture; data stays on hardware the owner controls |
 | Public HTTPS reachability | **Tailscale Funnel** from that machine (public `https://<machine>.<tailnet>.ts.net`), forwarding to the edge on `127.0.0.1` only | no domain needed, no inbound port opened on the router or firewall, publicly trusted TLS certificate managed by Tailscale, stable host name (required by the OIDC redirect URI) |
 | Sign-in | an OIDC provider with a free tier (recommended: Google, issuer `https://accounts.google.com`) **plus AgentTrace's own invitations** as the allowlist | existing OIDC code unchanged; the allowlist is enforced by AgentTrace, never delegated to the provider |
@@ -45,8 +45,8 @@ acceptable for this pilot and is stated to testers (docs/pilot/PILOT_TERMS.md).
 
 | Host | Finding | Verdict |
 |---|---|---|
-| GitHub Pages | Free plan: **public repositories only**. This repository is private. | Usable only from a separate public repository that contains nothing but the built static site. |
-| Cloudflare Pages | Free plan: 500 builds/month, unlimited bandwidth and requests, 20,000 files per site; direct upload of a built folder is possible, so the private repository stays private. Needs a free Cloudflare account. | **Recommended** (no repository needs to become public). |
+| GitHub Pages | Free plan: public repositories. This repository became public on 2026-12-03, so Pages can publish from it with the owner's existing account. | **Recommended** since the repository is public: no new account. Publish only the built `site/dist`, through a Pages workflow the owner reviews; enabling Pages is a repository setting the owner changes. |
+| Cloudflare Pages | Free plan: 500 builds/month, unlimited bandwidth and requests, 20,000 files per site; direct upload of a built folder is possible. Needs a free Cloudflare account. | Alternative (was recommended while the repository was private). |
 
 ## 3. The application stack on the pilot machine
 
@@ -190,8 +190,8 @@ carry their owning source.
      as shared limits (section 3).
 2. **Identity provider:** Google (free, no billing; auth_time behaviour to be verified) or another OIDC provider
    you already use.
-3. **Static hosting:** Cloudflare Pages direct upload (free account), or a separate public GitHub repository for the
-   built site only.
+3. **Static hosting:** GitHub Pages from this (now public) repository, publishing only the built site; or Cloudflare
+   Pages direct upload (free account).
 4. **Backups off the machine:** where encrypted copies go (an external disk you own, or storage you already pay for).
    No new paid storage is assumed.
 5. **Model features:** keep them off (default), or enable them with Ollama on the same machine. This is $0, but

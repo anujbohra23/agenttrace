@@ -12,8 +12,8 @@ internet even while the stack runs.
       works on it (the App Store and Standalone apps aren't listed for Funnel).
 - [ ] Identity provider chosen and its OAuth client created, with no billing account and no payment method.
 - [ ] Off-machine backup location chosen (for example an encrypted external disk).
-- [ ] Landing page and docs host chosen. Cloudflare Pages (free, direct upload), a separate public GitHub repository
-      with Pages, or not hosted at all.
+- [ ] Landing page and docs host chosen. GitHub Pages from this public repository (no new account), Cloudflare Pages
+      (free, direct upload), or not hosted at all.
 - [ ] How testers send bugs and feedback: GitHub issues (templates in `.github/ISSUE_TEMPLATE/`) and/or email.
 - [ ] Model features: off (default) or on with a local model. If on, PILOT_TERMS.md, section 3 must say so.
 

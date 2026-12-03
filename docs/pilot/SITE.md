@@ -14,8 +14,8 @@ Content-Security-Policy.
   it.
 - **Nothing unfinished is published.** A publish build refuses any unfilled placeholder in the published docs, a
   missing contact address or app URL, a non-HTTPS app URL, and a landing page without screenshots.
-- **No executable content from markdown.** Raw HTML in markdown is disabled. Relative links to unpublished files (the
-  repository is private) are rendered as plain text, and external links get `rel="noopener noreferrer"`.
+- **No executable content from markdown.** Raw HTML in markdown is disabled. Relative links to unpublished files are
+  rendered as plain text, and external links get `rel="noopener noreferrer"`.
 
 ## Build
 
@@ -64,11 +64,11 @@ docker stop agenttrace-site-db      # removes the container and its data (--rm)
 
 | Option | Cost and conditions | Notes |
 |---|---|---|
-| **Cloudflare Pages, direct upload** (recommended) | free plan; no card needed for Pages; a `*.pages.dev` subdomain | upload `site/dist` with `npx wrangler pages deploy site/dist --project-name <name>` after `wrangler login`, or drag and drop it in the dashboard |
-| GitHub Pages from a **separate public** repository | free for public repositories only (this repository is private) | push the contents of `site/dist` to the public repository's Pages branch; never push the private repository's source there |
+| GitHub Pages from **this** repository (recommended since it became public on 2026-12-03) | free for public repositories; uses the owner's existing GitHub account | publish only `site/dist` through a Pages workflow (`actions/upload-pages-artifact` + `actions/deploy-pages`, pinned by SHA, `pages: write` and `id-token: write` on that job only) after the owner enables Pages; the contact address in the build becomes public, as it would on any host |
+| **Cloudflare Pages, direct upload** | free plan; no card needed for Pages; a `*.pages.dev` subdomain | upload `site/dist` with `npx wrangler pages deploy site/dist --project-name <name>` after `wrangler login`, or drag and drop it in the dashboard |
 | Not hosted | none | send testers the docs folder as an archive |
 
-- **Your steps (none taken yet):** creating the Cloudflare account, the Pages project or the public repository.
+- **Your steps (none taken yet):** enabling GitHub Pages, adding its workflow, or creating the Cloudflare account and Pages project.
 - **Before the first upload:** check the provider's current plan terms for limits and charges. On Cloudflare, don't
   add a payment method or enable paid add-ons.
 - **The site is public, the app is not.** The site holds no secrets, and the app's sign-in page is the only way in.

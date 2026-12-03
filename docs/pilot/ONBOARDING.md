@@ -99,9 +99,9 @@ The default channel is **email to the operator** (`<operator contact email>` in 
 - **Security problems:** email only, subject line starting with `SECURITY`.
 - **Access, export or deletion requests:** email.
 
-**GitHub issues (optional, owner decision).** The repository is private. The operator can add a tester as a
-collaborator (free on GitHub's free plan) so they can use the *Pilot bug report* and *Pilot feedback* templates in
-`.github/ISSUE_TEMPLATE/`. Never use public issues for security problems.
+**GitHub issues (optional, owner decision).** The repository is public, so anyone with a GitHub account can open an
+issue with the *Pilot bug report* and *Pilot feedback* templates in `.github/ISSUE_TEMPLATE/`. Issues are public:
+never put trace contents, keys, email addresses or security problems in them.
 
 **Triage (operator):** acknowledge within `<response days>` working days, label `pilot` plus `bug` or `feedback`, and reply when a
 fix is deployed (with the image tag). Problems that affect isolation or keys come first.

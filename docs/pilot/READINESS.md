@@ -1,6 +1,6 @@
 # Pilot readiness report (P4 + P5)
 
-Assessed on 2026-12-02 for the owner's review. **This is a launch candidate, not a deployment.**
+Assessed on 2026-12-02 and updated on 2026-12-03 (repository made public) for the owner's review. **This is a launch candidate, not a deployment.**
 - **Nothing created:** no accounts, tunnels, DNS records, hosted pages or cloud resources.
 - **Nothing published or bought:** nothing was deployed, uploaded, purchased or approved.
 - **Spending:** $0.
@@ -34,21 +34,25 @@ Assessed on 2026-12-02 for the owner's review. **This is a launch candidate, not
   - only ports 443, 8443 and 10000;
   - undisclosed bandwidth limits;
   - forwarding headers not documented, so per-address edge limits act as shared limits;
-  - **the plan is described as for non-commercial use**, which is a terms decision for the owner. The fallback is
-    tailnet-only (≤ 5 testers).
+  - **the Personal plan is "only suitable for non-commercial use"**, and a pilot with commercial intent may not
+    qualify. Tailnet-only sharing is the same plan, so it doesn't avoid the clause. Launch through Funnel only after
+    Tailscale confirms in writing; otherwise use the $0 fallback (each tester runs AgentTrace themselves) or wait
+    (ARCHITECTURE.md, section 7);
+  - on macOS, Funnel needs Tailscale's open-source `tailscale` + `tailscaled` build.
 - **Google OIDC:**
   - free, no billing account needed;
   - basic scopes aren't limited to test users, which is why invitations are the allowlist;
   - `auth_time` needs "session age claims" plus `AGENTTRACE_OIDC_REQUEST_AUTH_TIME=true`. Without it,
     re-authenticated web actions fail closed and the CLI remains available.
-- **Cloudflare Pages:**
-  - free plan, direct upload, a `*.pages.dev` subdomain;
-  - check the current plan terms before the first upload, and add no payment method.
-  - GitHub Pages would need a separate public repository, because this one is private and Pages on private repos
-    isn't free.
+- **Static hosting:**
+  - GitHub Pages from this repository is free since it became public (2026-12-03) and needs no new account;
+  - Cloudflare Pages (free plan, direct upload, a `*.pages.dev` subdomain) is the alternative: check the current plan
+    terms before the first upload, and add no payment method.
 - **GitHub Actions:**
-  - the repository is private, so CI uses the free plan's included minutes;
-  - with the spending limit at $0 (unchanged), runs stop rather than bill when minutes run out.
+  - the repository is public, so standard GitHub-hosted runners (`ubuntu-24.04`, the only kind the workflows use) are
+    free; larger runners would be billed and none are used;
+  - the spending limit stays $0 (unchanged). While the repository was private, the December allowance ran out and
+    jobs were refused rather than billed.
 - **Rejected options:**
   - Oracle Always Free: needs a card, capacity reportedly reduced, idle instances reclaimed;
   - Cloudflare quick tunnels: a random host name on every start breaks the OIDC redirect;
@@ -152,12 +156,16 @@ All test data was synthetic. No paid model, no Ollama run and no held-out datase
 |---|---|---|---|---|---|---|---|
 | #46 | `f03bf66` | pass | pass | pass | pass | pass | not triggered |
 | #47 | `d18f288` | pass | pass | pass | pass | pass | not triggered |
-| #48 | `4938f3e` | pass | pass | pass | pass | pass | **fails closed** |
+| #48 | `4938f3e` | pass | pass | pass | pass | pass | **pass** (maintainer dispatch); fails closed on PR events |
 | #49 | `c45f41f` | pass | pass | pass | pass | pass | not triggered |
 | #50 | `225d11e` | pass | pass | pass | pass | not triggered (no frontend or auth paths changed) | not triggered |
 
-- **Agent CI on #48:** it fails closed by design: "the 'agenttrace:trusted' label has not been applied". Applying the
-  label or dispatching the workflow is the maintainer's decision; neither was done.
+- **Agent CI on #48:** on pull-request events it fails closed by design ("the 'agenttrace:trusted' label has not been
+  applied"; the label path also needs an approval by a maintainer who isn't the author). On 2026-12-03 the maintainer
+  used the documented other path, a `workflow_dispatch` on the reviewed head `4938f3e` with base `main` (`648abb8`,
+  the same tree as #48's original base `d18f288`): run 47031960921, `trusted=True`, container isolation, 36 of 36
+  scorable runs per side, gate verdict **PASS**. The failed pull-request-event check stays on the record. No label was
+  applied and no review was given.
 - **Problems CI found that local macOS runs didn't** (all fixed on P4-B and merged up the stack, never by rewriting
   history):
   - BSD-first `stat` read wrong file modes on Linux;
@@ -176,8 +184,9 @@ All test data was synthetic. No paid model, no Ollama run and no held-out datase
 | #50 P5-B landing page and site | `feat/p5b-pilot-site` | `225d11e` |
 | P5-C this report | `feat/p5c-pilot-readiness` | see the PR |
 
-All are drafts, stacked in that order, and none is merged. Later fixes reached the upper branches as merge commits, so
-each PR's diff against its base stays reviewable.
+#46 and #47 were merged on 2026-12-03 (merge commits `ecddfc6` and `648abb8`; each tree equals the CI-tested head).
+The rest stay stacked in that order until each one's checks pass. Later fixes reached the upper branches as merge
+commits, so each PR's diff against its base stays reviewable.
 
 ## 13. Limitations
 
@@ -194,7 +203,7 @@ each PR's diff against its base stays reviewable.
 
 ## 14. Owner actions (in order; [LAUNCH_CHECKLIST.md](LAUNCH_CHECKLIST.md))
 
-1. Review the stacked PRs (#46 → #50, then this one), decide on Agent CI for #48, and merge them or ask for changes.
+1. Merge the remaining stacked PRs in order once their checks pass on their exact heads.
 2. Make the decisions in ARCHITECTURE.md, section 7: tunnel and its terms, identity provider, backup location, site
    host, feedback channel, model features.
 3. Create the OAuth client (no billing) and the Tailscale account and Funnel, and optionally the Cloudflare Pages
