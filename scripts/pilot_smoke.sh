@@ -136,7 +136,8 @@ pass "admin signed in; source-bound key; a scripted SDK trace delivered through 
 B=$(pilot backup | tail -1); [[ -s "$B" ]] || fail "no backup file"
 [[ "$(stat -c '%a' "$B" 2>/dev/null || stat -f '%Lp' "$B")" == "600" ]] || fail "backup is readable by others"
 (cd "$(dirname "$B")" && if command -v sha256sum >/dev/null; then sha256sum -c "$(basename "$B").sha256"; else shasum -a 256 -c "$(basename "$B").sha256"; fi >/dev/null) || fail "backup checksum"
-pilot restore-verify "$B" | grep -q "row counts identical" || fail "restore-verify"
+rv=$(pilot restore-verify "$B") || fail "restore-verify: $rv"
+[[ "$rv" == *"row counts identical"* ]] || fail "restore-verify: $rv"
 before=$(counts)
 pass "backup $(basename "$B") (0600, SHA-256); restored into a throwaway project with identical row counts"
 
@@ -188,7 +189,8 @@ pass "restore needs --confirm-replace; safety backup kept (with the newer trace)
 
 # ---- 7. controlled shutdown and restart: PostgreSQL shuts down cleanly and starts without crash recovery
 pilot stop >/dev/null
-dc logs --no-color postgres 2>&1 | grep -q "database system is shut down" || fail "postgres did not shut down cleanly"
+plog=$(dc logs --no-color postgres 2>&1)   # (not `| grep -q`: an early exit + pipefail fails on long logs)
+[[ "$plog" == *"database system is shut down"* ]] || fail "postgres did not shut down cleanly"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 pilot up >/dev/null || fail "start after stop"
 plog=$(dc logs --no-color --since "$since" postgres 2>&1)
