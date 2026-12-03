@@ -171,6 +171,23 @@ carry their owning source.
 1. **Tunnel:** accept Tailscale Funnel under the Personal plan's non-commercial-use statement for an unpaid,
    invite-only product pilot, **or** choose tailnet-only (≤ 5 testers), **or** wait for a domain on Cloudflare (named
    tunnel). This is a terms-of-use judgement for you, not a technical one.
+   - **What Tailscale's pages say (checked 2026-12-03):** "Tailscale Funnel is available for all plans", but the
+     Personal plan "is only suitable for non-commercial use of Tailscale". The pricing FAQ doesn't define commercial
+     use or mention pilots with outside users. Tailnet-only sharing is the same Personal plan, so it does **not** avoid
+     the clause.
+   - **Recommendation:** if AgentTrace is, or may become, a commercial product, treat the pilot as commercial use. Ask
+     Tailscale support in writing (free) whether an unpaid, invite-only pilot on the Personal plan is permitted, and
+     launch through Funnel only with a "yes". Don't upgrade or add a payment method to get around it.
+   - **$0 fallback without Tailscale:** testers run AgentTrace themselves (the dedicated or Compose stack on their own
+     machine, with their own data). There is no shared server, so isolation between testers is physical. The cost is
+     a heavier setup for each tester, and you see their results only when they share them. Cloudflare quick tunnels
+     stay rejected: their host name changes on every start, which breaks the OIDC redirect URI.
+   - **If the pilot machine is a Mac:** Tailscale's macOS variant table lists Funnel only for the open-source
+     `tailscale` + `tailscaled` CLI build, not the App Store or Standalone apps; the Funnel page contradicts itself on
+     this. Check with `tailscale funnel status` on the variant you install, before inviting anyone.
+   - **Client addresses:** without the PROXY protocol (documented only for Funnel's TCP forwarding), the edge sees
+     connections from the local Tailscale client, not the visitor's address. That is why edge rate limits are sized
+     as shared limits (section 3).
 2. **Identity provider:** Google (free, no billing; auth_time behaviour to be verified) or another OIDC provider
    you already use.
 3. **Static hosting:** Cloudflare Pages direct upload (free account), or a separate public GitHub repository for the
@@ -182,7 +199,13 @@ carry their owning source.
 6. **Pilot contact address:** the email shown on the landing page and in the terms, for access and deletion requests.
 7. **Go / no-go** after the staging checklist in docs/pilot/LAUNCH_CHECKLIST.md.
 
-## 8. Sources (checked 2026-12-02; free tiers change, so re-check before acting)
+## 8. Sources (checked 2026-12-02, Tailscale re-checked 2026-12-03; free tiers change, so re-check before acting)
+
+- Tailscale (2026-12-03): https://tailscale.com/docs/features/tailscale-funnel (last validated 2026-01-20; beta, all
+  plans, ports 443/8443/10000, non-configurable bandwidth limits, macOS variants);
+  https://tailscale.com/docs/concepts/macos-variants (2026-01-05; Funnel row);
+  https://tailscale.com/docs/reference/tailscale-cli/funnel (2026-01-26; `https+insecure://localhost:<port>`,
+  `--proxy-protocol` for TCP forwarding); https://tailscale.com/pricing?plan=personal (FAQ: non-commercial use).
 
 - Tailscale Funnel: https://tailscale.com/kb/1223/funnel. Ports 443/8443/10000, TLS only, beta, bandwidth limits,
   "available for all plans", requirements (MagicDNS, HTTPS certificates, `funnel` node attribute).

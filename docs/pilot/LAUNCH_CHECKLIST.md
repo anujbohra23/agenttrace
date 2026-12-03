@@ -6,7 +6,10 @@ internet even while the stack runs.
 
 ## Gate 1: decisions (ARCHITECTURE.md, section 7)
 
-- [ ] Tunnel chosen. Tailscale Funnel under the Personal plan's terms, tailnet-only, or wait for a domain.
+- [ ] Tunnel chosen. Tailscale Funnel only with Tailscale's written confirmation that an unpaid invite-only pilot is
+      within the Personal plan (ARCHITECTURE.md, section 7, decision 1); otherwise the tester-hosted fallback, or wait.
+- [ ] Mac pilot machine: the open-source `tailscale` + `tailscaled` build is installed, and `tailscale funnel status`
+      works on it (the App Store and Standalone apps aren't listed for Funnel).
 - [ ] Identity provider chosen and its OAuth client created, with no billing account and no payment method.
 - [ ] Off-machine backup location chosen (for example an encrypted external disk).
 - [ ] Landing page and docs host chosen. Cloudflare Pages (free, direct upload), a separate public GitHub repository
