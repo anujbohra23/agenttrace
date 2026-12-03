@@ -158,7 +158,7 @@ pass "a source-scoped tester: no other source's traces, no administration, keys 
 
 # ---- 3. backup and a non-destructive restore drill
 B=$(pilot backup | tail -1); [[ -s "$B" ]] || fail "no backup file"
-[[ "$(stat -f '%Lp' "$B" 2>/dev/null || stat -c '%a' "$B")" == "600" ]] || fail "backup is readable by others"
+[[ "$(stat -c '%a' "$B" 2>/dev/null || stat -f '%Lp' "$B")" == "600" ]] || fail "backup is readable by others"
 (cd "$(dirname "$B")" && shasum -a 256 -c "$(basename "$B").sha256" >/dev/null) || fail "backup checksum"
 rv=$(pilot restore-verify "$B") || fail "restore-verify: $rv"
 [[ "$rv" == *"row counts identical"* ]] || fail "restore-verify: $rv"
