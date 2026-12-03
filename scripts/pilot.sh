@@ -38,7 +38,8 @@ envval() { [[ -f "$ENV_FILE" ]] || return 0; sed -n "s/^[[:space:]]*$1=//p" "$EN
 project() { envval AGENTTRACE_PROJECT; }
 dc() { docker compose -p "$(project)" --env-file "$ENV_FILE" "${COMPOSE[@]}" "$@"; }
 port() { local p; p="$(envval AGENTTRACE_PILOT_PORT)"; echo "${p:-28443}"; }
-perm() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1"; }
+# GNU first: on Linux `stat -f` is filesystem status and succeeds with unrelated output
+perm() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 cmd_init() {
   mkdir -p "$HOME_DIR/secrets" "$HOME_DIR/backups"
