@@ -40,6 +40,8 @@ dc() { docker compose -p "$(project)" --env-file "$ENV_FILE" "${COMPOSE[@]}" "$@
 port() { local p; p="$(envval AGENTTRACE_PILOT_PORT)"; echo "${p:-28443}"; }
 # GNU first: on Linux `stat -f` is filesystem status and succeeds with unrelated output
 perm() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+# sha256sum (Linux coreutils) or shasum (macOS); same output and check format
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 cmd_init() {
   mkdir -p "$HOME_DIR/secrets" "$HOME_DIR/backups"
@@ -162,14 +164,14 @@ cmd_backup() {
     PSQL_SQL="select version_num from alembic_version"; rev="$(psql_q dc exec -T postgres)"
     printf '{"created_at": "%s", "project": "%s", "alembic_revision": "%s", "backend_image": "%s"}\n' \
       "$stamp" "$(project)" "$rev" "$(envval AGENTTRACE_BACKEND_IMAGE)" > "$f.json"
-    (cd "$dir" && shasum -a 256 "$(basename "$f")" > "$(basename "$f").sha256") )
+    (cd "$dir" && sha256 "$(basename "$f")" > "$(basename "$f").sha256") )
   echo "$f"
 }
 
 verify_checksum() {
   local f="$1"
   [[ -s "$f" && -s "$f.sha256" ]] || die "backup $f or its checksum file is missing"
-  (cd "$(dirname "$f")" && shasum -a 256 -c "$(basename "$f").sha256" >/dev/null) || die "checksum mismatch for $f"
+  (cd "$(dirname "$f")" && sha256 -c "$(basename "$f").sha256" >/dev/null) || die "checksum mismatch for $f"
 }
 
 # Restore into a throwaway compose project (PostgreSQL only, its own volume) and compare exact row counts.
