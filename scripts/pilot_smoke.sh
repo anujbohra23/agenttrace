@@ -96,7 +96,7 @@ pass "healthy after $(( $(date +%s) - t0 ))s"
 ports=$(docker ps --filter "label=com.docker.compose.project=$P" --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | awk '/->/' | sort)
 [[ "$(echo "$ports" | awk '{print $1}' | tr '\n' ' ')" == "edge fake-idp " ]] || fail "published: $ports"
 edge_ports=$(echo "$ports" | awk '$1=="edge"')
-[[ "$edge_ports" == *"127.0.0.1:$PORT->8443/tcp"* && "$edge_ports" != *"0.0.0.0"* && "$edge_ports" != *"8080"* ]] \
+[[ "$edge_ports" == *"127.0.0.1:$PORT->8443/tcp"* && "$edge_ports" != *"0.0.0.0"* && "$edge_ports" != *"->8080"* ]] \
   || fail "edge exposure: $edge_ports"
 [[ "$(docker network inspect "${P}_backend" -f '{{.Internal}}')" == "true" ]] || fail "backend network not internal"
 for svc in postgres api worker web edge; do
@@ -135,7 +135,7 @@ pass "admin signed in; source-bound key; a scripted SDK trace delivered through 
 # ---- 3. backup and a non-destructive restore drill
 B=$(pilot backup | tail -1); [[ -s "$B" ]] || fail "no backup file"
 [[ "$(stat -c '%a' "$B" 2>/dev/null || stat -f '%Lp' "$B")" == "600" ]] || fail "backup is readable by others"
-(cd "$(dirname "$B")" && shasum -a 256 -c "$(basename "$B").sha256" >/dev/null) || fail "backup checksum"
+(cd "$(dirname "$B")" && if command -v sha256sum >/dev/null; then sha256sum -c "$(basename "$B").sha256"; else shasum -a 256 -c "$(basename "$B").sha256"; fi >/dev/null) || fail "backup checksum"
 pilot restore-verify "$B" | grep -q "row counts identical" || fail "restore-verify"
 before=$(counts)
 pass "backup $(basename "$B") (0600, SHA-256); restored into a throwaway project with identical row counts"
