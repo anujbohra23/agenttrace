@@ -1,0 +1,78 @@
+<section class="hero">
+  <p class="eyebrow">Invite-only pilot · free · for developers building AI agents</p>
+  <h1>See what your agent actually did. Prove a change is better before you ship it.</h1>
+  <p class="lede">AgentTrace records your agent's runs as traces, evaluates configurations on versioned datasets, and
+    keeps every improvement behind measured evidence and a human review.</p>
+  <p class="cta"><a class="button" href="{{REQUEST_ACCESS_HREF}}">Request pilot access</a>
+    <a class="button secondary" href="docs/quickstart.html">Read the quickstart</a></p>
+</section>
+
+<section>
+  <h2>The problem</h2>
+  <ul class="points">
+    <li><strong>A finished run isn't a successful run.</strong> Tools return errors instead of raising, retries hide
+      failures, and a "completed" status says nothing about whether the refund was really issued.</li>
+    <li><strong>Prompt and config changes ship on anecdotes.</strong> One good example in a notebook doesn't show
+      whether a change helps across cases, or breaks something else.</li>
+    <li><strong>Fixes get applied without a record.</strong> Nobody can say later which configuration was released,
+      why, or who reviewed it.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>What AgentTrace does</h2>
+  <div class="cards">
+    <div class="card"><h3>Observe</h3><p>Hierarchical traces of agent, node, LLM and tool steps. Tool calls declare
+      their effect (read, write, irreversible), so failures and side effects are visible, not inferred.</p></div>
+    <div class="card"><h3>Evaluate</h3><p>Versioned datasets, scoring suites and gates. Baseline and candidate are
+      run on the same cases; runs that can't be scored are reported as such, never counted as passes.</p></div>
+    <div class="card"><h3>Improve, with evidence</h3><p>Diagnoses separate observed facts from model hypotheses.
+      Proposed changes are typed, screened and measured in experiments before anyone may approve them.</p></div>
+    <div class="card"><h3>Release, reviewed</h3><p>Held-out validation and a release proposal reviewed by someone
+      other than its author. AgentTrace never deploys anything itself.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li><strong>Connect.</strong> Create a key for your source and add the Python SDK, or a LangGraph callback
+      handler that needs no changes inside your graph.</li>
+    <li><strong>Inspect.</strong> Open each run's trace: spans, tool calls and their status, and policy findings.</li>
+    <li><strong>Evaluate.</strong> Run baseline and candidate configurations on your dataset with the evaluation
+      runner, and read the scores and the gate verdict.</li>
+    <li><strong>Decide.</strong> Check release readiness. A person approves; nothing is promoted automatically.</li>
+  </ol>
+</section>
+
+<section>
+  <h2>Screenshots</h2>
+  <p class="muted">Real screenshots of the pilot build, taken with synthetic data only.</p>
+  <div class="shots">{{SCREENSHOTS}}</div>
+</section>
+
+<section>
+  <h2>Integrations</h2>
+  <ul class="points">
+    <li><strong>Python SDK</strong> (<code>agenttrace_sdk</code>, depends only on <code>httpx</code>): runs,
+      spans, tool calls with declared effects, handoffs, metrics. It never raises into your agent.</li>
+    <li><strong>LangGraph</strong>: a LangChain callback handler that turns graph, node, LLM and tool callbacks into
+      traces.</li>
+    <li><strong>HTTP ingest API</strong> (<code>POST /api/v3/ingest</code>) for other languages.</li>
+    <li><strong>Evaluation runner</strong> (<code>agenttrace_runner</code>): runs your agent on dataset cases under
+      several configurations and uploads the results.</li>
+  </ul>
+</section>
+
+<section id="access" class="access">
+  <h2>Pilot access</h2>
+  <p>The pilot is for about 5 to 10 developers, by invitation. It is free, runs on one machine, and is not available
+    around the clock. Please send synthetic or non-sensitive data only.</p>
+  <ol class="steps">
+    <li>Email {{CONTACT}} with the email address you sign in with and a line about the agent you'd connect.</li>
+    <li>If there's room, you get an invitation, your own source, and the <a href="docs/terms.html">pilot terms</a>
+      to accept.</li>
+    <li>Sign in at <a href="{{APP_SIGNIN}}">the pilot</a> and follow the <a href="docs/quickstart.html">quickstart</a>.</li>
+  </ol>
+  <p class="cta"><a class="button" href="{{REQUEST_ACCESS_HREF}}">Request pilot access by email</a></p>
+</section>
