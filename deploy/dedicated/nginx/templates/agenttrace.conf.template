@@ -1,4 +1,12 @@
-# Rendered at start into /tmp (read-only root filesystem).
+# Rendered at start into /tmp (read-only root filesystem). Included inside nginx.conf's http block.
+
+# Request rate limits per client address (429). Rates come from the environment; the defaults (docker-compose.yml) are
+# the S1.4 values. Behind a tunnel every client shares one address, so a deployment there sets its own rates.
+limit_req_zone $binary_remote_addr zone=auth:10m rate=${AGENTTRACE_EDGE_RATE_AUTH};
+limit_req_zone $binary_remote_addr zone=admin:10m rate=${AGENTTRACE_EDGE_RATE_ADMIN};
+limit_req_zone $binary_remote_addr zone=ingest:10m rate=${AGENTTRACE_EDGE_RATE_INGEST};
+limit_req_zone $binary_remote_addr zone=general:10m rate=${AGENTTRACE_EDGE_RATE_GENERAL};
+limit_conn_zone $binary_remote_addr zone=perip:10m;
 server {
   listen 8080 default_server;
   server_name _;
@@ -20,7 +28,7 @@ server {
   ssl_session_tickets off;
 
   add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-  limit_conn perip 64;
+  limit_conn perip ${AGENTTRACE_EDGE_CONN_PER_ADDRESS};
 
   proxy_http_version 1.1;
   proxy_set_header Connection "";

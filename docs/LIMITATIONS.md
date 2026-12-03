@@ -1,10 +1,20 @@
 # Limitations (honest record)
 
 ## Security / deployment
-* **Local-only. No authentication or authorisation**; anyone who can reach :8000 can start runs.
-  There is no multi-tenancy.
-* CORS allows localhost:3000 only, and the provider URL is restricted to localhost hosts.
-* Redaction is pattern-based (API keys, bearer tokens, passwords, DB URLs). It is not a DLP system.
+* **Three ways to run it, all on one machine:**
+  * local development (loopback only; `local` or `token` auth);
+  * a dedicated deployment for one design partner (OIDC sign-in, TLS, source-bound keys; `docs/deploy/dedicated.md`);
+  * the invite-only pilot (the dedicated stack behind a tunnel, with source-scoped members; `docs/pilot/`).
+* **Not multi-tenant SaaS.** One workspace per deployment. In the pilot, testers are separated by *source*
+  (source-scoped members, deny-by-default routes), not by separate databases. An administrator sees every source.
+* **No high availability.** The pilot runs while its host machine is awake. Backups are taken by the operator and
+  copied off the machine by hand.
+* **Shared edge limits behind a tunnel.** Edge rate limits are per client address and local to the single edge
+  process. Behind a tunnel every client shares one address, so they act as shared limits. Per-key ingestion quotas
+  are enforced by the API.
+* **Development defaults.** CORS allows localhost:3000 only, and the provider URL is restricted to local hosts.
+* **Redaction is pattern-based** (API keys, bearer tokens, passwords, database URLs). It is not a DLP system, so
+  pilot users are asked not to send sensitive data (`docs/pilot/PILOT_TERMS.md`).
 
 ## Tracing
 * OpenTelemetry *concepts* only. No OTLP export or ingest, and not collector-compatible.
@@ -49,10 +59,10 @@
 * Recommendations are never auto-validated; the UI states this on every diagnosis.
 
 ## Reliability
-* The worker runs in the API process. If the API stops, in-flight jobs are recovered as
-  `interrupted` after the lease (60 s) expires. Executions are not retried automatically, because LLM
+* In development the worker can run in the API process; deployments run it as its own container (M1 PR 2). If a
+  worker stops, its in-flight jobs are recovered as `interrupted` after the lease (60 s) expires. Executions are not retried automatically, because LLM
   calls are not idempotent. Eval runs and experiments can be resumed.
-* No cancellation endpoint yet.
+* Cancellation exists for V3 optimizations and Autopilot jobs (`POST /api/v3/optimizations/{id}/cancel`), improvement loops and experiments; V1 executions cannot be cancelled.
 * **Resource limits (observed):** on a 16 GB Mac, running Ollama (7B, ~5.3 GB), Docker Desktop
   (defaults to half of RAM), the backend's torch models, the Next.js dev server and Playwright
   together exhausted memory and froze the machine. Mitigations: run heavy tasks one at a time, cap
@@ -62,8 +72,8 @@
   (`GGML_ASSERT … rsets`) until it was restarted. The circuit breaker (DECISIONS D12) exists because of this.
 
 ## Not implemented
-* Cancellation, a pricing table for hosted models, OTLP, an LLM-as-judge (deliberately), auth,
-  horizontal scaling, and a CI pipeline.
+* A pricing table for hosted models, OTLP, an LLM-as-judge (deliberately), and horizontal scaling. (Authentication,
+  cancellation and CI have since been added; see `docs/deploy/dedicated.md` and `.github/workflows/`.)
 
 ## v2: Autopilot
 * Only the research agent is optimizable (declared search space and replay contract). SDK-instrumented agents are
