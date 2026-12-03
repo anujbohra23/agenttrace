@@ -83,6 +83,11 @@ jobs:
         working-directory: runner
         run: mypy
 
+      - name: Pilot docs match the code (P5; routes named in published docs exist, API_PILOT.md is current)
+        env:
+          PYTHONPATH: backend
+        run: python scripts/build_site.py --check
+
   backend-test:
     name: Backend tests (PostgreSQL)
     runs-on: ubuntu-24.04

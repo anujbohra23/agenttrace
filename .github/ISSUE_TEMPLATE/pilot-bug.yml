@@ -1,0 +1,46 @@
+name: Pilot bug report
+description: Something in the AgentTrace pilot did not work as expected.
+title: "[pilot bug] "
+labels: ["pilot", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing. **Never paste API key secrets, session cookies or sensitive data.** Security problems:
+        email the pilot operator instead of opening a public issue (see docs/pilot/PILOT_TERMS.md, Contact).
+  - type: input
+    id: when
+    attributes:
+      label: When did it happen?
+      description: Date, time and time zone. This helps match server logs.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What did you do, and what happened?
+      description: Steps, the page or API route, and the exact error message or code shown.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: ids
+    attributes:
+      label: Trace, evaluation or record ids (if any)
+      description: Ids only. Ids are not secrets; key secrets (atk_…) are.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Sign-in or access, Connecting an agent (SDK or keys), Traces, Datasets or evaluations, Improvements, Release readiness, Documentation, Other]
+    validations:
+      required: true
+  - type: input
+    id: sdk
+    attributes:
+      label: SDK or runner version and language (if relevant)
