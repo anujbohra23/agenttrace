@@ -136,10 +136,20 @@ wait_healthy() {
   local st=""
   for _ in $(seq 1 120); do
     st=$(dc ps --format '{{.Service}}={{.Health}}' | sort | tr '\n' ' ')
-    [[ "$st" == *"api=healthy"* && "$st" == *"web=healthy"* && "$st" == *"worker=healthy"* && "$st" == *"edge=healthy"* ]] && { echo "healthy: $st"; return 0; }
+    [[ "$st" == *"api=healthy"* && "$st" == *"web=healthy"* && "$st" == *"worker=healthy"* && "$st" == *"edge=healthy"* ]] && break
     sleep 2
   done
-  echo "not healthy after 4 minutes: $st" >&2; return 1
+  [[ "$st" == *"api=healthy"* && "$st" == *"web=healthy"* && "$st" == *"worker=healthy"* && "$st" == *"edge=healthy"* ]] \
+    || { echo "not healthy after 4 minutes: $st" >&2; return 1; }
+  # Containers can be healthy while the edge still holds a recreated api's old address (it re-resolves within
+  # seconds). Done means served end to end through the edge, the way testers reach it.
+  local code=""
+  for _ in $(seq 1 30); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' -k --max-time 5 "https://127.0.0.1:$(port)/api/ready" || true)
+    [[ "$code" == "200" ]] && { echo "healthy: $st; edge /api/ready 200"; return 0; }
+    sleep 2
+  done
+  echo "containers healthy but the edge answers /api/ready with $code after 60 s" >&2; return 1
 }
 
 # ---- backup and restore -------------------------------------------------------------------------------------------
@@ -181,8 +191,15 @@ cmd_restore_verify() {
   tp="$(project)-verify"
   local tdc=(docker compose -p "$tp" --env-file "$ENV_FILE" "${COMPOSE[@]}")
   "${tdc[@]}" up -d --no-deps postgres >/dev/null 2>&1
-  for _ in $(seq 1 60); do "${tdc[@]}" exec -T postgres pg_isready -U agenttrace -d agenttrace >/dev/null 2>&1 && break; sleep 1; done
-  if ! "${tdc[@]}" exec -T postgres pg_restore -U agenttrace -d agenttrace --no-owner --exit-on-error < "$f"; then
+  # Over TCP: during first-start initialisation the image runs a temporary server on the socket only, then restarts,
+  # so a socket check can pass before the real server is up.
+  local ready=""
+  for _ in $(seq 1 90); do
+    "${tdc[@]}" exec -T postgres pg_isready -h 127.0.0.1 -U agenttrace -d agenttrace >/dev/null 2>&1 && { ready=1; break; }
+    sleep 1
+  done
+  [[ -n "$ready" ]] || { "${tdc[@]}" down -v >/dev/null 2>&1; die "the throwaway database did not become ready"; }
+  if ! "${tdc[@]}" exec -T postgres pg_restore -h 127.0.0.1 -U agenttrace -d agenttrace --no-owner --exit-on-error < "$f"; then
     "${tdc[@]}" down -v >/dev/null 2>&1; die "pg_restore failed for $f"
   fi
   got="$(row_counts "${tdc[@]}" exec -T postgres)"
