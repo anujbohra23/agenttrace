@@ -4,6 +4,8 @@ Every box is the owner's to tick. Nothing here has been done for you: no account
 pages were created. Until every **Gate** item is ticked, keep Funnel off: the pilot stays unreachable from the
 internet even while the stack runs.
 
+The ordered path to the first invited tester, with commands, is [FIRST_TESTER.md](FIRST_TESTER.md).
+
 ## Gate 1: decisions (ARCHITECTURE.md, section 7)
 
 - [ ] Tunnel chosen. Tailscale Funnel only with Tailscale's written confirmation that an unpaid invite-only pilot is

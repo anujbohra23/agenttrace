@@ -53,6 +53,8 @@ print(report)
 ```
 
 - **Where:** the trace appears under **Traces** within seconds.
+- **Agents page:** traces don't register the agent by themselves. To see it under **Agents**, call
+  `client.register(display_name="My agent", framework="python")` once with the same key.
 - **Run status isn't proof of success:** a run marked completed still needs a check of each tool call's status and
   of any policy findings on the trace page.
 

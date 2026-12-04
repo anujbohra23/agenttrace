@@ -23,7 +23,7 @@ online only while the operator has it running. It is not a production service.
    - Use `viewer` for someone who only reads.
    - Do not give testers `approver` or `admin`. Release reviews are done by a second person, never by the person who
      proposed the change.
-4. **Send the sign-in link** (`<pilot URL>/signin`) and the [walkthrough](#3-for-the-tester-first-session)
+4. **Send the sign-in link** (`<pilot URL>/signin`) and the walkthrough in section 3 below
    below. No email is sent by AgentTrace itself.
 5. **Check it worked:** `./scripts/pilot.sh admin list` shows the member with `sources=pilot-alex` after their first
    sign-in.

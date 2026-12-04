@@ -112,6 +112,25 @@ Onboarding and offboarding steps for each tester: [ONBOARDING.md](ONBOARDING.md)
   - The dump contains pilot users' traces, so treat it as confidential.
 - **Verify:** run `restore-verify` on the newest backup weekly. An unverified backup doesn't count.
 
+**Off-machine copy at $0** (tested locally on a pilot backup: encrypt, decrypt, byte-identical, `restore-verify`):
+
+```bash
+cd ~/.agenttrace-pilot
+N=$(ls -t backups/*.dump | head -1 | xargs basename)
+# the passphrase lives in your password manager; `pass:` on the command line would leak it into shell history
+tar -cf - backups/$N backups/$N.sha256 backups/$N.counts backups/$N.json secrets \
+  | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass file:<passphrase file> -out ~/agenttrace-$N.tar.enc
+shasum -a 256 ~/agenttrace-$N.tar.enc > ~/agenttrace-$N.tar.enc.sha256
+```
+
+- **Where it goes:** an external disk you own, or storage you already have (for example the free space in an
+  existing cloud account). Only the encrypted file and its checksum leave the machine; the passphrase never travels
+  with them.
+- **Restore test:** `openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass file:<passphrase file> -in <file>.tar.enc |
+  tar -C <empty directory> -xf -`, then `./scripts/pilot.sh restore-verify <empty directory>/backups/<name>.dump`.
+- **Deletion:** off-machine copies follow the same retention and end-of-pilot deletion as local ones
+  ([DATA_DELETION.md](DATA_DELETION.md)).
+
 ## 6. Upgrades and rollback
 
 1. `./scripts/pilot.sh backup`, then `restore-verify` it.

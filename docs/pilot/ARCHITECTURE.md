@@ -170,7 +170,9 @@ carry their owning source.
 
 1. **Tunnel:** accept Tailscale Funnel under the Personal plan's non-commercial-use statement for an unpaid,
    invite-only product pilot, **or** choose tailnet-only (≤ 5 testers), **or** wait for a domain on Cloudflare (named
-   tunnel). This is a terms-of-use judgement for you, not a technical one.
+   tunnel). This is a terms-of-use judgement for you, not a technical one. **If Tailscale doesn't confirm, run the
+   first test tester-hosted** (the tester runs AgentTrace on their own machine): no $0 tunnel has been verified to
+   carry both the browser sign-in and the SDK/runner API traffic (table below).
    - **What Tailscale's pages say (checked 2026-12-03):** "Tailscale Funnel is available for all plans", but the
      Personal plan "is only suitable for non-commercial use of Tailscale". The pricing FAQ doesn't define commercial
      use or mention pilots with outside users. Tailnet-only sharing is the same Personal plan, so it does **not** avoid
@@ -185,6 +187,15 @@ carry their owning source.
    - **If the pilot machine is a Mac:** Tailscale's macOS variant table lists Funnel only for the open-source
      `tailscale` + `tailscaled` CLI build, not the App Store or Standalone apps; the Funnel page contradicts itself on
      this. Check with `tailscale funnel status` on the variant you install, before inviting anyone.
+   - **Other $0 public-access services (terms and limits checked 2026-12-03; none set up):**
+
+     | Service | Terms for this use | Limits that matter | Verdict |
+     |---|---|---|---|
+     | zrok free (NetFoundry) | Self-service agreement (Nov 2021): no non-commercial clause; bars reselling and making the service available to anyone other than your end users; "as-is", no SLA, may be discontinued | 5 GB a day (rolling 24 h; shares are disabled when exceeded); 2,000 requests per 5 min per IP, 7,500 per share; reserved shares give a stable name. Free accounts get an anti-phishing interstitial that, by default, is served to **every User-Agent**; no documented header skips it (only `OPTIONS` requests and accounts granted a skip, e.g. by adding a card). Where TLS terminates is not documented: assume NetFoundry's frontend sees plaintext | **Not verified for $0**: the SDK and runner would likely receive the HTML interstitial instead of the API. Use only if a dry run proves sign-in, SDK ingest and the runner all work without a card |
+     | ngrok free | Terms (2026-03-02): no ban on commercial use of the service | 1 GB out and 20,000 HTTP requests a month; interstitial for browsers; one stable dev domain | Not suitable: the UI polls every few seconds, so one tester could use the monthly request quota in about a day |
+     | Cloudflare Tunnel | Quick tunnels "are for testing and development"; named tunnels need "a domain on Cloudflare" | quick tunnels: random host name per start, 200 in-flight requests | Rejected: quick tunnels break the OIDC redirect and are for testing; a named tunnel needs a domain you already own |
+     | Tailscale Funnel | Personal plan "only suitable for non-commercial use"; no free business plan (custom-domain tailnets get a 14-day trial) | ports 443, 8443, 10000; TLS terminates on your machine | Preferred technically (TLS terminates on your machine; relays can't decrypt; stable `*.ts.net` name; Funnel is in beta and has non-configurable bandwidth limits), **only** with Tailscale's written confirmation |
+
    - **Client addresses:** without the PROXY protocol (documented only for Funnel's TCP forwarding), the edge sees
      connections from the local Tailscale client, not the visitor's address. That is why edge rate limits are sized
      as shared limits (section 3).
@@ -217,6 +228,21 @@ carry their owning source.
   https://www.oracle.com/cloud/free/faq/ (card verification hold). The 2026 reduction in A1 capacity comes from press
   reports (for example, InfoQ, July 2026); confirm on your own account.
 - Cloudflare Quick Tunnels: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/
+- zrok (2026-12-03): https://zrok.io/pricing/ (free tier, interstitial, reserved shares);
+  https://netfoundry.io/docs/zrok/myzrok/service-limits (rolling 24-hour bandwidth, per-IP and per-share rate limits);
+  https://netfoundry.io/netfoundry-self-service-agreement/ (terms, "Last Updated: November 2021"; it incorporates the
+  NetFoundry Terms of Use, Privacy Policy and Support Terms, https://netfoundry.io/terms-and-privacy-policy/, which add
+  no usage restriction; no separate Service Description or acceptable-use policy was found);
+  https://raw.githubusercontent.com/openziti/zrok/main/CHANGELOG.md (v2.0.3: with no User-Agent list configured "all
+  User-Agents receive" the interstitial; v0.4.43: `OPTIONS` bypasses it; v2.0.1: per-account skip grants). The public
+  sharing page of the zrok docs rendered empty, so TLS termination and OAuth behaviour remain undocumented.
+- Tailscale Funnel (2026-12-03): https://tailscale.com/kb/1223/funnel ("available for all plans"; ports 443, 8443,
+  10000; "relay servers do not decrypt the traffic"; beta; non-configurable bandwidth limits).
+- ngrok (2026-12-03): https://ngrok.com/tos (2026-03-02) and https://ngrok.com/docs/pricing-limits/free-plan-limits.
+- Cloudflare Tunnel prerequisites (2026-12-03): https://developers.cloudflare.com/tunnel/get-started/ ("A domain on
+  Cloudflare").
+- Tailscale terms (2026-12-03): https://tailscale.com/terms (2026-08-25; section 2.1 "personal use or internal
+  business purposes (as applicable depending on your Plan)").
 - Cloudflare Pages limits: https://developers.cloudflare.com/pages/platform/limits
 - GitHub Pages availability: https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages
 - Google OAuth app audience (test users; basic scopes not restricted): https://support.google.com/cloud/answer/15549945
