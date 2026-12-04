@@ -270,10 +270,14 @@ export interface Overview {
     candidate_label: string; verdict: string | null; created_at: string }[];
 }
 
+// GET /api/ready. P5: the body depends on the caller. Administrators get every field; signed-in members get the
+// booleans (no provider, models, revision or errors); anonymous callers get `ready` alone (hence `checks?`).
 export interface Ready {
-  ready: boolean; can_run_agents: boolean;
-  checks: { database: { ok: boolean }; llm_provider: { ok: boolean; models?: string[]; error?: string; default_model?: string };
-    retrieval_models: { ok: boolean; state: string }; worker: { ok: boolean } };
+  ready: boolean; can_run_agents?: boolean; can_process_jobs?: boolean;
+  model_features?: boolean; // whether AgentTrace offers model-backed features (separate from provider connectivity)
+  checks?: { database: { ok: boolean }; llm_provider: { ok: boolean; models?: string[]; error?: string; default_model?: string;
+    default_model_available?: boolean };
+    retrieval_models: { ok: boolean; state?: string }; worker: { ok: boolean } };
 }
 
 // ---- v2: Autopilot, replay, configuration registry --------------------------------------------

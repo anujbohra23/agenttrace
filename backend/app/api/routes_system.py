@@ -11,6 +11,7 @@ from app.db.session import check_database, session_scope
 from app.execution import jobs, worker_registry
 from app.execution.runtime import get_provider
 from app.retrieval.models import loaded_models
+from app.v3.auth import readiness_detail
 
 router = APIRouter(tags=["system"])
 
@@ -27,7 +28,10 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
 
     503 when the database is unreachable **or its schema is not at this code's migration head**. Worker
     availability does not change the status code (the API still serves history and accepts work, which waits in the
-    queue); it is reported in ``checks.worker`` and ``can_process_jobs``. Liveness is ``/api/health``."""
+    queue); it is reported in ``checks.worker`` and ``can_process_jobs``. Liveness is ``/api/health``.
+
+    The body depends on the caller (``readiness_detail``): operators get every check, signed-in members booleans
+    only, anonymous callers ``{"ready": ...}``. The status code is the same for everyone."""
     s = get_settings()
     checks: dict[str, Any] = {}
     engine = request.app.state.engine
@@ -63,5 +67,17 @@ def ready(request: Request, response: Response) -> dict[str, Any]:
     ready_ = db_ok and bool(checks["migrations"].get("ok"))
     if not ready_:
         response.status_code = 503
-    return {"ready": ready_, "can_run_agents": ready_ and checks["llm_provider"]["ok"],
+    # P5: provider connectivity (checks.llm_provider.ok) is not feature availability. With model features off,
+    # nothing in AgentTrace calls a model, so agents that need one cannot run whatever the provider says.
+    model_features = bool(s.model_features)
+    full = {"ready": ready_, "model_features": model_features,
+            "can_run_agents": ready_ and model_features and checks["llm_provider"]["ok"],
             "can_process_jobs": ready_ and checks["worker"]["ok"], "checks": checks}
+    detail = readiness_detail(request, request.app.state.session_factory)
+    if detail == "full":
+        return full
+    if detail == "member":  # booleans only: no provider, models, revision, errors or worker ids
+        return {**{k: full[k] for k in ("ready", "model_features", "can_run_agents", "can_process_jobs")},
+                "checks": {name: {"ok": bool(checks[name].get("ok"))}
+                           for name in ("database", "migrations", "llm_provider", "retrieval_models", "worker")}}
+    return {"ready": ready_}
