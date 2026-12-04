@@ -64,12 +64,47 @@ docker stop agenttrace-site-db      # removes the container and its data (--rm)
 
 | Option | Cost and conditions | Notes |
 |---|---|---|
-| GitHub Pages from **this** repository (recommended since it became public on 2026-12-03) | free for public repositories; uses the owner's existing GitHub account | publish only `site/dist` through a Pages workflow (`actions/upload-pages-artifact` + `actions/deploy-pages`, pinned by SHA, `pages: write` and `id-token: write` on that job only) after the owner enables Pages; the contact address in the build becomes public, as it would on any host |
+| GitHub Pages from **this** repository (recommended since it became public on 2026-12-03) | free for public repositories; uses the owner's existing GitHub account | publish the locally built `site/dist` from a separate `gh-pages` branch that holds only the built files (steps below). No workflow and no repository variables: the values file stays on your machine. The contact address in the build becomes public, as it would on any host |
 | **Cloudflare Pages, direct upload** | free plan; no card needed for Pages; a `*.pages.dev` subdomain | upload `site/dist` with `npx wrangler pages deploy site/dist --project-name <name>` after `wrangler login`, or drag and drop it in the dashboard |
 | Not hosted | none | send testers the docs folder as an archive |
 
-- **Your steps (none taken yet):** enabling GitHub Pages, adding its workflow, or creating the Cloudflare account and Pages project.
+- **Your steps (none taken yet):** enabling GitHub Pages, or creating the Cloudflare account and Pages project.
 - **Before the first upload:** check the provider's current plan terms for limits and charges. On Cloudflare, don't
   add a payment method or enable paid add-ons.
 - **The site is public, the app is not.** The site holds no secrets, and the app's sign-in page is the only way in.
   Every app route stays behind sign-in and invitations.
+
+## Publishing to GitHub Pages (owner's steps)
+
+Free for this public repository; no new account. Nothing here has been done.
+
+1. **Build** from the reviewed `main` commit, with your values file outside the repository:
+   ```bash
+   git switch --detach origin/main
+   PYTHONPATH=backend .venv/bin/python scripts/build_site.py --values ~/agenttrace-site-values.json \
+     --contact-email <pilot contact address> --app-url <pilot URL>
+   ```
+   The build refuses unfilled placeholders, a non-HTTPS app URL and a landing page without screenshots.
+2. **Check** `site/dist` before it leaves your machine: open `site/dist/index.html`, follow every link, and confirm the
+   contact address and pilot URL are the ones you mean to publish.
+3. **Publish only the built files** on a `gh-pages` branch that shares no history with `main`. Each update is a
+   normal commit on that branch (no force-push):
+   ```bash
+   tmp="$(mktemp -d)"
+   if git ls-remote --exit-code origin gh-pages >/dev/null; then
+     git clone -q --branch gh-pages --single-branch "$(git remote get-url origin)" "$tmp"   # update
+   else
+     git -C "$tmp" init -q -b gh-pages && git -C "$tmp" remote add origin "$(git remote get-url origin)"   # first time
+   fi
+   find "$tmp" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +   # only inside the temporary copy
+   cp -R site/dist/. "$tmp" && touch "$tmp/.nojekyll"
+   git -C "$tmp" add -A && git -C "$tmp" commit -qm "site: built from $(git rev-parse --short HEAD)"
+   git -C "$tmp" push -q origin gh-pages
+   ```
+   No workflow runs: the CI workflows trigger only on `main` and pull requests, and `.nojekyll` makes Pages serve the
+   files as they are.
+4. **Enable Pages:** repository **Settings → Pages → Build and deployment → Deploy from a branch**, branch `gh-pages`,
+   folder `/ (root)`. The site appears at `https://anujbohra23.github.io/agenttrace/`. Tick **Enforce HTTPS**.
+5. **Verify** the published page loads its stylesheet and screenshots (all links are relative, so the `/agenttrace/`
+   path works) and that the access-request link opens your mail client.
+6. **To take it down:** Settings → Pages → Unpublish site, or delete the `gh-pages` branch.

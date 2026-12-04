@@ -46,6 +46,14 @@
 * Relevance judgements were written by the author of the corpus (one annotator, no
   inter-annotator agreement).
 * With 24–46 cases, many differences are not statistically significant; the UI says so.
+* **The repository's held-out sets are public** (since 2026-12-03), so they are no longer secret: anyone, including
+  future models trained on public code, can see them. Results recorded on them before that date are unchanged and
+  stay valid as records; new held-out claims need a new, private dataset version kept outside the repository. Public
+  sets: `examples/real_agents/holdout/rag_holdout_v1.jsonl` (16 cases),
+  `examples/react_benchmark/cases/react_grounding_holdout.jsonl` (12),
+  `examples/react_benchmark/policy_v1/cases/react_policy_holdout.jsonl` (12), the holdout scenarios in
+  `examples/refund_agent/scenarios.py` (9) and the Kestrel datasets in `evals/datasets/`, whose
+  Autopilot holdout split is computed deterministically (`backend/app/autopilot/partitions.py`), so it is public too.
 
 ## Agent behaviour observed in evaluations
 * **Missed abstention:** asked for 2025 figures that do not exist, the agent answers with 2024 figures.
