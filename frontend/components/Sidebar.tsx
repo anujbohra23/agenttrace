@@ -7,7 +7,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { Activity, ChevronRight, Menu, X } from "lucide-react";
 import { api, type Ready } from "@/lib/api";
-import { isScoped, useAuth } from "@/lib/auth";
+import { isScoped, modelFeatures, useAuth } from "@/lib/auth";
+import { modelStatus, retrievalLabel } from "@/lib/systemStatus";
 import { resolve, visibleSections, type Section } from "@/lib/nav";
 import { DevModeBadge, UserMenu } from "@/components/auth/Session";
 import ThemeToggle from "@/components/ThemeToggle";
@@ -25,9 +26,9 @@ function useChromeHidden(): boolean {
   return path === "/signin" || (me?.mode === "oidc" && !me.authenticated); // nothing to navigate to before sign-in
 }
 
-function Dot({ ok, label }: { ok: boolean | undefined; label: string }) {
+function Dot({ ok, label, title }: { ok: boolean | undefined; label: string; title?: string }) {
   return (
-    <div className="flex items-center gap-2 text-[11px] text-muted">
+    <div className="flex items-center gap-2 text-[11px] text-muted" title={title}>
       <span aria-hidden className={cn("h-1.5 w-1.5 rounded-full", ok === undefined ? "bg-faint" : ok ? "bg-ok" : "bg-bad")} />
       {label}
     </div>
@@ -98,14 +99,16 @@ export function NavLinks({ sections, path, onNavigate }: { sections: Section[]; 
 
 function SystemStatus() {
   const ready = useResource(() => api.get<Ready>("/ready"), [], { pollMs: 15000 });
+  const { me } = useAuth();
   const c = ready.data?.checks;
+  const model = modelStatus(ready.data, modelFeatures(me));
   return (
     <div className="space-y-1.5 rounded-lg border border-line bg-bg/50 px-3 py-2.5" aria-label="System status">
       <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-faint">System</div>
       {ready.error ? <Dot ok={false} label="API unreachable" /> : <>
         <Dot ok={c?.database?.ok} label="PostgreSQL" />
-        <Dot ok={c?.llm_provider?.ok} label={c?.llm_provider?.ok ? `Ollama · ${c.llm_provider.default_model ?? ""}` : "Ollama offline"} />
-        <Dot ok={c?.retrieval_models?.ok} label={`Retrieval models · ${c?.retrieval_models?.state ?? "…"}`} />
+        <Dot ok={model.ok} label={model.label} title={model.title} />
+        <Dot ok={c?.retrieval_models?.ok} label={retrievalLabel(ready.data)} />
         <Dot ok={c?.worker?.ok} label="Background worker" />
       </>}
     </div>

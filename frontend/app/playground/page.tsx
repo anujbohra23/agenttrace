@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import { CheckCircle2, CircleDashed, ExternalLink, Loader2, Play, Stethoscope, XCircle, Zap } from "lucide-react";
 import { api, newKey, type Agent, type ConfigVersion, type Dataset, type DatasetCase, type Diagnosis, type Execution, type Page, type Ready, type TraceDetail } from "@/lib/api";
 import { isActive, useResource } from "@/lib/hooks";
+import { modelFeatures, useAuth } from "@/lib/auth";
+import { modelsEnabled } from "@/lib/systemStatus";
 import { label, ms } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { Badge, Button, ButtonLink, Card, CardHeader, ErrorBox, InfoNote, PageHeader, Select, StatusBadge } from "@/components/ui";
@@ -20,6 +22,7 @@ const NODE_TEXT: Record<string, string> = {
 
 export default function PlaygroundPage() {
   const router = useRouter();
+  const { me } = useAuth();
   const agents = useResource(() => api.get<Page<Agent>>("/agents"), []);
   const ready = useResource(() => api.get<Ready>("/ready"), []);
   const datasets = useResource(() => api.get<Page<Dataset>>("/datasets"), []);
@@ -57,8 +60,12 @@ export default function PlaygroundPage() {
   const trace = useResource(traceId ? () => api.get<TraceDetail>(`/traces/${traceId}`) : null, [traceId],
     { pollMs: 1000, pollWhile: (t) => t.trace.status === "RUNNING" });
 
-  const models = ready.data?.checks.llm_provider.models ?? [];
-  const llmOk = ready.data?.checks.llm_provider.ok;
+  const llm = ready.data?.checks?.llm_provider;
+  const models = llm?.models ?? [];
+  const llmOk = llm?.ok;
+  // P5: the research agent calls a model on every run; with model features off the run is not offered at all,
+  // even when a local provider answers (connectivity is not availability).
+  const modelsOn = modelsEnabled(ready.data, modelFeatures(me));
 
   async function start() {
     setBusy(true); setStartErr(null); setExecId(null);
@@ -93,7 +100,8 @@ export default function PlaygroundPage() {
     <div className="mx-auto max-w-7xl">
       <PageHeader eyebrow="Agent playground" title="Run the research agent"
         description="The agent answers questions about a synthetic document collection on Kestrel Island's energy cooperative. It plans searches, retrieves passages, writes a cited answer with a local LLM and verifies its citations. Every step is recorded as a trace." />
-      {ready.data && !llmOk && <div className="mb-4"><ErrorBox title="LLM provider unavailable" error={{ message: `Ollama is not reachable (${ready.data.checks.llm_provider.error ?? "unknown error"}). Runs will fail with a provider error — history, evaluations and diagnoses remain available.` }} /></div>}
+      {!modelsOn && <div className="mb-4" data-testid="models-off"><InfoNote>Model features are off in this deployment, so the research agent (which calls a model at every step) can&apos;t run here. Recorded traces, evaluations and deterministic diagnoses remain available.</InfoNote></div>}
+      {modelsOn && ready.data && llm && !llmOk && <div className="mb-4"><ErrorBox title="LLM provider unavailable" error={{ message: `Ollama is not reachable (${llm.error ?? "unknown error"}). Runs will fail with a provider error — history, evaluations and diagnoses remain available.` }} /></div>}
       <div className="grid gap-5 lg:grid-cols-[420px_1fr]">
         <Card className="self-start">
           <CardHeader title={agent?.name ?? "Research Agent"} subtitle={agent ? `v${agent.version} · LangGraph · ${agent.graph_nodes.length} nodes` : undefined} />
@@ -123,7 +131,7 @@ export default function PlaygroundPage() {
                 options={[{ value: "", label: "None — normal run" }, ...(agent?.faults ?? []).map((f) => ({ value: f.value, label: label(f.value) }))]} />
               {fault && <p className="mt-1.5 text-xs text-accent-2"><Zap className="mr-1 inline h-3 w-3" />{agent?.faults.find((f) => f.value === fault)?.description} The trace will be labelled synthetic.</p>}
             </div>
-            <Button scope="operate" onClick={start} disabled={busy || question.trim().length < 3 || isActive(status)} className="w-full">
+            <Button scope="operate" onClick={start} disabled={!modelsOn || busy || question.trim().length < 3 || isActive(status)} className="w-full">
               {isActive(status) ? <><Loader2 className="h-4 w-4 animate-spin" />Running…</> : <><Play className="h-4 w-4" />Run agent</>}
             </Button>
             <ErrorBox error={startErr ? { message: startErr } : null} title="Could not start execution" />

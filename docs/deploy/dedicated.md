@@ -133,6 +133,14 @@ exist, but restoring the backup is the supported path.
 ## 8. Health, logs and operations
 
 - **Liveness:** `GET /api/health`. Readiness (database, migrations, workers, queue): `GET /api/ready`.
+  The readiness body depends on the caller; the status code doesn't (200, or 503 when the database or schema isn't
+  ready). Anonymous callers through the edge get `{"ready": true|false}` only. Signed-in members and source-bound
+  keys get booleans per check, plus `model_features`. The full report (provider, installed models, schema revision,
+  workers, queue) goes to signed-in administrators and unbound service keys, and to direct loopback calls inside the
+  container with no proxy header, e.g. `./scripts/pilot.sh compose exec api python -c "import urllib.request;
+  print(urllib.request.urlopen('http://127.0.0.1:8000/api/ready').read().decode())"` (the image has no curl).
+  `checks.llm_provider.ok` is connectivity only. `model_features` says whether AgentTrace uses a model at all, and
+  `can_run_agents` is false whenever it is off.
 - **Logs:** `docker compose logs`. The edge's access log records method, path, status and timing only, **never query
   strings** (the OIDC callback carries a one-time code), headers or bodies. The callback location writes no nginx
   error-log entries, because those would include the raw request line. The API never logs secrets or the callback

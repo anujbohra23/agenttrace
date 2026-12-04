@@ -211,6 +211,59 @@ def presented_key_scopes(request: Request, session_factory: Any) -> tuple[str, l
         return f"key:{key.name}"[:64], sorted(held & UI_SCOPES)
 
 
+# Headers that mean a request was relayed (the edge, the UI's API proxy or a tunnel), so its loopback client address
+# says nothing about who sent it.
+_RELAY_HEADERS = ("x-forwarded-for", "x-real-ip", "forwarded", PROXY_MARKER_HEADER)
+
+
+def readiness_detail(request: Request, session_factory: Any) -> str:
+    """How much ``GET /api/ready`` may reveal to this caller: ``full``, ``member`` or ``public``.
+
+    ``/api/ready`` is public (monitoring needs an answer without credentials), but its full report names the model
+    provider, the models installed on the host, the schema revision and worker ids. That goes only to operators:
+    ``local`` mode (loopback only), a direct in-container loopback call with no relay header (health checks,
+    ``docker compose exec``), a signed-in administrator, or an unbound service/legacy key with ``read``. Signed-in
+    members and source-bound keys get booleans only; anyone else gets ``ready`` alone (same status code).
+
+    It authorizes nothing and changes nothing: the session lookup is rolled back, so a polling UI neither extends the
+    idle timeout nor rotates the session; ``last_used_at`` of keys is not touched."""
+    settings = get_settings()
+    host = request.client.host if request.client else ""
+    direct = host in LOOPBACK and not any(request.headers.get(h) for h in _RELAY_HEADERS)
+    if (settings.auth_mode == "local" and host in LOOPBACK) or direct:
+        return "full"
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        if settings.auth_mode == "oidc" and request.headers.get(PROXY_MARKER_HEADER) == "web":
+            return "public"  # the UI's proxy must not lend its key to a browser (same rule as ``authorize``)
+        with session_factory() as s:
+            key = s.scalar(select(ApiKey).where(ApiKey.key_hash == hash_key(header[7:].strip()),
+                                                ApiKey.revoked_at.is_(None)))
+            if key is None or (key.expires_at is not None and key.expires_at <= datetime.now(UTC)):
+                return "public"
+            key_type = key.key_type or "legacy"
+            held = set(key.scopes) & KEY_TYPE_SCOPES.get(key_type, frozenset())
+            unbound = key.allowed_sources is None and key_type in ("service", "legacy")
+            if settings.auth_mode == "oidc" and key.name == WEB_PROXY_KEY_NAME:
+                return "public"
+            return "full" if unbound and "read" in held else "member"
+    if settings.auth_mode != "oidc":
+        return "public"
+    from app.auth.sessions import SESSION_COOKIE, resolve_session
+
+    token = request.cookies.get(SESSION_COOKIE)
+    if not token:
+        return "public"
+    with session_factory() as s:
+        try:
+            resolved = resolve_session(s, settings, token)
+        finally:
+            s.rollback()  # read-only: no idle-timer touch, no rotation
+    if resolved is None:
+        return "public"
+    return "full" if resolved.role == "admin" else "member"
+
+
 def same_origin_violation(request: Request, public_url: str | None) -> str | None:
     """CSRF / cross-origin check for cookie-authenticated, state-changing requests. Browsers send ``Origin`` on every
     cross-origin and same-origin POST/PUT/PATCH/DELETE; it must equal the deployment's public origin."""
